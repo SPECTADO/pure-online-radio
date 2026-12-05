@@ -12,3 +12,5 @@ apps/player/vite.config.ts.timestamp-*
 packages/database/generated/
 coverage/
 _prompt.txt
+.claude/settings.local.json
+.spoor/
