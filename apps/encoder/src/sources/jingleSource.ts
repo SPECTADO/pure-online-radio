@@ -8,6 +8,7 @@ import { RingBuffer } from "../core/ringBuffer.js";
 import { FfmpegProcess } from "../process/ffmpegProcess.js";
 import type { Logger } from "../util/logger.js";
 
+/** Upper bound on buffered frames (~5s); shallow at steady state because ffmpeg runs with `-re`. */
 const RING_BUFFER_CAPACITY_FRAMES = 250;
 
 /**
@@ -61,7 +62,8 @@ export class JingleSource extends EventEmitter implements Source {
       }
     });
     this.ffmpeg.on("stderr", (line: string) => this.logger.debug({ line, jingleId: command.jingleId }, "ffmpeg[jingle]"));
-    this.ffmpeg.on("exit", (code, signal) => {
+    // 'close' (not 'exit'): 'exit' can fire before the last stdout chunks have been emitted.
+    this.ffmpeg.on("close", (code, signal) => {
       this.ffmpegExited = true;
       if (!this.destroyed) {
         this.logger.info({ jingleId: command.jingleId, code, signal }, "jingle source ffmpeg process exited");

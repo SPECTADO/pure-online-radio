@@ -1,13 +1,13 @@
 /**
  * Reassembles arbitrary-sized Buffer chunks (e.g. stdout from an ffmpeg
- * decode child process, or a WebM/Opus decoder's PCM output) into exact,
+ * decode child process) into exact,
  * fixed-size frames. ffmpeg/OS pipes deliver data in whatever chunk sizes the
  * kernel/process feel like - never assume a `data` event lines up with a
  * frame boundary.
  *
- * Not used by anything real yet in this pass (the filler source synthesizes
- * frames directly and never needs framing), but queueSource/relaySource/
- * micSource will all pipe decoded PCM through this once they're implemented.
+ * Used by the decode sources (queueSource, jingleSource, relaySource) to
+ * turn ffmpeg's stdout into exact frames for their ring buffers. (Synthesized
+ * sources such as silenceSource build whole frames directly and don't need it.)
  */
 export class PcmFramer {
   private buffered: Buffer;

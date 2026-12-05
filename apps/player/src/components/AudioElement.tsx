@@ -7,6 +7,16 @@ interface AudioElementProps {
   volume: number;
   // null clears a previously-reported error once the stream recovers on its own.
   onError?: (message: string | null) => void;
+  // The <audio> element is the source of truth for play/pause: the OS, lock screen, headset or
+  // Media Session can pause it, and play() can be rejected -- report that back so the UI follows.
+  onPlayingChange?: (playing: boolean) => void;
+}
+
+/** Load control for the stream, driven by the playing state so an idle listener downloads nothing
+ * and a resume after a pause rejoins the live edge instead of continuing from the old position. */
+interface StreamControl {
+  resume: () => void;
+  suspend: () => void;
 }
 
 const STREAM_URL = "/master.m3u8";
@@ -15,13 +25,21 @@ const MAX_RETRY_DELAY_MS = 30_000;
 
 /** Wraps a plain <audio> element, feeding it the live HLS stream via hls.js
  * where supported, falling back to the native HLS support Safari ships with.
+ * Nothing is fetched until the first Play (hls.js autoStartLoad is off; preload="none" does not
+ * affect the MSE path); Pause stops fetching and the next Play jumps back to the live edge.
  * Both paths auto-reconnect on a fatal stream error (encoder restart, a
  * transient network blip, a stale manifest) with exponential backoff instead
  * of leaving playback dead until the listener manually reloads the page. */
-export function AudioElement({ playing, muted, volume, onError }: AudioElementProps) {
+export function AudioElement({ playing, muted, volume, onError, onPlayingChange }: AudioElementProps) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const onErrorRef = useRef(onError);
+  const onPlayingChangeRef = useRef(onPlayingChange);
   const playingRef = useRef(playing);
+  const controlRef = useRef<StreamControl | null>(null);
+
+  useEffect(() => {
+    onPlayingChangeRef.current = onPlayingChange;
+  }, [onPlayingChange]);
 
   useEffect(() => {
     onErrorRef.current = onError;
@@ -37,6 +55,15 @@ export function AudioElement({ playing, muted, volume, onError }: AudioElementPr
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
+
+    function handlePlay() {
+      onPlayingChangeRef.current?.(true);
+    }
+    function handlePause() {
+      onPlayingChangeRef.current?.(false);
+    }
+    audio.addEventListener("play", handlePlay);
+    audio.addEventListener("pause", handlePause);
 
     let retryDelayMs = INITIAL_RETRY_DELAY_MS;
     let retryTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -67,16 +94,52 @@ export function AudioElement({ playing, muted, volume, onError }: AudioElementPr
     }
 
     if (Hls.isSupported()) {
-      let hls = new Hls();
+      // idle: manifest only, no fragments yet; loading: fetching; suspended: paused by the listener.
+      let loadState: "idle" | "loading" | "suspended" = "idle";
+
+      function createHls(): Hls {
+        return new Hls({ autoStartLoad: false });
+      }
+
+      let hls = createHls();
 
       function rebuild(instance: Hls) {
         instance.destroy();
-        hls = new Hls();
+        hls = createHls();
         bind(hls);
         hls.loadSource(STREAM_URL);
         hls.attachMedia(audio!);
+        if (playingRef.current) {
+          hls.startLoad(-1);
+          loadState = "loading";
+        } else {
+          loadState = "idle";
+        }
         resumeIfPlaying();
       }
+
+      controlRef.current = {
+        resume() {
+          const wasSuspended = loadState === "suspended";
+          loadState = "loading";
+          hls.startLoad(-1);
+          if (wasSuspended) {
+            // The buffer and position are from before the pause: jump to the live edge once the
+            // refreshed playlist is in (hls.js doesn't do it on its own, latency is unbounded).
+            const instance = hls;
+            instance.once(Hls.Events.LEVEL_UPDATED, () => {
+              if (instance === hls && instance.liveSyncPosition != null) {
+                audio.currentTime = instance.liveSyncPosition;
+              }
+            });
+          }
+        },
+        suspend() {
+          if (loadState !== "loading") return;
+          loadState = "suspended";
+          hls.stopLoad();
+        },
+      };
 
       // Fatal manifest-level failures (e.g. master.m3u8 404s while the encoder
       // restarts): startLoad() never re-requests the manifest (hls.js only
@@ -104,7 +167,8 @@ export function AudioElement({ playing, muted, volume, onError }: AudioElementPr
                 break;
               }
               scheduleRetry(() => {
-                instance.startLoad();
+                // Paused in the meantime: the next Play restarts loading itself.
+                if (playingRef.current) instance.startLoad(-1);
                 resumeIfPlaying();
               });
               break;
@@ -128,6 +192,9 @@ export function AudioElement({ playing, muted, volume, onError }: AudioElementPr
       hls.attachMedia(audio);
 
       return () => {
+        controlRef.current = null;
+        audio.removeEventListener("play", handlePlay);
+        audio.removeEventListener("pause", handlePause);
         if (retryTimeout) clearTimeout(retryTimeout);
         hls.destroy();
       };
@@ -135,6 +202,23 @@ export function AudioElement({ playing, muted, volume, onError }: AudioElementPr
 
     if (audio.canPlayType("application/vnd.apple.mpegurl")) {
       audio.src = STREAM_URL;
+
+      // Native HLS can't be told to stop fetching: with preload="none" nothing loads until
+      // Play, and after a pause the stale position is dropped by reloading the source.
+      let started = false;
+      let pausedOnce = false;
+      controlRef.current = {
+        resume() {
+          started = true;
+          if (!pausedOnce) return;
+          pausedOnce = false;
+          audio.src = STREAM_URL;
+          audio.load();
+        },
+        suspend() {
+          if (started) pausedOnce = true;
+        },
+      };
 
       function handleNativeError() {
         onErrorRef.current?.("Stream error -- reconnecting…");
@@ -151,6 +235,9 @@ export function AudioElement({ playing, muted, volume, onError }: AudioElementPr
       audio.addEventListener("playing", resetBackoff);
 
       return () => {
+        controlRef.current = null;
+        audio.removeEventListener("play", handlePlay);
+        audio.removeEventListener("pause", handlePause);
         if (retryTimeout) clearTimeout(retryTimeout);
         audio.removeEventListener("error", handleNativeError);
         audio.removeEventListener("playing", resetBackoff);
@@ -160,7 +247,10 @@ export function AudioElement({ playing, muted, volume, onError }: AudioElementPr
     }
 
     onErrorRef.current?.("This browser can't play the live stream.");
-    return undefined;
+    return () => {
+      audio.removeEventListener("play", handlePlay);
+      audio.removeEventListener("pause", handlePause);
+    };
   }, []);
 
   useEffect(() => {
@@ -177,13 +267,19 @@ export function AudioElement({ playing, muted, volume, onError }: AudioElementPr
     const audio = audioRef.current;
     if (!audio) return;
     if (playing) {
+      controlRef.current?.resume();
       audio.play().catch((err) => {
+        // A pause() (or a newer load) interrupting play() is not a failure.
+        if (err instanceof DOMException && err.name === "AbortError") return;
         onErrorRef.current?.(
           err instanceof Error ? err.message : "Playback was blocked by the browser.",
         );
+        // Rejected (autoplay policy, no source): the UI must not keep showing Pause.
+        onPlayingChangeRef.current?.(false);
       });
     } else {
       audio.pause();
+      controlRef.current?.suspend();
     }
   }, [playing]);
 

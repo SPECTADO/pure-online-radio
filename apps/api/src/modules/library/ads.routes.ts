@@ -45,7 +45,7 @@ adsRoutes.get("/:id", async (req, res) => {
   res.json(AdSchema.parse(toAdDTO(ad)));
 });
 
-// For control-panel audio preview -- streamed (not a direct MinIO URL, which
+// For control-panel audio preview -- streamed (not a direct S3 URL, which
 // a browser can never reach) with Range pass-through so <audio> can seek.
 adsRoutes.get("/:id/audio", async (req, res) => {
   const ad = await prisma.ad.findUnique({

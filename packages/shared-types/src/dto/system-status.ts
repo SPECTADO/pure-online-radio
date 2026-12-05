@@ -46,10 +46,10 @@ export const StorageKindStatsSchema = z.object({
 });
 export type StorageKindStatsDTO = z.infer<typeof StorageKindStatsSchema>;
 
-/** Real MinIO/S3 object listing, bucketed by the `{kind}/{id}/...` key prefix
+/** Real S3 object listing, bucketed by the `{kind}/{id}/...` key prefix
  * convention (see apps/api/src/lib/storage.ts) -- not derived from the DB's
  * fileSizeBytes columns, so it also reflects cover art and any orphaned
- * objects, i.e. what MinIO is actually storing. */
+ * objects, i.e. what the object store is actually storing. */
 export const StorageStatsSchema = z.object({
   totalBytes: z.number().nonnegative(),
   totalObjectCount: z.number().int().nonnegative(),
@@ -71,10 +71,10 @@ export const QueueStatsSchema = z.object({
 export type QueueStatsDTO = z.infer<typeof QueueStatsSchema>;
 
 // Nullable rather than a schema-wide try/catch -- library/storage/queue stats
-// each depend on a backing service (Postgres/MinIO) that the "components"
+// each depend on a backing service (Postgres/Garage) that the "components"
 // section above may simultaneously be reporting as down. null means "that
 // service was unreachable when this was gathered", not "zero" -- the two
-// must render differently or a down MinIO would misleadingly look like an
+// must render differently or a down object store would misleadingly look like an
 // empty bucket.
 export const SystemStatusSchema = z.object({
   generatedAt: z.string().datetime(),

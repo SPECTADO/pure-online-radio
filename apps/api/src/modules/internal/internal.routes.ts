@@ -132,7 +132,14 @@ async function claimNextQueueItem(): Promise<ClaimedItem | null> {
   });
 }
 
-async function toTrackDirective(item: ClaimedItem): Promise<TrackDirectiveDTO> {
+/** `settings` is fetched by the caller *before* the queue item is claimed: the claim commits
+ * status=PLAYED + a history row, so nothing that can fail on the DB may run between claim and
+ * response (otherwise the item is recorded as aired without ever being delivered). What remains
+ * here is a pure local computation (SigV4 presigning does no I/O). */
+async function toTrackDirective(
+  item: ClaimedItem,
+  settings: Awaited<ReturnType<typeof ensureStationSettings>>,
+): Promise<TrackDirectiveDTO> {
   const media = item.song ?? item.jingle ?? item.ad ?? item.voiceTrack;
   if (!media) {
     throw new Error(`ScheduledItem ${item.id} has no song/jingle/ad/voiceTrack attached`);
@@ -153,7 +160,7 @@ async function toTrackDirective(item: ClaimedItem): Promise<TrackDirectiveDTO> {
             mixOutPointMs: item.song.mixOutPointMs,
             mixOutDurationMs: item.song.mixOutDurationMs,
           },
-          await ensureStationSettings(),
+          settings,
         )
       : null;
 
@@ -165,7 +172,7 @@ async function toTrackDirective(item: ClaimedItem): Promise<TrackDirectiveDTO> {
     title: media.title,
     artist: item.song?.artist ?? null,
     // Only songs carry cover art in the schema -- streamed (not a direct
-    // MinIO URL) same as the library's own cover-art route.
+    // S3 URL) same as the library's own cover-art route.
     coverArtUrl: item.song?.coverArtKey ? `/library/songs/${item.songId}/cover-art` : null,
     durationMs: media.durationMs,
     url,
@@ -186,11 +193,12 @@ internalRoutes.get("/stream-settings", async (_req, res) => {
 });
 
 internalRoutes.get("/playback/next", async (_req, res) => {
+  const settings = await ensureStationSettings();
   const claimed = await claimNextQueueItem();
 
   let directive: PlaybackDirectiveDTO;
   if (claimed) {
-    directive = await toTrackDirective(claimed);
+    directive = await toTrackDirective(claimed, settings);
 
     // Best-effort: a scheduler hiccup here must never break the encoder's next-track
     // fetch. Songs only, per the confirmed "each X songs played" scope.

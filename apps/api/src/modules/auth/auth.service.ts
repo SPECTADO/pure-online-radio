@@ -6,14 +6,14 @@ import { config } from "../../config/env.js";
 
 export class InvalidCredentialsError extends Error {}
 
+// Valid bcrypt hash (cost 10) of a random string; compared against when the user is unknown or
+// inactive so response time doesn't reveal which usernames exist.
+const DUMMY_HASH = "$2a$10$nYU4yWynuNZystVHLaEdQeLiKMIN4saJpAwmthfhFIvb1fMt3DQJG";
+
 export async function authenticate(username: string, password: string): Promise<AuthUserDTO> {
   const user = await prisma.user.findUnique({ where: { username } });
-  if (!user || !user.isActive) {
-    throw new InvalidCredentialsError("invalid username or password");
-  }
-
-  const passwordMatches = await bcrypt.compare(password, user.passwordHash);
-  if (!passwordMatches) {
+  const passwordMatches = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
+  if (!user || !user.isActive || !passwordMatches) {
     throw new InvalidCredentialsError("invalid username or password");
   }
 

@@ -1,12 +1,19 @@
-import type { FifoWriter } from "./fifoWriter.js";
+import { LIVE_MIC_DEFAULT_MUSIC_VOLUME } from "@spectado/shared-types";
 import { dbToLinear } from "./gainEnvelope.js";
+import { MicDuck, dbToGain } from "./duck.js";
+import { LookaheadLimiter } from "./limiter.js";
 import type { Logger } from "../util/logger.js";
 import type { GainEnvelope, PrimarySlotKind, Source } from "./types.js";
-import { FRAME_MS, FRAME_SAMPLES, FRAME_BYTES } from "./types.js";
+import { FRAME_MS, FRAME_SAMPLES, FRAME_BYTES, SAMPLES_PER_CHANNEL_PER_FRAME, CHANNELS } from "./types.js";
 
 const FRAME_MS_NS = BigInt(FRAME_MS) * 1_000_000n;
-const SILENCE_FRAME = Buffer.alloc(FRAME_BYTES); // all-zero f32le frame, for the raw fifo-write fallback
-const ZERO_SAMPLES = new Float32Array(FRAME_SAMPLES); // stand-in for a momentarily-underrun source during mixing
+const SILENCE_FRAME = Buffer.alloc(FRAME_BYTES); // all-zero f32le frame, written when a tick fails
+const TICK_ERROR_LOG_INTERVAL_MS = 10_000;
+
+/** Where finished frames go: the PCM FIFO in production (core/fifoWriter.ts), a collector in tests. */
+export interface FrameSink {
+  writeFrame(buf: Buffer): void;
+}
 
 interface JingleSlot {
   source: Source;
@@ -15,64 +22,65 @@ interface JingleSlot {
   duckGainLinear: number;
 }
 
-/** How long a full duck-in (mic connects) / duck-out (mic disconnects) fade takes, in ms --
- * a manager-perceptible fade, not an anti-click ramp like the jingle envelope's ms-scale fades. */
-const MIC_DUCK_FADE_MS = 1000;
-const MIC_DUCK_STEP_PER_FRAME = FRAME_MS / MIC_DUCK_FADE_MS;
-
 /**
- * Real-time audio graph, ticked once per 20ms frame via a drift-corrected
- * timer (see the tick-scheduling comment below -- that part is unchanged
- * from the original scaffold pass).
+ * Real-time audio graph, ticked once per 20 ms frame via a drift-corrected timer.
  *
- * Primary bus: exactly one `Source` at a time (queue track / silence / relay
- * / filler), swapped via `setPrimarySource` by queueController.
+ * Primary bus: exactly one `Source` at a time (queue track / silence / relay / filler), swapped via
+ * `setPrimarySource` by queueController.
  *
- * Jingle overlay: 0 or 1 `Source` mounted via `setJingleSource` by
- * jingleController. When mounted, both the jingle's own fade envelope AND the
- * ducking gain applied to the primary bus are driven by the *same*
- * `GainEnvelope` (JingleGainEnvelope, see core/gainEnvelope.ts): the jingle is
- * at 0 gain (silent, not yet started) exactly when the primary is at full
- * volume, and the jingle is at full gain exactly when the primary is ducked
- * down to `duckGainLinear` -- one envelope drives both, ramping in lockstep.
- * The summed signal is soft-limited (`Math.tanh` per-sample) since two
- * sources summed can exceed +/-1.0; the tanh curve is applied only while a
- * jingle is actually mixed in, to avoid touching primary-only fidelity.
+ * Jingle overlay: 0 or 1 `Source` mounted via `setJingleSource`. Its fade envelope drives both the jingle's
+ * own gain and the music duck it requests (`1 - (1 - duckGain) * jingleGain`); both are interpolated
+ * linearly across each frame, so there is no 20 ms zipper.
  *
- * Mic overlay: 0 or 1 `Source` mounted via `setMicSource` by liveMicController, summed onto the
- * bus at unity gain (the browser applies its own mic-volume gain before encoding -- see
- * liveMicBroadcast.ts -- so the mixer never scales the mic signal itself). What the mixer *does*
- * own is the primary bus's duck: `micDuckGain` continuously ramps toward `micDuckTargetLinear`
- * (the manager's "music volume" slider, `setMicDuckTarget`) while a mic is mounted, and back
- * toward 1.0 once it's cleared -- a fade in both directions (`MIC_DUCK_FADE_MS`), not an instant
- * snap, and it keeps ramping after `clearMicSource()` even though `hasOverlaySamples` has already
- * gone false by then (see the ramp-without-summing branch in `tick()`).
+ * Mic overlay: any number of mic sources (normally one; briefly two while a new session starts as the previous
+ * one finishes fading), summed at unity -- the browser sets the mic level. The music duck for the mic
+ * (core/duck.ts) is keyed to the mic *delivering* audio (a non-null frame), with hold and dB ramps; it never
+ * engages merely because a source is mounted. The combined music gain is min(micDuck, jingleDuck).
+ *
+ * Output: linear sum of everything, then one always-on, channel-linked look-ahead peak limiter
+ * (core/limiter.ts, ceiling 0.98, 5 ms look-ahead): the same processing with or without overlays, and
+ * bit-transparent (only delayed) while peaks stay under the ceiling. All per-tick buffers are preallocated.
+ *
+ * The tick body is guarded: an exception from any source or the sink is logged (rate-limited), a silent
+ * frame is written instead, and the next tick is always scheduled -- one throw can never stop the clock. A mic
+ * source that throws is handled on the spot instead: it is unmounted (and logged) and the rest of the frame is
+ * mixed normally, so a faulty overlay cannot keep the station silent.
  */
 export class Mixer {
   private primarySource: Source;
   private primaryKind: PrimarySlotKind;
   private jingleSlot: JingleSlot | null = null;
   private jingleElapsedFrames = 0;
-  private micSource: Source | null = null;
-  /** Target linear gain for the primary bus while a mic is live (the manager's "music volume" slider). */
-  private micDuckTargetLinear = 0.3;
-  /** Actual, continuously-ramped primary-bus gain -- chases micDuckTargetLinear while a mic is
-   * mounted, chases 1.0 (full volume) once it's cleared. See MIC_DUCK_FADE_MS. */
-  private micDuckGain = 1;
+  private lastJingleGain = 0;
+  private lastJingleDuck = 1;
+  private readonly micSources = new Set<Source>();
+  private readonly micDuck: MicDuck;
+  private musicVolumeLinear: number;
+  private lastMicDuckGain = 1;
+  private readonly limiter = new LookaheadLimiter();
+  private readonly mix = new Float32Array(FRAME_SAMPLES);
+  private readonly out = new Float32Array(FRAME_SAMPLES);
+  private readonly outBytes = Buffer.from(this.out.buffer, this.out.byteOffset, this.out.byteLength);
   private timer: NodeJS.Timeout | null = null;
   private startTimeNs = 0n;
   private frameCount = 0;
   private underruns = 0;
   private running = false;
+  private tickErrors = 0;
+  private tickErrorsSinceLog = 0;
+  private lastTickErrorLogAt = 0;
 
   constructor(
     initialPrimarySource: Source,
     initialPrimaryKind: PrimarySlotKind,
-    private readonly fifoWriter: FifoWriter,
+    private readonly sink: FrameSink,
     private readonly logger: Logger,
+    musicVolume: number = LIVE_MIC_DEFAULT_MUSIC_VOLUME,
   ) {
     this.primarySource = initialPrimarySource;
     this.primaryKind = initialPrimaryKind;
+    this.musicVolumeLinear = musicVolume;
+    this.micDuck = new MicDuck(musicVolume);
   }
 
   /** Swaps the active primary source (e.g. silence -> queue track). */
@@ -100,26 +108,32 @@ export class Mixer {
     return this.jingleSlot !== null;
   }
 
-  /** Mounts the live-mic overlay. Unlike the jingle slot, the source is summed at unity gain
-   * (already client-side-scaled by the browser's own volume control, see liveMicBroadcast.ts) --
-   * what the mixer owns is only the *primary bus's* duck gain, not the mic's own level. */
-  setMicSource(source: Source): void {
-    this.micSource = source;
+  /** Mounts a mic source. It is summed whenever it returns a frame; the music ducks only while it does. */
+  addMicSource(source: Source): void {
+    this.micSources.add(source);
   }
 
-  clearMicSource(): void {
-    this.micSource = null;
+  removeMicSource(source: Source): void {
+    this.micSources.delete(source);
   }
 
   get micActive(): boolean {
-    return this.micSource !== null;
+    return this.micSources.size > 0;
   }
 
-  /** Updates the duck target the primary bus ramps toward while a mic is live (the manager's
-   * "music volume" slider, POST /live-mic/music-volume). Takes effect immediately -- if a mic is
-   * already live, the primary bus re-fades toward the new target on the next ticks. */
-  setMicDuckTarget(linear: number): void {
-    this.micDuckTargetLinear = linear;
+  /** Whether the music is currently ducked (or holding the duck) for the mic. */
+  get micDuckEngaged(): boolean {
+    return this.micDuck.engaged;
+  }
+
+  /** Music level under the mic (linear 0..1, the "music volume" slider). Applies to an active duck at once (ramped). */
+  setMusicVolume(linear: number): void {
+    this.musicVolumeLinear = linear;
+    this.micDuck.setMusicVolume(linear);
+  }
+
+  get musicVolume(): number {
+    return this.musicVolumeLinear;
   }
 
   start(): void {
@@ -137,11 +151,94 @@ export class Mixer {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    this.logger.info({ framesEmitted: this.frameCount, underruns: this.underruns }, "mixer stopped");
+    this.logger.info({ framesEmitted: this.frameCount, underruns: this.underruns, tickErrors: this.tickErrors }, "mixer stopped");
   }
 
   get underrunCount(): number {
     return this.underruns;
+  }
+
+  /**
+   * Mixes the next frame and returns it (a view over a preallocated buffer, valid until the next call).
+   * The tick loop writes it to the sink; tests call it directly.
+   */
+  renderFrame(): Buffer {
+    const n = SAMPLES_PER_CHANNEL_PER_FRAME;
+    const mix = this.mix;
+
+    // --- primary ---
+    const primaryFrame = this.primarySource.getFrame();
+    if (!primaryFrame) this.underruns += 1;
+
+    // --- mic(s): summed first so the duck knows whether any mic delivered this frame ---
+    mix.fill(0);
+    let micDelivering = false;
+    for (const source of this.micSources) {
+      let frame: Float32Array | null;
+      try {
+        frame = source.getFrame();
+      } catch (err) {
+        // A broken mic source is unmounted so it cannot silence the whole station tick after tick; the
+        // music and every other source keep playing.
+        this.micSources.delete(source);
+        this.noteTickError(err);
+        continue;
+      }
+      if (!frame) continue;
+      micDelivering = true;
+      for (let i = 0; i < FRAME_SAMPLES; i++) mix[i]! += frame[i]!;
+    }
+
+    // --- music gain: min(mic duck, jingle duck), both interpolated across the frame ---
+    const micStart = this.lastMicDuckGain;
+    const micEnd = dbToGain(this.micDuck.advance(micDelivering, this.micSources.size > 0, FRAME_MS));
+    this.lastMicDuckGain = micEnd;
+
+    let jingleStart = this.lastJingleGain;
+    let jingleEnd = 0;
+    let jDuckStart = this.lastJingleDuck;
+    let jDuckEnd = 1;
+    let jingleFrame: Float32Array | null = null;
+    if (this.jingleSlot) {
+      const { source, envelope, duckGainLinear } = this.jingleSlot;
+      if (this.jingleElapsedFrames === 0) jingleStart = envelope.gainAt(0);
+      this.jingleElapsedFrames += 1;
+      jingleEnd = envelope.gainAt(this.jingleElapsedFrames * FRAME_MS);
+      jDuckStart = 1 - (1 - duckGainLinear) * jingleStart;
+      jDuckEnd = 1 - (1 - duckGainLinear) * jingleEnd;
+      jingleFrame = source.getFrame();
+    }
+    this.lastJingleGain = jingleEnd;
+    this.lastJingleDuck = jDuckEnd;
+
+    const constantMusic = micStart === micEnd && jDuckStart === jDuckEnd;
+    const musicConst = Math.min(micEnd, jDuckEnd);
+    if (primaryFrame) {
+      if (constantMusic && musicConst === 1) {
+        for (let i = 0; i < FRAME_SAMPLES; i++) mix[i]! += primaryFrame[i]!;
+      } else if (constantMusic) {
+        for (let i = 0; i < FRAME_SAMPLES; i++) mix[i]! += primaryFrame[i]! * musicConst;
+      } else {
+        for (let k = 0; k < n; k++) {
+          const t = (k + 1) / n;
+          const g = Math.min(micStart + (micEnd - micStart) * t, jDuckStart + (jDuckEnd - jDuckStart) * t);
+          const i = k * CHANNELS;
+          mix[i]! += primaryFrame[i]! * g;
+          mix[i + 1]! += primaryFrame[i + 1]! * g;
+        }
+      }
+    }
+    if (jingleFrame) {
+      for (let k = 0; k < n; k++) {
+        const g = jingleStart + (jingleEnd - jingleStart) * ((k + 1) / n);
+        const i = k * CHANNELS;
+        mix[i]! += jingleFrame[i]! * g;
+        mix[i + 1]! += jingleFrame[i + 1]! * g;
+      }
+    }
+
+    this.limiter.process(mix, this.out);
+    return this.outBytes;
   }
 
   private scheduleNext(delayMs: number): void {
@@ -150,78 +247,37 @@ export class Mixer {
 
   private tick(): void {
     if (!this.running) return;
-
-    const primaryFrame = this.primarySource.getFrame();
-    if (!primaryFrame) this.underruns += 1;
-    const primarySamples = primaryFrame ?? ZERO_SAMPLES;
-
-    // Ramp the mic duck gain toward its target every tick -- a continuous fade in both
-    // directions (duck in when a mic mounts, fade back to 1.0 once it's cleared), never an
-    // instant snap. Runs unconditionally so the fade-out completes even after micSource is
-    // already null.
-    const duckTarget = this.micSource ? this.micDuckTargetLinear : 1;
-    if (this.micDuckGain < duckTarget) {
-      this.micDuckGain = Math.min(duckTarget, this.micDuckGain + MIC_DUCK_STEP_PER_FRAME);
-    } else if (this.micDuckGain > duckTarget) {
-      this.micDuckGain = Math.max(duckTarget, this.micDuckGain - MIC_DUCK_STEP_PER_FRAME);
-    }
-
-    let jingleGain = 0;
-    let jingleDuckGain = 1;
-    let jingleSamples: Float32Array = ZERO_SAMPLES;
-    if (this.jingleSlot) {
-      const { source, envelope, duckGainLinear } = this.jingleSlot;
-      const elapsedMs = this.jingleElapsedFrames * FRAME_MS;
-      this.jingleElapsedFrames += 1;
-      jingleGain = envelope.gainAt(elapsedMs);
-      jingleDuckGain = 1 - (1 - duckGainLinear) * jingleGain;
-      jingleSamples = source.getFrame() ?? ZERO_SAMPLES;
-    }
-
-    const micSamples: Float32Array = this.micSource ? (this.micSource.getFrame() ?? ZERO_SAMPLES) : ZERO_SAMPLES;
-    const primaryGain = this.micDuckGain * jingleDuckGain;
-    const hasOverlaySamples = this.jingleSlot !== null || this.micSource !== null;
-
-    if (hasOverlaySamples) {
-      // Actually summing >=2 sources this tick -- soft-limit against clipping.
-      const mixed = new Float32Array(FRAME_SAMPLES);
-      for (let i = 0; i < FRAME_SAMPLES; i++) {
-        const sample =
-          (primarySamples[i] ?? 0) * primaryGain + (jingleSamples[i] ?? 0) * jingleGain + (micSamples[i] ?? 0);
-        mixed[i] = Math.tanh(sample);
+    try {
+      this.sink.writeFrame(this.renderFrame());
+    } catch (err) {
+      this.noteTickError(err);
+      try {
+        this.sink.writeFrame(SILENCE_FRAME);
+      } catch {
+        // The sink itself is failing; nothing more to do this tick.
       }
-      this.fifoWriter.writeFrame(Buffer.from(mixed.buffer, mixed.byteOffset, mixed.byteLength));
-    } else if (primaryFrame) {
-      if (primaryGain !== 1) {
-        // Nothing to sum against right now, but still ramping back up from a duck
-        // (mic just went off-air) -- attenuate without tanh, there's nothing to clip.
-        const scaled = new Float32Array(FRAME_SAMPLES);
-        for (let i = 0; i < FRAME_SAMPLES; i++) {
-          scaled[i] = (primaryFrame[i] ?? 0) * primaryGain;
-        }
-        this.fifoWriter.writeFrame(Buffer.from(scaled.buffer, scaled.byteOffset, scaled.byteLength));
-      } else {
-        this.fifoWriter.writeFrame(Buffer.from(primaryFrame.buffer, primaryFrame.byteOffset, primaryFrame.byteLength));
+    } finally {
+      this.frameCount += 1;
+      if (this.running) {
+        // Drift correction: schedule frame N+1 at its ideal offset from the fixed start time.
+        const idealElapsedNs = BigInt(this.frameCount) * FRAME_MS_NS;
+        const actualElapsedNs = process.hrtime.bigint() - this.startTimeNs;
+        this.scheduleNext(Number(idealElapsedNs - actualElapsedNs) / 1_000_000);
       }
-    } else {
-      // Source has nothing right now (underrun / stub / not-yet-implemented).
-      // Write silence so bus timing (and the FIFO's expected byte rate)
-      // never stalls even if a source is temporarily starved.
-      this.fifoWriter.writeFrame(SILENCE_FRAME);
     }
-    this.frameCount += 1;
+  }
 
-    // Drift correction: compute when frame N+1 *should* fire relative to our
-    // fixed start time, and schedule for exactly that offset from now.
-    const idealElapsedNs = BigInt(this.frameCount) * FRAME_MS_NS;
-    const actualElapsedNs = process.hrtime.bigint() - this.startTimeNs;
-    const driftNs = idealElapsedNs - actualElapsedNs;
-    const nextDelayMs = Number(driftNs) / 1_000_000;
-
-    this.scheduleNext(nextDelayMs);
+  private noteTickError(err: unknown): void {
+    this.tickErrors += 1;
+    this.tickErrorsSinceLog += 1;
+    const now = Date.now();
+    if (now - this.lastTickErrorLogAt >= TICK_ERROR_LOG_INTERVAL_MS) {
+      this.logger.error(
+        { err, errorsSinceLastLog: this.tickErrorsSinceLog, totalErrors: this.tickErrors },
+        "mixer tick threw; wrote silence and kept the clock running",
+      );
+      this.lastTickErrorLogAt = now;
+      this.tickErrorsSinceLog = 0;
+    }
   }
 }
-
-// Re-exported for anything that wants to sanity-check frame sizing without
-// importing core/types.ts directly.
-export { FRAME_SAMPLES, FRAME_BYTES };

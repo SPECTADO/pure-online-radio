@@ -4,12 +4,12 @@ import type { StatusPublisher } from "../nats/statusPublisher.js";
 import type { Logger } from "../util/logger.js";
 import { JingleSource } from "../sources/jingleSource.js";
 
-/** JingleSource only ends once its ffmpeg exits -- a stalled MinIO read would keep the overlay
+/** JingleSource only ends once its ffmpeg exits -- a stalled S3 read would keep the overlay
  * mounted (and the bus soft-limited) forever, so force it off this long after it should be done. */
 const HANG_BACKSTOP_MARGIN_MS = 5000;
 
 /**
- * REAL: mounts/unmounts the jingle overlay `Slot` (core/mixer.ts) driven off
+ * REAL: mounts/unmounts the jingle overlay slot (core/mixer.ts) driven off
  * NATS commands, independent of the queue's primary-slot playback. Publishes
  * jingleStarted/jingleEnded status so the control panel can show a
  * countdown for the standalone jingle alongside whatever the queue is

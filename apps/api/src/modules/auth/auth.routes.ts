@@ -2,6 +2,7 @@ import { Router, type CookieOptions } from "express";
 import { LoginRequestSchema } from "@spectado/shared-types";
 import { config } from "../../config/env.js";
 import { requireAuth } from "../../middleware/auth.js";
+import { loginRateLimit } from "../../middleware/rateLimit.js";
 import {
   InvalidCredentialsError,
   authenticate,
@@ -26,7 +27,7 @@ const cookieBase: CookieOptions = {
   sameSite: "strict",
 };
 
-authRoutes.post("/login", async (req, res, next) => {
+authRoutes.post("/login", loginRateLimit, async (req, res, next) => {
   const parsed = LoginRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request body", issues: parsed.error.issues });

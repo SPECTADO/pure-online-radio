@@ -7,22 +7,26 @@ import { RingBuffer } from "../core/ringBuffer.js";
 import { FfmpegProcess } from "../process/ffmpegProcess.js";
 import type { Logger } from "../util/logger.js";
 
-/** ~5s of buffered audio at 20ms/frame -- headroom against decode I/O jitter. */
+/** ~5s of audio at 20ms/frame -- an upper bound on the buffer, NOT steady-state read-ahead (ffmpeg runs with `-re`, so
+ * the ring normally holds ~one pipe chunk; the capacity only absorbs bursts, e.g. -re catching up after a stall). */
 const RING_BUFFER_CAPACITY_FRAMES = 250;
 /** 1s -- a non-zero ffmpeg exit before this much audio counts as a failed decode (see "ended"). */
 const MIN_HEALTHY_FRAMES = 50;
 
 /**
- * REAL: decodes `directive.url` (a short-lived presigned MinIO GET url) via a
+ * REAL: decodes `directive.url` (a short-lived presigned S3 GET url) via a
  * spawned ffmpeg child into raw f32le/48000/stereo PCM, frames it into exact
- * 20ms chunks (PcmFramer), and buffers a few seconds ahead of real-time in a
- * RingBuffer so mixer tick jitter / decode I/O hiccups never starve the bus.
+ * 20ms chunks (PcmFramer), and buffers into a
+ * RingBuffer that decouples the mixer's 20ms tick from ffmpeg's pipe delivery.
+ * Because ffmpeg runs with `-re` (real-time pacing) the buffer is shallow at
+ * steady state -- it is not a multi-second read-ahead cushion.
  *
- * Emits `"ended"` exactly once, once ffmpeg has exited AND the ring buffer
- * has fully drained -- the signal queueController uses to advance to the next
+ * Emits `"ended"` exactly once, once ffmpeg has exited, its stdout has been fully
+ * read ('close', not 'exit' -- the last PCM chunks can arrive after 'exit') AND the
+ * ring buffer has fully drained -- the signal queueController uses to advance to the next
  * queue item. Its argument is `failed`: true when the decode evidently never
  * worked (no audio at all, or a non-zero exit within the first second -- a
- * 403/404 presigned URL, MinIO unreachable, a corrupt file), so the controller
+ * 403/404 presigned URL, Garage unreachable, a corrupt file), so the controller
  * can back off instead of instantly claiming the next item and burning through
  * the whole queue. `"audio"` fires once, on the first decoded frame.
  * `destroy()` hard-kills playback (used for an explicit "skip"; no graceful
@@ -86,7 +90,9 @@ export class QueueSource extends EventEmitter implements Source {
       }
     });
     this.ffmpeg.on("stderr", (line: string) => this.logger.debug({ line, mediaId: directive.mediaId }, "ffmpeg[queue]"));
-    this.ffmpeg.on("exit", (code, signal) => {
+    // 'close' (not 'exit'): 'exit' can fire before the last stdout chunks have
+    // been emitted, which would end the track with audio still in flight.
+    this.ffmpeg.on("close", (code, signal) => {
       this.ffmpegExited = true;
       this.exitCode = code;
       if (!this.destroyed) {

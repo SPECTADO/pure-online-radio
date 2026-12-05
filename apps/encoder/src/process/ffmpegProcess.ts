@@ -5,10 +5,10 @@ import type { Logger } from "../util/logger.js";
 
 /**
  * Generic child-process wrapper around ffmpeg (or any other binary, really).
- * Used by masterEncoder.ts today for the persistent HLS-encode process, and
- * intended for reuse by future decode sources (queueSource/relaySource/
- * micSource all eventually spawn `ffmpeg -i <url> -f f32le pipe:1` and read
- * stdout via pcmFraming.ts).
+ * Used by masterEncoder.ts / llHlsEncoder.ts for the persistent HLS-encode
+ * processes and by the decode sources (queueSource/jingleSource/relaySource/
+ * micSource), which spawn ffmpeg to produce f32le PCM on stdout and frame it
+ * via pcmFraming.ts.
  *
  * Emits:
  *   - "stdout" (chunk: Buffer)       raw stdout bytes (PCM for decode sources)

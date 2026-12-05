@@ -72,7 +72,12 @@ export function VoiceTrackEditor({
   onChange: (buffer: AudioBuffer) => void;
 }) {
   const contextRef = useRef<AudioContext | null>(null);
-  if (!contextRef.current) contextRef.current = new AudioContext();
+  // Created lazily (and recreated if closed): the unmount cleanup closes it, and StrictMode's
+  // dev-only mount/cleanup/mount cycle would otherwise leave a closed context in the ref.
+  const getContext = () => {
+    if (!contextRef.current || contextRef.current.state === "closed") contextRef.current = new AudioContext();
+    return contextRef.current;
+  };
 
   const [history, setHistory] = useState<AudioBuffer[]>([initialBuffer]);
   // history is never emptied (pushHistory only appends, handleUndo only pops down to length 1).
@@ -114,6 +119,7 @@ export function VoiceTrackEditor({
     return () => {
       sourceNodeRef.current?.stop();
       void contextRef.current?.close();
+      contextRef.current = null;
     };
   }, []);
 
@@ -230,8 +236,9 @@ export function VoiceTrackEditor({
   }
 
   function startPlayback(fromMs: number): void {
-    const context = contextRef.current;
-    if (!context) return;
+    const context = getContext();
+    // Resume if the browser autoplay policy left it suspended (also covers a fresh context).
+    void context.resume();
     sourceNodeRef.current?.stop();
 
     const source = context.createBufferSource();
@@ -280,13 +287,13 @@ export function VoiceTrackEditor({
   }
 
   function handleTrim(): void {
-    if (!selection || !contextRef.current) return;
-    pushHistory(sliceBuffer(contextRef.current, buffer, selection.startMs, selection.endMs));
+    if (!selection) return;
+    pushHistory(sliceBuffer(getContext(), buffer, selection.startMs, selection.endMs));
   }
 
   function handleRemove(): void {
-    if (!selection || !contextRef.current) return;
-    pushHistory(removeRange(contextRef.current, buffer, selection.startMs, selection.endMs));
+    if (!selection) return;
+    pushHistory(removeRange(getContext(), buffer, selection.startMs, selection.endMs));
   }
 
   function handleUndo(): void {

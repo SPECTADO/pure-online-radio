@@ -10,7 +10,7 @@ import {
   type UpcomingTriggerDTO,
 } from "@spectado/shared-types";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
-import { findActiveMedia } from "../../lib/media.js";
+import { findMedia } from "../../lib/media.js";
 import { logger } from "../../logger.js";
 import { UPCOMING_TRIGGER_WINDOW_MS } from "../../scheduler/constants.js";
 import { computeNextOccurrence } from "../../scheduler/triggerEngine.js";
@@ -164,7 +164,7 @@ queueRoutes.post("/items", async (req, res) => {
   }
 
   const { mediaKind, mediaId, playNext } = parsed.data;
-  const media = await findActiveMedia(mediaKind, mediaId);
+  const media = await findMedia(mediaKind, mediaId);
   if (!media) {
     res.status(404).json({ error: `${mediaKind.toLowerCase()} not found` });
     return;
@@ -212,13 +212,16 @@ queueRoutes.post("/items", async (req, res) => {
 });
 
 queueRoutes.delete("/items/:id", async (req, res) => {
-  const existing = await prisma.scheduledItem.findUnique({ where: { id: req.params.id } });
-  if (!existing || existing.status !== "PENDING") {
+  // Status-guarded delete: if the encoder claims the item between a check and the delete, a
+  // plain delete-by-id would remove the already-PLAYED row (nulling its history FK).
+  const { count } = await prisma.scheduledItem.deleteMany({
+    where: { id: req.params.id, status: "PENDING" },
+  });
+  if (count === 0) {
     res.status(404).json({ error: "queue item not found" });
     return;
   }
 
-  await prisma.scheduledItem.delete({ where: { id: existing.id } });
   await publishQueueUpdated("item-removed");
   res.status(204).send();
 });

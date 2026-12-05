@@ -39,7 +39,7 @@ voiceTracksRoutes.get("/", async (_req, res) => {
   res.json(voiceTracks.map((voiceTrack) => VoiceTrackSchema.parse(toVoiceTrackDTO(voiceTrack))));
 });
 
-// For control-panel audio preview -- streamed (not a direct MinIO URL, which a browser can
+// For control-panel audio preview -- streamed (not a direct S3 URL, which a browser can
 // never reach) with Range pass-through so <audio> can seek, same as jingles/:id/audio.
 // `?download=1` additionally sets Content-Disposition so the "Download" row action gets a
 // save dialog with the voice track's title instead of playing inline.

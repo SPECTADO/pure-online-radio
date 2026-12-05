@@ -1,0 +1,28 @@
+# Single-node Garage config for spectado-pure-online-radio.
+#
+# Bind-mounted read-only into the `garage` service (docker-compose.yml) -- editing it
+# only needs `docker compose restart garage`.
+#
+# SECRETS ARE NOT IN THIS FILE. Garage reads them from the environment instead
+# (`rpc_secret` <- GARAGE_RPC_SECRET, `admin.admin_token` <- GARAGE_ADMIN_TOKEN), which
+# docker-compose.yml fills from .env.
+
+metadata_dir = "/var/lib/garage/meta"
+data_dir = "/var/lib/garage/data"
+db_engine = "lmdb"
+
+# One node, no redundancy. Raise only together with a multi-node layout.
+replication_factor = 1
+
+rpc_bind_addr = "[::]:3901"
+rpc_public_addr = "garage:3901"
+
+[s3_api]
+# Must match the region the AWS SDK signs with (apps/api/src/lib/storage.ts).
+s3_region = "garage"
+api_bind_addr = "[::]:3900"
+# No root_domain: this stack only uses path-style requests (http://garage:3900/<bucket>/<key>).
+
+[admin]
+# Used by the one-shot `garage-init` service (layout, key import, bucket creation).
+api_bind_addr = "[::]:3903"

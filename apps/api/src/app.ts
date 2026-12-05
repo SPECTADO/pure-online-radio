@@ -31,8 +31,15 @@ import { redis } from "./redis/client.js";
 export function createApp(): Express {
   const app = express();
 
+  // Exactly one reverse-proxy hop (Caddy, apps/webserver/Caddyfile) sits in front of the api and
+  // sets X-Forwarded-For. Trusting one hop makes req.ip the real client address, which the rate
+  // limiters key on. Must be set before them. A client that reaches the api without that hop could
+  // fake XFF, so nothing else may expose it: the dev override publishes the port on 127.0.0.1 only,
+  // and the Vite dev proxies set `xfwd` so they append the real peer address like Caddy does.
+  app.set("trust proxy", 1);
+
   app.use(helmet());
-  // Same-origin via the nginx proxy in front of api/control-panel/player, so a
+  // Same-origin via the Caddy proxy in front of api/control-panel/player, so a
   // permissive reflect-origin CORS config is fine for v1.
   app.use(cors({ origin: true, credentials: true }));
   app.use(cookieParser());

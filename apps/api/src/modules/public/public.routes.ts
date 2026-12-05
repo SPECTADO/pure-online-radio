@@ -33,7 +33,7 @@ publicRoutes.get("/station", async (_req, res) => {
   res.json(StationSettingsSchema.parse(toStationSettingsDTO(settings)));
 });
 
-// Streamed (not a direct MinIO URL, which a browser can never reach) --
+// Streamed (not a direct S3 URL, which a browser can never reach) --
 // same reasoning as the library's cover-art routes, just public + singleton.
 publicRoutes.get("/station/logo", async (_req, res) => {
   const settings = await prisma.stationSettings.findFirst({ select: { logoKey: true } });

@@ -29,6 +29,8 @@ export default defineConfig({
       "/api": {
         target: devApiProxyTarget,
         changeOrigin: true,
+        // Append the real peer to X-Forwarded-For (the api trusts one hop; see apps/api/src/app.ts).
+        xfwd: true,
         // The api app itself mounts routes at the bare path (/public, etc,
         // no /api prefix) -- nginx strips the /api prefix in production
         // (see apps/webserver/nginx/conf.d/default.conf), so the dev proxy

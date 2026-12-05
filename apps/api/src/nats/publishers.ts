@@ -10,7 +10,6 @@ import {
   LiveStopCommandSchema,
   NATS_SUBJECTS,
   QueueUpdatedBroadcastSchema,
-  RelayCancelCommandSchema,
   RelayStartCommandSchema,
   RelayStopCommandSchema,
   SetModeCommandSchema,
@@ -21,34 +20,45 @@ import {
   type LiveStartCommand,
   type LiveStopCommand,
   type PlaybackMode,
-  type RelayCancelCommand,
   type RelayStartCommand,
   type RelayStopCommand,
   type SetModeCommand,
 } from "@spectado/shared-types";
 import { getPresignedGetUrl } from "../lib/storage.js";
+import { logger } from "../logger.js";
 import { publish } from "./client.js";
 
 const JINGLE_URL_BUFFER_SECONDS = 120;
 
-/** Publishes to NATS and always writes a CommandAuditLog row, regardless of outcome. */
+/**
+ * Publishes to NATS and writes a CommandAuditLog row. `redact` strips secrets from the payload before it is
+ * persisted. The audit write is best-effort once the command is published: a failing audit insert is logged
+ * but never fails (or masks the error of) the command itself.
+ */
 async function auditAndPublish<T extends Record<string, unknown>>(
   subject: string,
   schema: z.ZodType<T>,
   payload: T,
   userId: string | null,
+  redact?: (payload: T) => Record<string, unknown>,
 ): Promise<void> {
   let result = "published";
+  let failure: unknown = null;
   try {
     publish(subject, schema, payload);
   } catch (err) {
     result = `rejected: ${err instanceof Error ? err.message : String(err)}`;
-    throw err;
-  } finally {
-    await prisma.commandAuditLog.create({
-      data: { userId, commandSubject: subject, payload: payload as unknown as Prisma.InputJsonValue, result },
-    });
+    failure = err;
   }
+  try {
+    const audited = redact ? redact(payload) : payload;
+    await prisma.commandAuditLog.create({
+      data: { userId, commandSubject: subject, payload: audited as unknown as Prisma.InputJsonValue, result },
+    });
+  } catch (err) {
+    logger.error({ err, subject }, "[nats] failed to write command audit log");
+  }
+  if (failure) throw failure;
 }
 
 export async function publishAdvanceCommand(params: {
@@ -106,18 +116,31 @@ export async function publishJingleStopCommand(params: {
 }
 
 export async function publishLiveStartCommand(params: {
+  /** Lets the caller start waiting for the encoder's ack before the command is published. */
+  commandId?: string;
   sessionId: string;
   token: string;
   expiresAt: Date;
   userId: string | null;
+  userName: string;
+  musicVolume: number;
+  takeOver: boolean;
 }): Promise<LiveStartCommand> {
   const command: LiveStartCommand = {
-    commandId: randomUUID(),
+    commandId: params.commandId ?? randomUUID(),
     sessionId: params.sessionId,
     token: params.token,
     expiresAt: params.expiresAt.toISOString(),
+    userId: params.userId,
+    userName: params.userName,
+    musicVolume: params.musicVolume,
+    takeOver: params.takeOver,
   };
-  await auditAndPublish(NATS_SUBJECTS.cmd.liveStart, LiveStartCommandSchema, command, params.userId);
+  // The token is a bearer credential for the mic websocket: it must never reach the audit log.
+  await auditAndPublish(NATS_SUBJECTS.cmd.liveStart, LiveStartCommandSchema, command, params.userId, (c) => ({
+    ...c,
+    token: "[redacted]",
+  }));
   return command;
 }
 
@@ -166,15 +189,6 @@ export async function publishRelayStopCommand(params: {
 }): Promise<RelayStopCommand> {
   const command: RelayStopCommand = { commandId: randomUUID(), relayId: params.relayId };
   await auditAndPublish(NATS_SUBJECTS.cmd.relayStop, RelayStopCommandSchema, command, params.userId);
-  return command;
-}
-
-export async function publishRelayCancelCommand(params: {
-  relayId: string;
-  userId: string | null;
-}): Promise<RelayCancelCommand> {
-  const command: RelayCancelCommand = { commandId: randomUUID(), relayId: params.relayId };
-  await auditAndPublish(NATS_SUBJECTS.cmd.relayCancel, RelayCancelCommandSchema, command, params.userId);
   return command;
 }
 

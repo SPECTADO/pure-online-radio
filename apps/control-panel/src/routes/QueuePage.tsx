@@ -68,7 +68,15 @@ export function QueuePage() {
     refetchInterval: 10_000,
   });
   useNatsSubject<NowPlayingStatus>(NATS_SUBJECTS.encoderStatus.nowPlaying, (data) => {
+    const previousStartedAt = queryClient.getQueryData<NowPlayingDTO>(NOW_PLAYING_KEY)?.startedAt;
     queryClient.setQueryData<NowPlayingDTO>(NOW_PLAYING_KEY, data);
+    // The api only publishes queueUpdated for add/remove/clear/reorder, not when an item starts
+    // playing, and drops the started item off /queue a moment after this event -- so on a genuine
+    // track change wait it out, then refresh "Up Next" (same as the Dashboard) instead of
+    // showing the started item until the 10s poll.
+    if (previousStartedAt !== data.startedAt) {
+      setTimeout(() => queryClient.invalidateQueries({ queryKey: QUEUE_KEY }), 1000);
+    }
   });
 
   const mergedList = useMemo(

@@ -6,21 +6,22 @@
   "main": "./dist/index.js",
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=../../.env src/index.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
     "start": "tsx --env-file-if-exists=../../.env dist/index.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
+    "@nats-io/transport-node": "^3.5.0",
     "@spectado/shared-types": "workspace:*",
-    "nats": "^2.28.0",
-    "pino": "^9.5.0",
-    "tsx": "^4.19.0",
-    "ws": "^8.18.0",
+    "pino": "^10.4.0",
+    "tsx": "^4.23.15",
+    "ws": "^8.23.1",
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
-    "@types/ws": "^8.5.13",
+    "@types/node": "^24.19.4",
+    "@types/ws": "^8.18.2",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

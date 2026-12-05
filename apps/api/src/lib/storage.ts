@@ -12,14 +12,15 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { config } from "../config/env.js";
 
 /**
- * MinIO is S3-API-compatible, so the plain AWS SDK v3 S3 client works
- * unmodified against it -- `forcePathStyle` is the one setting MinIO actually
- * requires (virtual-hosted-style bucket URLs don't resolve for a
- * self-hosted, non-DNS-wildcarded endpoint).
+ * Garage (the bundled object store) is S3-API-compatible, so the plain AWS SDK v3
+ * S3 client works unmodified against it. Two settings matter: `forcePathStyle`
+ * (virtual-hosted-style bucket URLs don't resolve for a self-hosted,
+ * non-DNS-wildcarded endpoint) and `region`, which must match garage.toml's
+ * `s3_region` ("garage") -- Garage rejects requests signed for another region.
  */
 const s3 = new S3Client({
   endpoint: config.s3.endpoint,
-  region: "us-east-1", // MinIO ignores this; the SDK requires some value.
+  region: config.s3.region,
   forcePathStyle: config.s3.forcePathStyle,
   credentials: {
     accessKeyId: config.s3.accessKeyId,
@@ -45,7 +46,7 @@ export async function deleteObject(key: string): Promise<void> {
 }
 
 /** Used by the system status page -- HeadBucket works against any S3-compatible
- * endpoint (unlike MinIO's own `/minio/health/live`), so this keeps working if
+ * endpoint (unlike a vendor-specific health URL), so this keeps working if
  * `S3_ENDPOINT` is later pointed at a real AWS/other provider. */
 export async function isStorageHealthy(): Promise<boolean> {
   try {
@@ -78,7 +79,7 @@ function emptyKindStats(): StorageKindStats {
  * Used by the system status page. A single paginated listing of the whole
  * bucket, bucketed by the `{kind}/{id}/...` key prefix convention (see
  * songAudioKey/jingleAudioKey/adAudioKey below) -- real object counts/bytes
- * as MinIO actually has them (so this also counts cover art and any
+ * as the object store actually has them (so this also counts cover art and any
  * orphaned objects), not a derived sum of the DB's fileSizeBytes columns.
  */
 export async function getStorageStats(): Promise<StorageStats> {
@@ -124,10 +125,11 @@ export async function getStorageStats(): Promise<StorageStats> {
 }
 
 /**
- * MinIO is deliberately never given a published host port (see docker-compose.yml/README) --
- * so a presigned URL naming its internal `minio:9000` endpoint is only ever
- * fetchable from inside the compose network, never from a manager's browser.
- * This is fine for server-to-server consumers (e.g. the encoder's future
+ * Garage is never exposed through the webserver (the dev override only binds it to
+ * 127.0.0.1:9000 for host tools) -- and a presigned URL names the internal
+ * `garage:3900` host it was signed for, so it is only ever fetchable from inside
+ * the compose network, never from a manager's browser.
+ * This is fine for server-to-server consumers (e.g. the encoder's
  * `/internal/playback/next` audio URL, resolved and used entirely inside the
  * Docker network) but NOT for anything rendered in the control panel --
  * browser-facing assets (cover art) must instead be streamed through an
@@ -151,7 +153,7 @@ export interface ObjectStream {
 }
 
 /**
- * `range` is passed straight through to MinIO's own Range support (S3 API) --
+ * `range` is passed straight through to the S3 API's own Range support (S3 API) --
  * used for audio preview playback, where the browser's `<audio>` element
  * issues Range requests on its own (seeking, and some browsers probe the
  * end of the file to read duration metadata even before playback starts).
@@ -172,7 +174,7 @@ export async function getObjectStream(key: string, range?: string): Promise<Obje
 // ── Object key layout ────────────────────────────────────────────────────
 // Every library media type gets its own top-level "folder" (S3 key prefix),
 // with each item further namespaced by its own id -- keeps the bucket
-// browsable in the MinIO console and means deleting an item's folder never
+// browsable with any S3 client and means deleting an item's folder never
 // risks touching another item's files.
 //
 // Every key also carries a random per-upload token: a replacement upload

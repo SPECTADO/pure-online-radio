@@ -7,7 +7,7 @@ import { FfmpegProcess } from "../process/ffmpegProcess.js";
 import { ProcessSupervisor } from "../process/processSupervisor.js";
 import type { Logger } from "../util/logger.js";
 
-/** ~5s of buffered audio at 20ms/frame -- same headroom as QueueSource. */
+/** ~5s of audio at 20ms/frame -- an upper bound, shallow at steady state because ffmpeg runs with `-re`. */
 const RING_BUFFER_CAPACITY_FRAMES = 250;
 /** How long to wait for the first audio frame before treating the relay as failed-to-connect. */
 const CONNECT_TIMEOUT_MS = 10_000;
@@ -22,13 +22,14 @@ export interface RelayDirective {
  * REAL: decodes an external relay `url` via a supervised ffmpeg process,
  * mirroring QueueSource's decode pipeline (PcmFramer -> RingBuffer) but
  * wrapping ffmpeg in a ProcessSupervisor instead of a one-shot process --
- * unlike a queue track's presigned MinIO url, a relay upstream can be a live
+ * unlike a queue track's presigned S3 url, a relay upstream can be a live
  * feed that drops mid-play and needs reconnecting, not just decoded once.
  *
  * Emits:
  *  - "ended": ffmpeg exited cleanly (code 0) -- the relay legitimately
- *    finished (on-demand EOF). Stops the supervisor first so it doesn't
- *    respawn a source that's done.
+ *    finished (on-demand EOF). Stops the supervisor so it doesn't respawn a
+ *    source that's done, then emits only once the process's stdout has been
+ *    fully read ('close') and the ring buffer has drained, so the tail isn't cut.
  *  - "failed": `onFailure` is "fallbackToQueue" and no audio was ever
  *    received within CONNECT_TIMEOUT_MS of starting. Never applies once
  *    connected -- a later drop is just a reconnect (see ProcessSupervisor's
@@ -40,6 +41,9 @@ export class RelaySource extends EventEmitter implements Source {
   private readonly ring = new RingBuffer<Buffer>(RING_BUFFER_CAPACITY_FRAMES);
   private readonly supervisor: ProcessSupervisor;
   private connected = false;
+  /** ffmpeg exited cleanly (code 0); 'ended' is emitted from getFrame() once stdout is fully read and the ring is empty. */
+  private finishing = false;
+  private stdoutClosed = false;
   private endedEmitted = false;
   private destroyed = false;
   private connectTimer: NodeJS.Timeout | null = null;
@@ -116,15 +120,16 @@ export class RelaySource extends EventEmitter implements Source {
       if (code === 0) {
         // Clean EOF -- the relay legitimately finished. Stop the supervisor
         // before its own "exit" listener runs (ours was attached first, here
-        // inside the factory it was given) so it doesn't respawn.
+        // inside the factory it was given) so it doesn't respawn. Don't emit
+        // "ended" yet: stdout chunks can still arrive after 'exit'.
+        this.finishing = true;
         this.supervisor.stop();
-        if (!this.endedEmitted) {
-          this.endedEmitted = true;
-          this.emit("ended");
-        }
         return;
       }
       this.logger.warn({ relayId: this.directive.relayId, code, signal }, "relay source ffmpeg exited unexpectedly; supervisor will retry");
+    });
+    proc.on("close", () => {
+      if (this.finishing) this.stdoutClosed = true;
     });
     proc.on("error", (err) => {
       this.logger.error({ err, relayId: this.directive.relayId }, "relay source ffmpeg failed to spawn");
@@ -135,7 +140,12 @@ export class RelaySource extends EventEmitter implements Source {
 
   getFrame(): Float32Array | null {
     const frame = this.ring.shift();
-    return frame ? bufferToFloat32Frame(frame) : null;
+    if (frame) return bufferToFloat32Frame(frame);
+    if (this.stdoutClosed && !this.endedEmitted) {
+      this.endedEmitted = true;
+      this.emit("ended");
+    }
+    return null;
   }
 
   destroy(): void {

@@ -1,4 +1,4 @@
-FROM nats:2.11-alpine
+FROM nats:2.15.3-alpine
 
 RUN apk add --no-cache gettext
 

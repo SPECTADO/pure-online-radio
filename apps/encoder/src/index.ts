@@ -73,7 +73,20 @@ async function main(): Promise<void> {
   // --- control plane: NATS commands in, status out ---
   const natsClient = await NatsClient.connect(config, logger);
 
-  const statusPublisher = new StatusPublisher(natsClient, healthMonitor, mixer, logger, config.hlsOutputDir);
+  // --- live mic: the websocket server reports socket events to the controller (its session handler);
+  // the controller ends sockets through the server and publishes live.state through statusPublisher. ---
+  const liveMicServer = new LiveMicServer({ port: config.liveMicWsPort, logger });
+  let liveMicController: LiveMicController | null = null;
+  const statusPublisher = new StatusPublisher(natsClient, healthMonitor, mixer, logger, config.hlsOutputDir, () =>
+    liveMicController ? liveMicController.snapshot() : { session: null, musicVolume: mixer.musicVolume },
+  );
+  liveMicController = new LiveMicController({
+    mixer,
+    server: liveMicServer,
+    publishState: (snapshot) => statusPublisher.publishLiveState(snapshot),
+    logger,
+  });
+  liveMicServer.setHandler(liveMicController);
   const heartbeatTimer = statusPublisher.startHeartbeatLoop(config.heartbeatIntervalMs);
 
   // --- playback queue: real ffmpeg-decoded audio, one queue item after
@@ -82,19 +95,13 @@ async function main(): Promise<void> {
   const jingleController = new JingleController(mixer, statusPublisher, logger);
   const relayController = new RelayController(mixer, queueController, statusPublisher, logger);
 
-  // --- live mic: websocket + controller reference each other, so the controller is
-  // constructed second and the server's callback closes over it (never invoked before
-  // both exist -- only on a real incoming socket event, well after this function returns). ---
-  let liveMicController: LiveMicController;
-  const liveMicServer = new LiveMicServer(config.liveMicWsPort, logger, (sessionId) =>
-    liveMicController.handleSocketClosed(sessionId),
-  );
-  liveMicController = new LiveMicController(mixer, liveMicServer, statusPublisher, logger);
-
   startCommandRouter(natsClient, logger, { queueController, jingleController, relayController, liveMicController });
   queueController.start();
 
-  liveMicServer.start();
+  await liveMicServer.start();
+  // Tell subscribers (the api) the encoder's live-mic state right away -- after an encoder restart that is
+  // "no session", which lets the api clear a session it was still mirroring.
+  liveMicController.publish();
 
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
@@ -103,7 +110,8 @@ async function main(): Promise<void> {
     logger.info({ signal }, "shutting down encoder");
 
     clearInterval(heartbeatTimer);
-    liveMicServer.stop();
+    await liveMicServer.stop().catch((err: unknown) => logger.warn({ err }, "error stopping live-mic websocket server"));
+    liveMicController?.shutdown();
     mixer.stop();
     encoder.stop();
     fifoWriter.close();

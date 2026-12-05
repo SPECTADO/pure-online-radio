@@ -1,9 +1,7 @@
-import { connect, StringCodec, type NatsConnection } from "nats";
+import { connect, type NatsConnection } from "@nats-io/transport-node";
 import type { z } from "zod";
 import { config } from "../config/env.js";
 import { logger } from "../logger.js";
-
-const sc = StringCodec();
 
 let connection: NatsConnection | undefined;
 
@@ -81,31 +79,7 @@ export async function disconnectNats(): Promise<void> {
 /** Validates `payload` against `schema`, then publishes it JSON-encoded to `subject`. Throws on schema failure. */
 export function publish<T>(subject: string, schema: z.ZodType<T>, payload: T): void {
   const validated = schema.parse(payload);
-  getNatsConnection().publish(subject, sc.encode(JSON.stringify(validated)));
-}
-
-/**
- * Subscribes to a single, fully-typed subject (no wildcards). Malformed
- * messages are logged and dropped rather than crashing the subscription.
- */
-export function subscribeTyped<T>(
-  subject: string,
-  schema: z.ZodType<T>,
-  handler: (payload: T) => void | Promise<void>,
-): void {
-  const sub = getNatsConnection().subscribe(subject);
-  void (async () => {
-    for await (const msg of sub) {
-      try {
-        const parsed = schema.parse(JSON.parse(sc.decode(msg.data)));
-        await handler(parsed);
-      } catch (err) {
-        logger.warn({ err, subject: msg.subject }, "[nats] failed to handle message");
-      }
-    }
-  })().catch((err) => {
-    logger.error({ err, subject }, "[nats] subscription loop crashed");
-  });
+  getNatsConnection().publish(subject, JSON.stringify(validated));
 }
 
 /**
@@ -123,7 +97,7 @@ export function subscribeRaw(
   void (async () => {
     for await (const msg of sub) {
       try {
-        const data: unknown = JSON.parse(sc.decode(msg.data));
+        const data: unknown = msg.json();
         await handler(msg.subject, data);
       } catch (err) {
         logger.warn({ err, subject: msg.subject }, "[nats] failed to parse/handle message");

@@ -20,6 +20,8 @@ const ZERO_SAMPLES = new Float32Array(FRAME_SAMPLES);
  */
 export class TransitionSource implements Source {
   private elapsedFrames = 0;
+  /** Reused output frame; valid until the next getFrame() call (the mixer copies it out immediately). */
+  private readonly mixed = new Float32Array(FRAME_SAMPLES);
 
   constructor(
     private readonly from: Source,
@@ -40,11 +42,11 @@ export class TransitionSource implements Source {
     const fromSamples = this.from.getFrame() ?? ZERO_SAMPLES;
     const toSamples = this.to.getFrame() ?? ZERO_SAMPLES;
 
-    const mixed = new Float32Array(FRAME_SAMPLES);
+    // Plain linear sum: peaks above full scale are handled once, by the mixer's
+    // master look-ahead limiter (core/limiter.ts), not by saturating here.
+    const mixed = this.mixed;
     for (let i = 0; i < FRAME_SAMPLES; i++) {
-      // Two live sources summed can exceed +/-1.0 -- soft-limit, same tanh
-      // curve Mixer.tick uses while a jingle is mixed onto the primary bus.
-      mixed[i] = Math.tanh((fromSamples[i] ?? 0) * fromGain + (toSamples[i] ?? 0) * toGain);
+      mixed[i] = (fromSamples[i] ?? 0) * fromGain + (toSamples[i] ?? 0) * toGain;
     }
     return mixed;
   }

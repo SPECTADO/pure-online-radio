@@ -1,6 +1,12 @@
 import { FormEvent, useState } from "react";
-import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate, type Location } from "react-router-dom";
 import { useAuthStore } from "../lib/authStore";
+
+/** Deep link ProtectedRoute bounced us from, including its query string and hash. */
+function returnTo(state: unknown): string {
+  const from = (state as { from?: Location } | null)?.from;
+  return from ? `${from.pathname}${from.search ?? ""}${from.hash ?? ""}` : "/";
+}
 
 export function LoginPage() {
   const login = useAuthStore((s) => s.login);
@@ -14,7 +20,7 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null);
 
   if (user) {
-    const from = (location.state as { from?: Location })?.from?.pathname ?? "/";
+    const from = returnTo(location.state);
     return <Navigate to={from} replace />;
   }
 
@@ -25,7 +31,7 @@ export function LoginPage() {
     try {
       await login(username, password);
       // Back to the deep link ProtectedRoute bounced us from, not always the Dashboard.
-      navigate((location.state as { from?: Location })?.from?.pathname ?? "/", { replace: true });
+      navigate(returnTo(location.state), { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
     } finally {

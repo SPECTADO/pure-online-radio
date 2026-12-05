@@ -15,6 +15,8 @@ export function PlayerControls({
   onToggleMute,
   onVolumeChange,
 }: PlayerControlsProps) {
+  // Volume 0 is silent just like muted -- show it as such.
+  const silent = muted || volume === 0;
   return (
     <div className="flex w-full max-w-xs flex-col items-center gap-3">
       <div className="flex items-center justify-center gap-4">
@@ -30,10 +32,10 @@ export function PlayerControls({
         <button
           type="button"
           onClick={onToggleMute}
-          aria-label={muted ? "Unmute" : "Mute"}
+          aria-label={silent ? "Unmute" : "Mute"}
           className="flex h-11 w-11 items-center justify-center rounded-full border border-slate-700 text-slate-300 transition hover:border-slate-500 hover:text-white"
         >
-          {muted ? <MutedIcon /> : <VolumeIcon />}
+          {silent ? <MutedIcon /> : <VolumeIcon />}
         </button>
       </div>
 

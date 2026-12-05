@@ -16,6 +16,8 @@ const EnvSchema = z.object({
 
   S3_ENDPOINT: z.string().min(1, "S3_ENDPOINT is required"),
   S3_BUCKET: z.string().min(1, "S3_BUCKET is required"),
+  // Garage's default region is "garage"; compose passes "" for an unset var, so fall back to it.
+  S3_REGION: z.preprocess((v) => (v === "" ? undefined : v), z.string().min(1).default("garage")),
   S3_ACCESS_KEY_ID: z.string().min(1, "S3_ACCESS_KEY_ID is required"),
   S3_SECRET_ACCESS_KEY: z.string().min(1, "S3_SECRET_ACCESS_KEY is required"),
   // Not z.coerce.boolean(): that's Boolean(string), so "false" would mean true. Empty (what
@@ -86,6 +88,7 @@ export const config = {
   s3: {
     endpoint: env.S3_ENDPOINT,
     bucket: env.S3_BUCKET,
+    region: env.S3_REGION,
     accessKeyId: env.S3_ACCESS_KEY_ID,
     secretAccessKey: env.S3_SECRET_ACCESS_KEY,
     forcePathStyle: env.S3_FORCE_PATH_STYLE,
@@ -112,5 +115,3 @@ export const config = {
 
   encoderCallbackToken: env.ENCODER_CALLBACK_TOKEN,
 } as const;
-
-export type Config = typeof config;

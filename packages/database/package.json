@@ -16,15 +16,14 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@prisma/adapter-pg": "^7.9.0",
-    "@prisma/client": "^7.9.0"
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1"
   },
   "devDependencies": {
-    "prisma": "^7.9.0",
-    "tsx": "^4.23.1",
-    "bcryptjs": "^2.4.3",
-    "@types/bcryptjs": "^2.4.6",
-    "@types/node": "^22.10.0",
+    "prisma": "7.10.1",
+    "tsx": "^4.23.15",
+    "bcryptjs": "^3.0.3",
+    "@types/node": "^24.19.4",
     "typescript": "catalog:"
   }
 }

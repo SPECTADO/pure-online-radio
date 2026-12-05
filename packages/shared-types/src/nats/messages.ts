@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { PlaybackModeSchema } from "../dto/common.js";
 import { NowPlayingSchema } from "../dto/now-playing.js";
+import { LiveSessionStateSchema } from "../live-mic/protocol.js";
 
 /** Every command/status/control payload agreed on by api <-> encoder <-> control-panel. */
 
@@ -34,11 +35,20 @@ export type JinglePlayCommand = z.infer<typeof JinglePlayCommandSchema>;
 export const JingleStopCommandSchema = z.object({ commandId: z.string() });
 export type JingleStopCommand = z.infer<typeof JingleStopCommandSchema>;
 
+// Authorizes a mic session on the encoder (state `connecting` until the browser's websocket says hello).
+// The encoder rejects it (ack ok:false) while another session is active unless takeOver is true, in which
+// case the active session is ended with reason "taken over". `token` is a secret: never log it or store it
+// in an audit payload.
 export const LiveStartCommandSchema = z.object({
   commandId: z.string(),
   sessionId: z.string(),
   token: z.string(),
   expiresAt: z.string().datetime(),
+  userId: z.string().nullable(),
+  userName: z.string(),
+  // Station music level under the mic (linear 0..1), applied for this session.
+  musicVolume: z.number().min(0).max(1),
+  takeOver: z.boolean().default(false),
 });
 export type LiveStartCommand = z.infer<typeof LiveStartCommandSchema>;
 
@@ -49,8 +59,9 @@ export const LiveStopCommandSchema = z.object({
 export type LiveStopCommand = z.infer<typeof LiveStopCommandSchema>;
 
 // Station-wide, not session-scoped -- sets the duck target the mixer ramps the primary
-// bus toward whenever a mic is live (core/mixer.ts). Takes effect immediately if a mic
-// session is already active, otherwise just updates the stored target for next time.
+// bus toward while the mic is delivering audio. Takes effect immediately if a mic session
+// is active (and is reflected in the next `live.state`); the api also persists it and sends
+// it with every LiveStartCommand.
 export const LiveMusicVolumeCommandSchema = z.object({
   commandId: z.string(),
   volume: z.number().min(0).max(1),
@@ -84,6 +95,31 @@ export type RelayCancelCommand = z.infer<typeof RelayCancelCommandSchema>;
 // /status) can't drift apart on what "stale" means.
 export const HEARTBEAT_STALE_MS = 15_000;
 
+/** The encoder's current mic session, as published in `live.state` and embedded in the heartbeat. */
+export const LiveSessionInfoSchema = z.object({
+  sessionId: z.string(),
+  userId: z.string().nullable(),
+  userName: z.string(),
+  startedAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+  state: LiveSessionStateSchema,
+});
+export type LiveSessionInfo = z.infer<typeof LiveSessionInfoSchema>;
+
+/** Live mic snapshot: the active session (null when off air) and the music level under the mic (linear 0..1). */
+export const LiveStateSnapshotSchema = z.object({
+  session: LiveSessionInfoSchema.nullable(),
+  musicVolume: z.number().min(0).max(1),
+});
+export type LiveStateSnapshot = z.infer<typeof LiveStateSnapshotSchema>;
+
+// `radio.encoder.status.live.state` -- published on every change of the session or music volume. The encoder
+// is the source of truth; the api mirrors it and the control panel renders "on air" from it.
+export const LiveStateStatusSchema = LiveStateSnapshotSchema.extend({
+  ts: z.string().datetime(),
+});
+export type LiveStateStatus = z.infer<typeof LiveStateStatusSchema>;
+
 export const HeartbeatStatusSchema = z.object({
   ts: z.string().datetime(),
   uptimeSec: z.number().nonnegative(),
@@ -98,6 +134,9 @@ export const HeartbeatStatusSchema = z.object({
   // HLS muxer (ffmpeg or, in low-latency mode, gpac) has written -- null
   // before the first segment closes, e.g. moments after a fresh spawn.
   currentSegment: z.string().nullable(),
+  // Same snapshot as the latest `live.state`, so a subscriber that missed it (e.g. after an api restart)
+  // converges within one heartbeat.
+  live: LiveStateSnapshotSchema,
 });
 export type HeartbeatStatus = z.infer<typeof HeartbeatStatusSchema>;
 
@@ -143,18 +182,6 @@ export const RelayEndedStatusSchema = z.object({
   reason: z.enum(["stopped", "failed"]).default("stopped"),
 });
 export type RelayEndedStatus = z.infer<typeof RelayEndedStatusSchema>;
-
-export const LiveStartedStatusSchema = z.object({
-  ts: z.string().datetime(),
-  sessionId: z.string(),
-});
-export type LiveStartedStatus = z.infer<typeof LiveStartedStatusSchema>;
-
-export const LiveEndedStatusSchema = z.object({
-  ts: z.string().datetime(),
-  sessionId: z.string(),
-});
-export type LiveEndedStatus = z.infer<typeof LiveEndedStatusSchema>;
 
 export const ErrorStatusSchema = z.object({
   ts: z.string().datetime(),
