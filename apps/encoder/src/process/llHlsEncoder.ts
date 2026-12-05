@@ -244,12 +244,21 @@ export class LowLatencyEncoder {
     };
     gpac.on("exit", handleExit("gpac"));
     ffmpeg.on("exit", handleExit("ffmpeg"));
-    gpac.on("error", () => {});
-    ffmpeg.on("error", () => {});
+    // A failed spawn emits only 'error' (never 'exit') and leaves no pid; route it into the
+    // same teardown/restart path (groupExited dedupes). Errors on a live process are not exits.
+    gpac.on("error", () => {
+      if (gpac.pid === undefined) handleExit("gpac")(null, null);
+    });
+    ffmpeg.on("error", () => {
+      if (ffmpeg.pid === undefined) handleExit("ffmpeg")(null, null);
+    });
 
     gpac.start();
     ffmpeg.start();
 
+    // Only report healthy once both processes actually spawned; otherwise the async
+    // 'error' above is already driving the restart.
+    if (gpac.pid === undefined || ffmpeg.pid === undefined) return;
     this.healthy = true;
     this.healthyResetTimer = setTimeout(() => {
       if (!this.stopped) this.backoffMs = INITIAL_BACKOFF_MS;

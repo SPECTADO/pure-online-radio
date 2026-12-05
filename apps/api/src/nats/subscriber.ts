@@ -1,7 +1,8 @@
 import { prisma } from "@spectado/database";
 import {
+  CommandAckStatusSchema,
   HeartbeatStatusSchema,
-  LiveEndedStatusSchema,
+  LiveStateStatusSchema,
   NATS_SUBJECTS,
   NATS_WILDCARDS,
   NowPlayingStatusSchema,
@@ -10,22 +11,25 @@ import {
 import { logger } from "../logger.js";
 import { setNowPlaying } from "../modules/nowPlaying/nowPlayingCache.js";
 import { setLatestHeartbeat } from "../modules/status/heartbeatCache.js";
-import { clearLiveMicSession, reconcileLiveMicWithHeartbeat } from "../modules/liveMic/liveMicSessionState.js";
+import { applyCommandAck, applyLiveSnapshot } from "../modules/liveMic/liveMicSessionState.js";
+import { reconcileEncoderMusicVolume } from "../modules/liveMic/musicVolumeSync.js";
 import { subscribeRaw } from "./client.js";
 
 /**
  * Boots the single encoder-status subscriber (radio.encoder.status.>). This
  * is the bridge from NATS into Redis that GET /public/now-playing reads from.
  *
- * TODO (future pass): on nowPlaying messages, also close out the previous
- * PlaybackHistoryEntry row (set endedAt/durationMs) and insert the new one --
- * that durable history log is what separation-rule lookups and reporting
- * will query. Not implemented yet; Redis is currently the only now-playing
- * source of truth. heartbeat is kept in an in-memory cache (see
+ * PlaybackHistoryEntry rows are NOT written here: they are
+ * written at claim time by claimNextQueueItem (modules/internal/internal.routes.ts),
+ * the only writer of that table. Redis is the now-playing source of truth.
+ * heartbeat is kept in an in-memory cache (see
  * modules/status/heartbeatCache.ts) for the system status page and also
- * reconciles the live-mic session guard; liveEnded clears that guard too. The
- * remaining status subjects (jingle started|ended, live started, error,
- * commandAck) are only logged for now.
+ * feeds the live-mic state mirror together with live.state (both also
+ * drive musicVolumeSync, which re-sends the saved music volume to an
+ * encoder that restarted and forgot it). commandAck
+ * is passed to the live-mic mirror (a refused live.start fails POST
+ * /live-mic/session at once) and logged. The remaining status subjects
+ * (jingle started|ended, error) are only logged for now.
  */
 export function startEncoderStatusSubscriber(): void {
   subscribeRaw(NATS_WILDCARDS.encoderStatus, async (subject, data) => {
@@ -46,7 +50,8 @@ export function startEncoderStatusSubscriber(): void {
         return;
       }
       setLatestHeartbeat(parsed.data);
-      reconcileLiveMicWithHeartbeat(parsed.data.activeSlots.mic);
+      applyLiveSnapshot(parsed.data.live, parsed.data.ts);
+      void reconcileEncoderMusicVolume(parsed.data.live.musicVolume);
       return;
     }
 
@@ -77,16 +82,28 @@ export function startEncoderStatusSubscriber(): void {
       return;
     }
 
-    // The encoder ends a live-mic session on its own whenever the browser's socket drops (or
-    // never connects) -- the api's one-broadcast-at-a-time guard has to follow, or every later
-    // "go on air" 409s. See modules/liveMic/liveMicSessionState.ts.
-    if (subject === NATS_SUBJECTS.encoderStatus.liveEnded) {
-      const parsed = LiveEndedStatusSchema.safeParse(data);
+    // The encoder is the source of truth for live-mic sessions; the api mirrors every change.
+    // See modules/liveMic/liveMicSessionState.ts.
+    if (subject === NATS_SUBJECTS.encoderStatus.liveState) {
+      const parsed = LiveStateStatusSchema.safeParse(data);
       if (!parsed.success) {
-        logger.warn({ subject, issues: parsed.error.issues }, "[nats] invalid liveEnded status payload");
+        logger.warn({ subject, issues: parsed.error.issues }, "[nats] invalid live.state status payload");
         return;
       }
-      clearLiveMicSession(parsed.data.sessionId, "encoder reported live mic ended");
+      applyLiveSnapshot({ session: parsed.data.session, musicVolume: parsed.data.musicVolume }, parsed.data.ts);
+      void reconcileEncoderMusicVolume(parsed.data.musicVolume);
+      return;
+    }
+
+    if (subject === NATS_SUBJECTS.encoderStatus.commandAck) {
+      const parsed = CommandAckStatusSchema.safeParse(data);
+      if (!parsed.success) {
+        logger.warn({ subject, issues: parsed.error.issues }, "[nats] invalid commandAck status payload");
+        return;
+      }
+      applyCommandAck(parsed.data);
+      const level = parsed.data.ok ? "debug" : "warn";
+      logger[level]({ ack: parsed.data }, "[nats] encoder command ack");
       return;
     }
 

@@ -2,7 +2,7 @@ import { Router } from "express";
 import { Prisma, prisma } from "@spectado/database";
 import { ScheduleRuleSchema, UpsertScheduleRuleRequestSchema } from "@spectado/shared-types";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
-import { findActiveMedia } from "../../lib/media.js";
+import { findMedia } from "../../lib/media.js";
 import { logger } from "../../logger.js";
 import { triggerBookkeepingOnEdit, triggerFromPrisma, triggerToPrismaData } from "../../lib/scheduleTrigger.js";
 import { queueEntryInclude, toQueueEntryDTOs } from "../queue/queue.routes.js";
@@ -85,7 +85,7 @@ async function validateItems(
   res: import("express").Response,
 ): Promise<boolean> {
   for (const item of items) {
-    const media = await findActiveMedia(item.mediaKind, item.mediaId);
+    const media = await findMedia(item.mediaKind, item.mediaId);
     if (!media) {
       res.status(404).json({ error: `${item.mediaKind.toLowerCase()} not found: ${item.mediaId}` });
       return false;

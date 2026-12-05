@@ -18,7 +18,7 @@ export function ToastContainer() {
       {toasts.map((toast) => (
         <div
           key={toast.id}
-          role="alert"
+          role={toast.type === "error" ? "alert" : "status"}
           className={`pointer-events-auto flex items-start gap-2 rounded-md px-4 py-3 text-sm shadow-lg ${TYPE_STYLES[toast.type]}`}
         >
           <span className="flex-1 break-words">{toast.message}</span>

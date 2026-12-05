@@ -7,7 +7,7 @@
 #     dockerfile: apps/encoder/Dockerfile
 #
 # Two stages:
-#   1. builder - node:22-bookworm-slim, installs the (small) slice of the
+#   1. builder - node:24.22.3-bookworm-slim, installs the (small) slice of the
 #      pnpm workspace this app needs and compiles TypeScript to dist/.
 #   2. runtime - also debian-slim (NOT alpine) so the base OS/libc matches
 #      the builder exactly (avoids any glibc/musl node_modules ABI mismatch
@@ -43,15 +43,17 @@
 # binary (confirmed via `ldd` -- "not a dynamic executable"), so nothing
 # from this stage's build toolchain needs to survive into `base`/runtime,
 # just the one COPY below.
-FROM node:22-bookworm-slim AS gpac-builder
+FROM node:24.22.3-bookworm-slim AS gpac-builder
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential pkg-config git zlib1g-dev ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-RUN git clone --depth 1 https://github.com/gpac/gpac.git /gpac_public
+# Pinned to the newest GPAC release tag (v26.07.0, 2026-07-24) instead of HEAD for reproducible builds.
+ARG GPAC_REF=v26.07.0
+RUN git clone --depth 1 --branch ${GPAC_REF} https://github.com/gpac/gpac.git /gpac_public
 WORKDIR /gpac_public
 RUN ./configure --static-bin && make -j"$(nproc)" && make install
 
-FROM node:22-bookworm-slim AS base
+FROM node:24.22.3-bookworm-slim AS base
 # ffmpeg lives on this shared base (not just the final runtime stage) so the
 # docker-compose.override.yml dev service — which targets "builder" directly
 # for hot reload, skipping "runtime" entirely — can still actually spawn it.
@@ -61,7 +63,7 @@ RUN apt-get update \
 COPY --from=gpac-builder /usr/local/bin/gpac /usr/local/bin/gpac
 
 FROM base AS builder
-RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
+RUN corepack enable && corepack prepare pnpm@10.34.9 --activate
 WORKDIR /workspace
 
 # Only copy the workspace slice apps/encoder actually depends on (root
@@ -91,8 +93,11 @@ RUN pnpm --filter "@spectado/encoder" build
 # Produce a self-contained deploy directory (real files, not the usual pnpm
 # symlinks-into-a-content-store layout) so the runtime stage below can copy
 # one directory and have a working node_modules with no dangling symlinks
-# back into a builder-stage-only path.
-RUN pnpm --filter "@spectado/encoder" deploy --prod /workspace/deploy
+# back into a builder-stage-only path. `--legacy`: pnpm 10's `deploy` refuses
+# to run (ERR_PNPM_DEPLOY_NONINJECTED_WORKSPACE) unless the workspace sets
+# inject-workspace-packages=true; the legacy mode is the pnpm 9 behaviour this
+# stage was written for.
+RUN pnpm --filter "@spectado/encoder" deploy --legacy --prod /workspace/deploy
 
 FROM base AS runtime
 

@@ -55,8 +55,8 @@ function toSongDTO(song: SongWithIncludes): SongDTO {
     album: song.album,
     durationMs: song.durationMs,
     // Relative to the API root -- streamed by the /:id/cover-art route below,
-    // never a direct MinIO URL (MinIO has no published host port; a browser
-    // could never reach `minio:9000` even with a valid presigned signature).
+    // never a direct S3 URL (Garage is internal-only; a browser
+    // could never reach `garage:3900` even with a valid presigned signature).
     coverArtUrl: song.coverArtKey ? `/library/songs/${song.id}/cover-art` : null,
     categories: song.categories.map((c) => ({ id: c.id, name: c.name })),
     tags: song.tags,
@@ -179,7 +179,7 @@ songsRoutes.get("/:id/cover-art", async (req, res) => {
   await pipeObjectToResponse(body, res);
 });
 
-// For control-panel audio preview -- same never-a-direct-MinIO-URL reasoning
+// For control-panel audio preview -- same never-a-direct-S3-URL reasoning
 // as cover-art above, plus Range pass-through so the <audio> element can seek.
 songsRoutes.get("/:id/audio", async (req, res) => {
   const song = await prisma.song.findUnique({
@@ -275,7 +275,7 @@ songsRoutes.post("/", songUpload, async (req, res) => {
     res.status(201).json(SongSchema.parse(toSongDTO(song)));
   } catch (err) {
     // Roll back the objects we just wrote so a rejected create (e.g. an
-    // unknown categoryId) doesn't leave orphaned files in MinIO.
+    // unknown categoryId) doesn't leave orphaned files in the bucket.
     await deleteObject(audioKey).catch(() => {});
     if (coverArtKey) await deleteObject(coverArtKey).catch(() => {});
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") {
@@ -357,6 +357,18 @@ songsRoutes.patch("/:id", songUpload, async (req: Request<{ id: string }>, res) 
     if (newAudioKey) await deleteObject(newAudioKey).catch(() => {});
     res.status(400).json({ error: "mixOutPointMs must be less than the song's duration" });
     return;
+  }
+
+  // A replaced (shorter) file can leave *stored* mix points beyond its end, which
+  // resolveMixPoints would clamp to the very end -- effectively skipping the song. Reset any
+  // such point (not re-sent in this request) back to null = "use the station default".
+  if (audioFile) {
+    if (parsed.data.mixInPointMs === undefined && (existing.mixInPointMs ?? 0) >= effectiveDurationMs) {
+      data.mixInPointMs = null;
+    }
+    if (parsed.data.mixOutPointMs === undefined && (existing.mixOutPointMs ?? 0) >= effectiveDurationMs) {
+      data.mixOutPointMs = null;
+    }
   }
 
   const coverArtFile = files?.coverArt?.[0];

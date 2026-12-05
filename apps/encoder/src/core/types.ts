@@ -20,11 +20,10 @@ export const FRAME_BYTES = FRAME_SAMPLES * BYTES_PER_FLOAT32;
 
 /**
  * A single audio producer feeding the mixer. Every concrete source (filler
- * tone, decoded queue track, jingle overlay, live mic, external relay,
+ * silence, decoded queue track, jingle overlay, live mic, external relay,
  * crossfade transition, ...) implements this the same way: hand back exactly
  * one 20ms frame per call, or `null` if a frame isn't available right now
- * (e.g. a decode source that hasn't buffered enough audio yet, or a stub that
- * hasn't been implemented). Returning `null` must never throw and must never
+ * (e.g. a decode source that hasn't buffered enough audio yet). Returning `null` must never throw and must never
  * block - the mixer tick is real-time and a slow/blocking source would stall
  * the whole bus.
  */
@@ -32,7 +31,7 @@ export interface Source {
   /**
    * Returns the next 20ms frame as a Float32Array of exactly FRAME_SAMPLES
    * (1920) interleaved stereo samples, or `null` if no frame is currently
-   * available (underrun / not implemented / waiting for data).
+   * available (underrun / waiting for data).
    */
   getFrame(): Float32Array | null;
 
@@ -53,9 +52,8 @@ export interface Source {
  * it is summed onto the bus - used by jingle ducking (duck the primary bus
  * while a jingle plays, per JinglePlayCommand.duckDb) and by fade in/out
  * envelopes (JinglePlayCommand.fadeInMs / fadeOutMs, transitionSource
- * crossfades). Not wired into the mixer yet in this pass (see mixer.ts); the
- * shape exists now so jingle/transition stubs can declare the envelopes
- * they'll eventually produce.
+ * crossfades). The mixer interpolates jingle envelopes across each frame
+ * (core/mixer.ts); TransitionSource evaluates its own per frame.
  */
 export interface GainEnvelope {
   /** Linear gain multiplier (0 = silent, 1 = unity) at `elapsedMs` since the envelope started. */
@@ -64,20 +62,5 @@ export interface GainEnvelope {
   readonly durationMs: number | null;
 }
 
-/** Which mixing slot a source occupies - mirrors HeartbeatStatus.activeSlots. */
-export type SlotKind = "primary" | "jingle" | "mic";
-
 /** What the primary slot is currently playing - mirrors HeartbeatStatus.activeSlots.primary. */
 export type PrimarySlotKind = "track" | "filler" | "relay" | "none";
-
-/**
- * A source mounted into a mixing slot, with an optional gain envelope. Only
- * `primary` is wired up to the real mixer today (always the filler source);
- * `jingle` and `mic` slots exist as a type-level placeholder for the overlay
- * design described in core/mixer.ts.
- */
-export interface Slot {
-  kind: SlotKind;
-  source: Source;
-  gain: GainEnvelope | null;
-}

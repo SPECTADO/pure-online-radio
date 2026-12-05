@@ -82,7 +82,7 @@ async function checkStorage(): Promise<ComponentStatusDTO> {
   const healthy = await isStorageHealthy();
   return {
     key: "storage",
-    label: "Object storage (MinIO)",
+    label: "Object storage (Garage S3)",
     health: healthy ? "ok" : "error",
     uptimeSec: null,
     message: healthy ? null : "bucket unreachable",
@@ -127,10 +127,10 @@ function checkEncoder(): ComponentStatusDTO {
 
 /**
  * The api container shares the `edge` docker network with `webserver` (see
- * docker-compose.yml), so these are real reachability checks of the nginx
+ * docker-compose.yml), so these are real reachability checks of the Caddy
  * front door and the static bundles it serves -- not merely inferred from
  * "this request reached the api", since the control panel's dev-HMR server
- * talks to the api directly and can bypass nginx entirely.
+ * talks to the api directly and can bypass Caddy entirely.
  */
 async function checkHttp(key: string, label: string, path: string): Promise<ComponentStatusDTO> {
   try {
@@ -148,7 +148,7 @@ async function checkHttp(key: string, label: string, path: string): Promise<Comp
   }
 }
 
-/** null (not thrown) on failure -- a downed Postgres/MinIO must not 500 the
+/** null (not thrown) on failure -- a downed Postgres/object storage must not 500 the
  * whole status page when the "components" section above is there precisely
  * to report that same outage. */
 async function safely<T>(fn: () => Promise<T>): Promise<T | null> {
@@ -228,7 +228,7 @@ statusRoutes.get("/", async (_req, res) => {
       checkNats(),
       checkStorage(),
       checkEncoder(),
-      checkHttp("webserver", "Web server (nginx)", "/env-config.js"),
+      checkHttp("webserver", "Web server (Caddy)", "/env-config.js"),
       checkHttp("control-panel", "Control Panel", "/manage/"),
       checkHttp("player", "Web Player", "/"),
     ]),

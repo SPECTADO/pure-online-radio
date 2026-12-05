@@ -1,11 +1,9 @@
-import { connect, JSONCodec, type NatsConnection, type Subscription } from "nats";
+import { connect, type NatsConnection, type Subscription } from "@nats-io/transport-node";
 import type { EncoderConfig } from "../config.js";
 import type { Logger } from "../util/logger.js";
 
-const jsonCodec = JSONCodec();
-
 /**
- * Thin real wrapper around the `nats` client: connects using
+ * Thin real wrapper around the `@nats-io/transport-node` client: connects using
  * NATS_URL/NATS_USER/NATS_PASSWORD and exposes small publish/subscribe
  * helpers that speak JSON, matching the zod schemas in @spectado/shared-types.
  */
@@ -30,7 +28,7 @@ export class NatsClient {
 
   /** Publishes a JSON-serializable payload on `subject`. */
   publish(subject: string, payload: unknown): void {
-    this.nc.publish(subject, jsonCodec.encode(payload));
+    this.nc.publish(subject, JSON.stringify(payload));
   }
 
   /**
@@ -45,7 +43,7 @@ export class NatsClient {
       for await (const msg of sub) {
         let data: unknown;
         try {
-          data = jsonCodec.decode(msg.data);
+          data = msg.json();
         } catch (err) {
           this.logger.warn({ err, subject: msg.subject }, "failed to JSON-decode NATS message");
           continue;

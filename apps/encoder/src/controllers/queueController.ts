@@ -261,9 +261,11 @@ export class QueueController {
     }
 
     if (directive.type === "external_relay") {
-      // Out of scope in this pass (relay feature untouched) -- treat like
-      // silence with a short retry rather than pretending relay playback exists.
-      this.logger.warn({ directive }, "external_relay directive received but relay playback isn't implemented; treating as silence");
+      // Defensive/unreachable: the API never returns external_relay from the
+      // queue-resolution endpoint -- relay playback is started via the relay
+      // commands (RelayController). If one ever arrives, treat it like silence
+      // with a short retry instead of mounting it from here.
+      this.logger.warn({ directive }, "unexpected external_relay playback directive from the queue endpoint; treating as silence");
       this.hardCutToSilence(outgoingSource);
       this.scheduleAdvance(FETCH_FAILURE_RETRY_MS, "auto");
       return;

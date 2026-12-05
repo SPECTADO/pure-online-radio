@@ -9,3 +9,8 @@ packages/database/generated
 .env.*.local
 *.log
 .DS_Store
+.claude
+.codegraph
+.spoor
+screenshots
+.mcp.json

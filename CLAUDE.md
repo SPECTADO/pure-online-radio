@@ -1,10 +1,12 @@
 # spectado-pure-online-radio
 
 Self-hosted online radio platform (manager control panel, public player, ffmpeg-based HLS encoder, Express API,
-Postgres/Redis/MinIO/NATS) orchestrated via Docker Compose. Stack: TypeScript 7, Prisma 7 (driver-adapter-based
+Postgres/Redis/Garage (S3)/NATS) orchestrated via Docker Compose. Stack: TypeScript 7, Prisma 7 (driver-adapter-based
 client, no schema-level `url`, connection config lives in `packages/database/prisma.config.ts`), Express 5, Vite 8 +
 React 19 + React Router 7 for the control panel, Vite 8 + React 19 for the player, Zod 4 for the shared wire
-contract. **Read `README.md` first** — architecture, setup,
+contract, `@nats-io/*` v3 NATS clients (not the old `nats`/`nats.ws`). Toolchain: Node 24, pnpm 10.34.9 (pinned in
+`packageManager` and every Dockerfile; `pnpm-workspace.yaml` holds `minimumReleaseAge` (7 days),
+`onlyBuiltDependencies` and security `overrides` — see README "Toolchain and dependency policy"). **Read `README.md` first** — architecture, setup,
 deployment, the full NATS subject contract, and a Troubleshooting section documenting every non-obvious bug already
 hit and fixed in this stack. Don't re-derive any of that from scratch; it's current and maintained. `docs/PLAN.md`
 is the original architecture plan from before any code existed — useful for *why* early structural decisions were
@@ -12,18 +14,13 @@ made, but superseded by README.md wherever the two disagree.
 
 ## Current status
 
-This was deliberately scoped to a **"scaffold only" pass, confirmed explicitly with the user** (not a shortcut taken
-unilaterally): build real, end-to-end-verified infrastructure/wiring, but leave most station-management business
-logic — queue resolution, library file upload, clock wheels, scheduling, jingle/mic/relay mixing in the encoder — as
-stubbed routes/modules (correct interfaces, TODO comments, no logic yet). The reasoning: the full feature set is
-large enough that attempting it all at once would mean either a much longer session or a shallower, less-verified
-result everywhere — infra is the part hardest to retrofit later (Docker networking, NATS auth, the HLS pipeline, the
-DB schema), so that got built carefully and genuinely verified (including a from-scratch `docker compose down -v` +
-fresh `up` cycle), while business logic is comparatively easy to layer in incrementally.
+The project began as a deliberately scoped "scaffold only" pass (infrastructure first: Docker networking, NATS auth,
+the HLS pipeline, the DB schema), and the station-management features have since been implemented on top of it —
+queue resolution, library upload, clock wheels/scheduling, jingle/mic/relay mixing, and the live mic.
 
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)
-whenever you implement one of the stubs for real.
+whenever the status of a feature changes.
 
 ## Before you touch anything
 
@@ -38,13 +35,20 @@ whenever you implement one of the stubs for real.
 - If you edit source in `apps/api`/`apps/encoder` while the stack is running and the change doesn't seem to apply,
   don't assume the fix is wrong first — run `docker compose restart <service>`. Docker Desktop's bind-mount file
   watching doesn't always propagate host-side edits into `tsx watch` reliably.
+- Object storage is **Garage** (not MinIO — those images are gone from Docker Hub): `garage` + the idempotent one-shot
+  `garage-init` (`infra/docker/garage/`). `S3_ACCESS_KEY_ID` must be `GK`+24 hex and `S3_SECRET_ACCESS_KEY` 64 hex
+  (Garage's key format), plus `GARAGE_RPC_SECRET`/`GARAGE_ADMIN_TOKEN` — see README "Object storage (Garage)". Never
+  `docker compose down -v` (named volumes hold the library and Postgres data).
 - After changing anything in `infra/docker/nats/`, rebuild the image (`docker compose build nats`) — it isn't fully
   bind-mounted, so a plain restart can silently run stale config. `apps/webserver/Caddyfile` is the opposite: it's
   bind-mounted directly (not baked into the image), so editing it only needs `docker compose restart webserver` —
   no rebuild.
-- Rotating a secret in `.env` does **not** retroactively update an already-initialized Postgres/MinIO container —
+- Rotating a secret in `.env` does **not** retroactively update an already-initialized Postgres/Garage container —
   see the README's "Rotated a password..." troubleshooting entry before assuming a fresh `.env` value is live
   everywhere.
+- The dev stack builds only the `builder` stages of api/encoder, so a broken production stage (e.g. pnpm 10's
+  `deploy` needing `--legacy`) goes unnoticed. After toolchain or Dockerfile changes, also run
+  `docker build -f apps/encoder/Dockerfile --target runtime .` and `docker build -f apps/api/Dockerfile --target runner .`.
 - After bumping a dependency and rebuilding an image, if `api`/`encoder` still can't resolve the new package inside
   the dev container, the anonymous `node_modules` volumes in `docker-compose.override.yml` are almost certainly
   stale (they survive plain rebuilds/restarts) — `docker compose up -d --force-recreate --renew-anon-volumes
@@ -64,3 +68,5 @@ whenever you implement one of the stubs for real.
   solely so `.m4s` byte-range errors can be remapped, since `file_server`'s own errors bypass `handle_errors`;
   `encode gzip` is scoped per-route, not global, because it silently breaks Range requests) — read the comments
   in-file and the matching README Troubleshooting entries before changing it.
+
+@AGENTS.md

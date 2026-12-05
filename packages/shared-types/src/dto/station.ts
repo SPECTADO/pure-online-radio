@@ -27,7 +27,7 @@ export const StationSettingsSchema = z.object({
   name: z.string(),
   description: z.string().nullable(),
   // API-relative streaming path (e.g. "/public/station/logo"), same
-  // never-a-direct-MinIO-URL convention as song/jingle cover art.
+  // never-a-direct-S3-URL convention as song/jingle cover art.
   logoUrl: z.string().nullable(),
   links: z.array(StationLinkSchema),
   // Station-wide display preference (not per-manager) -- read by every clock

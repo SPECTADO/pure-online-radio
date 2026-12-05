@@ -3,7 +3,7 @@ import { Prisma, prisma } from "@spectado/database";
 import { StationSettingsSchema, UpdateStationSettingsRequestSchema } from "@spectado/shared-types";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { stationLogoUpload } from "../../middleware/upload.js";
-import { optionalStringField } from "../../lib/multipartFields.js";
+import { optionalStringField, parseJsonField } from "../../lib/multipartFields.js";
 import { deleteObject, extensionFor, stationLogoKey, uploadObject } from "../../lib/storage.js";
 import { ensureStationSettings, toStationSettingsDTO } from "./stationSettings.js";
 
@@ -24,11 +24,21 @@ stationRoutes.get("/", async (_req, res) => {
 stationRoutes.patch("/", stationLogoUpload, async (req, res) => {
   const existing = await ensureStationSettings();
 
+  let links: unknown = existing.links;
+  if (req.body.links) {
+    const parsedLinks = parseJsonField(req.body.links);
+    if (!parsedLinks.ok) {
+      res.status(400).json({ error: "links must be a JSON array" });
+      return;
+    }
+    links = parsedLinks.value;
+  }
+
   const parsed = UpdateStationSettingsRequestSchema.safeParse({
     name: optionalStringField(req.body.name) ?? existing.name,
     description:
       req.body.description === "" ? null : optionalStringField(req.body.description) ?? existing.description,
-    links: req.body.links ? JSON.parse(req.body.links) : existing.links,
+    links,
     removeLogo: req.body.removeLogo === "true",
     timeFormat: optionalStringField(req.body.timeFormat) ?? existing.timeFormat,
     queuePlanningHorizonMinutes:

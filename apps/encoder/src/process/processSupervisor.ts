@@ -16,8 +16,8 @@ export type ProcessFactory = () => FfmpegProcess;
  * respawned process survives HEALTHY_UPTIME_MS, so a single blip doesn't
  * permanently slow down future restarts.
  *
- * Used by masterEncoder.ts today; any future long-running ffmpeg process
- * (a decode source, an external relay ingest) can reuse this unchanged.
+ * Used by masterEncoder.ts (the HLS encode process) and RelaySource (the
+ * external relay ingest).
  */
 export class ProcessSupervisor {
   private current: FfmpegProcess | null = null;
@@ -54,7 +54,11 @@ export class ProcessSupervisor {
     const proc = this.factory();
     this.current = proc;
 
-    proc.on("exit", (code: number | null, signal: NodeJS.Signals | null) => {
+    // 'exit' and 'error' both funnel here, guarded so one process schedules at most one restart.
+    let handled = false;
+    const handleExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+      if (handled) return;
+      handled = true;
       this.healthy = false;
       if (this.healthyResetTimer) clearTimeout(this.healthyResetTimer);
       if (this.stopped) {
@@ -66,15 +70,19 @@ export class ProcessSupervisor {
         this.backoffMs = Math.min(this.backoffMs * 2, MAX_BACKOFF_MS);
         this.spawn();
       }, this.backoffMs);
-    });
+    };
 
+    proc.on("exit", handleExit);
     proc.on("error", () => {
-      // "exit" also fires after a failed spawn in Node, so no separate
-      // restart logic is needed here; this handler just prevents an
-      // unhandled 'error' event from crashing the process.
+      // A failed spawn (ENOENT/EACCES/EMFILE/EAGAIN...) emits only 'error' in
+      // Node -- never 'exit' -- and leaves no pid. Treat it as an exit so the
+      // restart/backoff path runs. An 'error' on a live process (e.g. a failed
+      // kill) is not an exit; 'exit' will follow if it really died.
+      if (proc.pid === undefined) handleExit(null, null);
     });
 
     proc.start();
+    if (proc.pid === undefined) return; // spawn failed; the async 'error' schedules the restart
     this.healthy = true;
     this.healthyResetTimer = setTimeout(() => {
       if (!this.stopped) {

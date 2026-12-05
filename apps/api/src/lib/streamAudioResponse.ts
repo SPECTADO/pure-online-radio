@@ -5,7 +5,7 @@ import { logger } from "../logger.js";
 import { getObjectStream } from "./storage.js";
 
 /** Streams an S3 object body into the response. Never `body.pipe(res)`: pipe() attaches no
- * error listener to the source (a MinIO reset mid-stream is then an uncaught exception that
+ * error listener to the source (an S3 reset mid-stream is then an uncaught exception that
  * kills the whole api) and doesn't destroy it when the client aborts (every abandoned <audio>
  * Range request would keep a socket from the SDK's pool). pipeline() handles both. Headers are
  * already sent by the time this can fail, so errors are logged, never rethrown to Express. */
@@ -20,7 +20,7 @@ export async function pipeObjectToResponse(body: Readable, res: Response): Promi
 }
 
 /** Shared by songs/jingles/ads/voice-tracks `/:id/audio` preview routes -- passes the
- * incoming Range header straight through to MinIO and mirrors its response
+ * incoming Range header straight through to the S3 API and mirrors its response
  * headers/status back, so the browser's <audio> element can seek.
  *
  * `downloadFilename`, when set, adds `Content-Disposition: attachment` so the browser

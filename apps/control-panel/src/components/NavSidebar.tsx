@@ -3,6 +3,8 @@ import { NavLink, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import type { StationSettingsDTO } from "@spectado/shared-types";
 import { apiClient } from "../lib/apiClient";
+import { useLiveMicStore } from "../lib/liveMicStore";
+import { useOnAir } from "./LiveMicControls";
 
 interface NavLeaf {
   to: string;
@@ -108,6 +110,46 @@ function ChevronIcon({ open }: { open: boolean }) {
   );
 }
 
+/** Visible on every route while anyone is on air: who, and a stop button (works for any manager/admin). */
+function OnAirIndicator() {
+  const { phase, session, isLocal, isOwnSession } = useOnAir();
+  const stopAny = useLiveMicStore((s) => s.stopAny);
+  if (!session && !isLocal) return null;
+
+  const stopping = phase === "stopping";
+  const detail = isOwnSession ? "you" : (session?.userName ?? "");
+  // Someone else's session that is already draining needs no stop button; it is gone in a moment.
+  const endingElsewhere = !isLocal && session?.state === "ending";
+  const label =
+    phase === "acquiring" || phase === "connecting"
+      ? "GOING ON AIR"
+      : phase === "reconnecting" || session?.state === "reconnecting"
+        ? "RECONNECTING"
+        : stopping || endingElsewhere
+          ? "ENDING"
+          : "ON AIR";
+
+  return (
+    <div className="mb-3 rounded-md bg-red-700 px-3 py-2 text-white">
+      <div className="flex items-center gap-2 text-sm font-bold tracking-wide">
+        <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-white" aria-hidden="true" />
+        {label}
+      </div>
+      {detail && <div className="mt-0.5 truncate text-xs text-red-100">{detail}</div>}
+      {!endingElsewhere && (
+        <button
+          type="button"
+          disabled={stopping}
+          onClick={() => void stopAny()}
+          className="mt-2 w-full rounded bg-white px-2 py-1 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60"
+        >
+          {stopping ? "Stopping…" : "Stop broadcast"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function NavSidebar() {
   const location = useLocation();
   const stationQuery = useQuery({
@@ -120,6 +162,8 @@ export function NavSidebar() {
       <div className="mb-4 truncate px-2 text-lg font-semibold text-slate-900">
         {stationQuery.data?.name ?? "Spectado"}
       </div>
+
+      <OnAirIndicator />
 
       {NAV_TOP.map((item) => (
         <NavLink key={item.to} to={item.to} end={item.end} className={leafLinkClass}>

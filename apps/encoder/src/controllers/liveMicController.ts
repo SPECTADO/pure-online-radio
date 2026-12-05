@@ -1,105 +1,416 @@
-import type { LiveMusicVolumeCommand, LiveStartCommand, LiveStopCommand } from "@spectado/shared-types";
-import type { Mixer } from "../core/mixer.js";
-import type { StatusPublisher } from "../nats/statusPublisher.js";
-import type { LiveMicServer } from "../ws/liveMicServer.js";
-import { MicSource } from "../sources/micSource.js";
+import { createHash, timingSafeEqual } from "node:crypto";
+import {
+  LIVE_MIC_CLOSE_CODES,
+  LIVE_MIC_CONNECT_TIMEOUT_MS,
+  LIVE_MIC_DEFAULT_MUSIC_VOLUME,
+  LIVE_MIC_ENDING_REASONS,
+  LIVE_MIC_RECONNECT_GRACE_MS,
+  LIVE_MIC_START_ALREADY_ACTIVE_ERROR,
+  type LiveMicStatsMessage,
+  type LiveMusicVolumeCommand,
+  type LiveSessionInfo,
+  type LiveSessionState,
+  type LiveStartCommand,
+  type LiveStateSnapshot,
+  type LiveStopCommand,
+} from "@spectado/shared-types";
+import type { Source } from "../core/types.js";
+import { MicSource, type MicSourceOptions } from "../sources/micSource.js";
+import type { LiveMicAuthResult, LiveMicSessionHandler } from "../ws/liveMicServer.js";
 import type { Logger } from "../util/logger.js";
 
+/** The mixer surface this controller drives. */
+export interface MicMixer {
+  addMicSource(source: Source): void;
+  removeMicSource(source: Source): void;
+  setMusicVolume(linear: number): void;
+}
+
+/** The websocket surface this controller drives. */
+export interface MicSocketServer {
+  endSession(sessionId: string, reason: string, code?: number): void;
+}
+
+export interface LiveMicControllerOptions {
+  mixer: MicMixer;
+  server: MicSocketServer;
+  /** Called with the new snapshot on every change of session state or music volume. */
+  publishState: (snapshot: LiveStateSnapshot) => void;
+  logger: Logger;
+  initialMusicVolume?: number;
+  connectTimeoutMs?: number;
+  reconnectGraceMs?: number;
+  /** Extra time allowed beyond the buffered audio for a drain to finish before it is forced. */
+  drainMarginMs?: number;
+  /**
+   * A new session waits for a previous session's tail to play out when that tail is at most this long;
+   * a longer backlog is faded out within one frame instead.
+   */
+  maxTailWaitMs?: number;
+  now?: () => number;
+  /** Test hook to tune the mic source. */
+  micSourceOptions?: Partial<Omit<MicSourceOptions, "sessionId" | "logger">>;
+}
+
+interface Session {
+  sessionId: string;
+  tokenDigest: Buffer;
+  userId: string | null;
+  userName: string;
+  startedAt: string;
+  expiresAt: string;
+  expiresAtMs: number;
+  state: LiveSessionState;
+  source: MicSource;
+  connectTimer: NodeJS.Timeout | null;
+  graceTimer: NodeJS.Timeout | null;
+  expiryTimer: NodeJS.Timeout | null;
+  drainTimer: NodeJS.Timeout | null;
+}
+
+/** Longest delay setTimeout accepts (~24.8 days). */
+const MAX_TIMER_MS = 2_147_483_647;
+const RECENTLY_ENDED_LIMIT = 32;
+/** See LiveMicControllerOptions.maxTailWaitMs: above the jitter buffer's normal depth, below a stall backlog. */
+const DEFAULT_MAX_TAIL_WAIT_MS = 1_000;
+
+function digest(token: string): Buffer {
+  return createHash("sha256").update(token, "utf8").digest();
+}
+
 /**
- * REAL: mounts/unmounts the live-mic overlay `Slot` (core/mixer.ts) driven off NATS commands,
- * and authorizes the corresponding websocket session on `liveMicServer` (see that class's own
- * doc comment for the authorization ordering). `handleSocketClosed` is `liveMicServer`'s callback
- * for an unsolicited disconnect (tab close, network drop) -- it and `handleLiveStop` both route
- * through `finishSession`, guarded exactly like `RelayController.finishRelay`, so a stale/late
- * event after the session already ended is a no-op rather than a double-teardown. Ending a
- * session revokes its socket and publishes liveEnded immediately, but leaves the source mounted
- * until its jitter buffer has played out (`MicSource.drain`), so the last words aren't cut off.
- * A session whose browser never connects is ended after CONNECT_TIMEOUT_MS.
+ * Owns the live mic session -- the encoder is the source of truth for it -- as a state machine:
+ *
+ *   connecting   live.start accepted, no socket yet. The source is mounted but silent, so the music is not
+ *                ducked. Ends ("connect timeout") after LIVE_MIC_CONNECT_TIMEOUT_MS without a socket.
+ *   live         a socket completed its hello. Audio flows into the MicSource.
+ *   reconnecting the socket dropped (close, missed pong, no audio). Ends ("reconnect timeout") unless audio
+ *                flows again within LIVE_MIC_RECONNECT_GRACE_MS of the drop. A new socket's hello makes the
+ *                session `live` again but does not cancel that deadline -- only an audio frame does -- so a
+ *                client that reconnects without ever sending audio cannot hold the slot. The duck holds
+ *                briefly, then releases.
+ *   ending       stopped / taken over / expired / timed out: the client gets `ending`, input stops, buffered
+ *                audio drains, then the source is unmounted and the session disappears.
+ *
+ * Only one session can be active (connecting/live/reconnecting). live.start for another session is rejected
+ * (the router acks ok:false) unless `takeOver` is set, which ends the active one with "taken over". A session
+ * still draining when a new one starts plays its tail out first and the new one starts right after it (no cut,
+ * no overlap); only a backlog longer than `maxTailWaitMs` is faded out within one frame instead.
+ *
+ * Every change is published as a `live.state` snapshot. The token is kept only as a SHA-256 digest (compared in
+ * constant time) and never logged.
  */
-/** How long a session may stay mounted (music ducked) without its browser ever connecting. Covers
- * the api's POST -> getUserMedia (incl. a first-time permission prompt) -> websocket connect. */
-const CONNECT_TIMEOUT_MS = 60_000;
+export class LiveMicController implements LiveMicSessionHandler {
+  private current: Session | null = null;
+  /** Ended sessions still playing out (normally none or one). */
+  private readonly draining = new Set<Session>();
+  private readonly recentlyEnded: string[] = [];
+  private musicVolume: number;
+  private readonly mixer: MicMixer;
+  private readonly server: MicSocketServer;
+  private readonly publishState: (snapshot: LiveStateSnapshot) => void;
+  private readonly logger: Logger;
+  private readonly connectTimeoutMs: number;
+  private readonly reconnectGraceMs: number;
+  private readonly drainMarginMs: number;
+  private readonly maxTailWaitMs: number;
+  private readonly now: () => number;
+  private readonly micSourceOptions: Partial<Omit<MicSourceOptions, "sessionId" | "logger">>;
 
-export class LiveMicController {
-  private current: { sessionId: string; source: MicSource; connectTimer: NodeJS.Timeout } | null = null;
-  /** An ended session's source still playing out its jitter buffer (see MicSource.drain). */
-  private draining: MicSource | null = null;
+  constructor(options: LiveMicControllerOptions) {
+    this.mixer = options.mixer;
+    this.server = options.server;
+    this.publishState = options.publishState;
+    this.logger = options.logger;
+    this.musicVolume = options.initialMusicVolume ?? LIVE_MIC_DEFAULT_MUSIC_VOLUME;
+    this.connectTimeoutMs = options.connectTimeoutMs ?? LIVE_MIC_CONNECT_TIMEOUT_MS;
+    this.reconnectGraceMs = options.reconnectGraceMs ?? LIVE_MIC_RECONNECT_GRACE_MS;
+    this.drainMarginMs = options.drainMarginMs ?? 1_000;
+    this.maxTailWaitMs = options.maxTailWaitMs ?? DEFAULT_MAX_TAIL_WAIT_MS;
+    this.now = options.now ?? Date.now;
+    this.micSourceOptions = options.micSourceOptions ?? {};
+    this.mixer.setMusicVolume(this.musicVolume);
+  }
 
-  constructor(
-    private readonly mixer: Mixer,
-    private readonly liveMicServer: LiveMicServer,
-    private readonly statusPublisher: StatusPublisher,
-    private readonly logger: Logger,
-  ) {}
+  /** The current state, as published in `live.state` and embedded in the heartbeat. */
+  snapshot(): LiveStateSnapshot {
+    const s = this.current;
+    const session: LiveSessionInfo | null = s
+      ? {
+          sessionId: s.sessionId,
+          userId: s.userId,
+          userName: s.userName,
+          startedAt: s.startedAt,
+          expiresAt: s.expiresAt,
+          state: s.state,
+        }
+      : null;
+    return { session, musicVolume: this.musicVolume };
+  }
+
+  /** Publishes the current snapshot (also called once at startup so subscribers learn the encoder's state). */
+  publish(): void {
+    try {
+      this.publishState(this.snapshot());
+    } catch (err) {
+      this.logger.error({ err }, "failed to publish live mic state");
+    }
+  }
+
+  // --- NATS commands ---
 
   async handleLiveStart(command: LiveStartCommand): Promise<void> {
-    // A full finish (not just teardownCurrent): the replaced session's socket must be revoked
-    // and closed too, and its liveEnded published, or it would linger authorized.
-    if (this.current) this.finishSession(this.current.sessionId);
-    // A new broadcast takes the mic slot over immediately (setMicSource below replaces it).
-    this.discardDraining();
+    const active = this.current && this.current.state !== "ending" ? this.current : null;
+    if (active?.sessionId === command.sessionId) return; // duplicate delivery of the same start
+    if (this.recentlyEnded.includes(command.sessionId)) {
+      // A late or redelivered start must not resurrect a session that was already stopped.
+      throw new Error("live mic session already ended");
+    }
+    if (active && !command.takeOver) {
+      // Publish the state first (the ack follows the throw) so the api learns who is on air and can answer 409.
+      this.publish();
+      throw new Error(`${LIVE_MIC_START_ALREADY_ACTIVE_ERROR} (${active.sessionId}, ${active.userName})`);
+    }
+    const expiresAtMs = Date.parse(command.expiresAt);
+    if (!(expiresAtMs > this.now())) {
+      throw new Error("live mic session already expired");
+    }
 
-    const source = new MicSource(command.sessionId, this.logger);
-    source.once("failed", () => this.finishSession(command.sessionId));
+    if (active) {
+      this.logger.info({ sessionId: active.sessionId, by: command.sessionId }, "live mic session taken over");
+      this.endSession(active, LIVE_MIC_ENDING_REASONS.takenOver);
+    }
 
-    const connectTimer = setTimeout(() => {
-      if (this.current?.sessionId !== command.sessionId || this.liveMicServer.hasConnected(command.sessionId)) return;
-      this.logger.warn({ sessionId: command.sessionId }, "live mic session never connected; ending it");
-      this.finishSession(command.sessionId);
-    }, CONNECT_TIMEOUT_MS);
-    this.current = { sessionId: command.sessionId, source, connectTimer };
-    this.mixer.setMicSource(source);
-    this.liveMicServer.attachSession(
-      command.sessionId,
+    // A session still draining (stopped or taken over a moment ago) plays its tail out -- normally the jitter
+    // buffer's ~250 ms -- and the new session starts playing only after it, so the last words are never cut and
+    // the two never overlap. Only an unusually long backlog (after an uplink stall) is faded out within one
+    // frame instead, so the new presenter is not held back by it.
+    if (this.current) this.retireCurrent();
+    const tails: MicSource[] = [];
+    for (const old of this.draining) {
+      if (old.source.bufferedMs > this.maxTailWaitMs) old.source.fadeOutNow();
+      else tails.push(old.source);
+    }
+
+    this.musicVolume = command.musicVolume;
+    this.mixer.setMusicVolume(command.musicVolume);
+
+    const source = new MicSource({ ...this.micSourceOptions, sessionId: command.sessionId, logger: this.logger });
+    source.playAfter(tails);
+    const session: Session = {
+      sessionId: command.sessionId,
+      tokenDigest: digest(command.token),
+      userId: command.userId,
+      userName: command.userName,
+      startedAt: new Date(this.now()).toISOString(),
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      expiresAtMs,
+      state: "connecting",
       source,
-      command.token,
-      new Date(command.expiresAt).getTime(),
-    );
+      connectTimer: null,
+      graceTimer: null,
+      expiryTimer: null,
+      drainTimer: null,
+    };
+    session.connectTimer = setTimeout(() => {
+      session.connectTimer = null;
+      if (this.current === session && session.state === "connecting") {
+        this.logger.warn({ sessionId: session.sessionId }, "live mic session never connected; ending it");
+        this.endSession(session, LIVE_MIC_ENDING_REASONS.connectTimeout);
+      }
+    }, this.connectTimeoutMs);
+    this.armExpiryTimer(session);
 
-    this.logger.info({ sessionId: command.sessionId }, "live mic overlay mounted");
-    this.statusPublisher.publishLiveStarted({ ts: new Date().toISOString(), sessionId: command.sessionId });
+    this.current = session;
+    this.mixer.addMicSource(source);
+    this.logger.info(
+      { sessionId: session.sessionId, userId: session.userId, userName: session.userName, expiresAt: session.expiresAt },
+      "live mic session authorized; waiting for the browser",
+    );
+    this.publish();
   }
 
   async handleLiveStop(command: LiveStopCommand): Promise<void> {
-    this.finishSession(command.sessionId);
-  }
-
-  /** liveMicServer's callback for a socket closing without an explicit LiveStopCommand. */
-  handleSocketClosed(sessionId: string): void {
-    this.finishSession(sessionId);
+    const s = this.current;
+    if (!s || s.sessionId !== command.sessionId) {
+      this.logger.info({ sessionId: command.sessionId }, "live.stop for a session that is not active; ignoring");
+      return;
+    }
+    if (s.state !== "ending") this.endSession(s, LIVE_MIC_ENDING_REASONS.stopped);
   }
 
   handleSetMusicVolume(command: LiveMusicVolumeCommand): void {
-    this.mixer.setMicDuckTarget(command.volume);
+    this.musicVolume = command.volume;
+    this.mixer.setMusicVolume(command.volume);
+    this.publish();
   }
 
-  private finishSession(sessionId: string): void {
-    if (this.current?.sessionId !== sessionId) return;
-    const { source, connectTimer } = this.current;
-    this.current = null;
-    clearTimeout(connectTimer);
-    source.removeAllListeners();
-    this.liveMicServer.detachSession(sessionId);
+  // --- websocket handler (LiveMicServer) ---
 
-    // Stays mounted (music still ducked) until its buffered audio has played out, then unmounts.
-    this.discardDraining();
-    this.draining = source;
-    source.drain(() => {
-      if (this.draining === source) {
-        this.draining = null;
-        this.mixer.clearMicSource();
-        this.logger.info({ sessionId }, "live mic overlay unmounted");
+  knows(sessionId: string): boolean {
+    return this.current?.sessionId === sessionId || this.recentlyEnded.includes(sessionId);
+  }
+
+  authorize(sessionId: string, token: string): LiveMicAuthResult {
+    const s = this.current;
+    if (!s || s.sessionId !== sessionId) {
+      return this.recentlyEnded.includes(sessionId) ? "ended" : "unauthorized";
+    }
+    if (!timingSafeEqual(digest(token), s.tokenDigest)) return "unauthorized";
+    if (s.state === "ending") return "ended";
+    if (s.expiresAtMs <= this.now()) return "ended";
+    return "ok";
+  }
+
+  attach(sessionId: string, sampleRate: number): void {
+    const s = this.activeSession(sessionId);
+    if (!s) return;
+    this.clearTimer(s, "connectTimer");
+    // The reconnect grace is deliberately NOT cleared here: only audio proves the uplink works again. A socket
+    // that keeps saying hello but never sends a frame (e.g. a suspended AudioContext) is dropped for "no audio"
+    // every few seconds; clearing the grace on hello would let that loop keep the session on air forever.
+    s.source.beginStream(sampleRate);
+    if (s.state !== "live") {
+      this.logger.info({ sessionId, sampleRate, from: s.state }, "live mic session live");
+      s.state = "live";
+      this.publish();
+    }
+  }
+
+  audio(sessionId: string, seq: number, pcm: Int16Array): void {
+    const s = this.current;
+    if (!s || s.sessionId !== sessionId || s.state !== "live") return;
+    if (s.graceTimer) {
+      this.clearTimer(s, "graceTimer");
+      this.logger.info({ sessionId }, "live mic audio resumed after reconnect");
+    }
+    s.source.pushFrame(seq, pcm);
+  }
+
+  bye(sessionId: string): void {
+    const s = this.activeSession(sessionId);
+    if (!s) return;
+    this.logger.info({ sessionId }, "live mic client said bye");
+    this.endSession(s, LIVE_MIC_ENDING_REASONS.stopped, LIVE_MIC_CLOSE_CODES.normal);
+  }
+
+  dropped(sessionId: string, reason: string): void {
+    const s = this.activeSession(sessionId);
+    if (!s || s.state !== "live") return;
+    s.state = "reconnecting";
+    this.logger.warn({ sessionId, reason, graceMs: this.reconnectGraceMs }, "live mic connection dropped; waiting for reconnect");
+    // The grace runs from the first drop since audio last flowed; a drop of a reconnected socket that never
+    // delivered audio keeps the original deadline instead of starting a new one.
+    if (!s.graceTimer) s.graceTimer = setTimeout(() => {
+      s.graceTimer = null;
+      if (this.current === s && s.state !== "ending") {
+        this.logger.warn({ sessionId }, "live mic did not reconnect in time; ending the session");
+        this.endSession(s, LIVE_MIC_ENDING_REASONS.reconnectTimeout);
       }
-      source.destroy();
-    });
-
-    this.logger.info({ sessionId }, "live mic session ended; draining buffered audio");
-    this.statusPublisher.publishLiveEnded({ ts: new Date().toISOString(), sessionId });
+    }, this.reconnectGraceMs);
+    this.publish();
   }
 
-  private discardDraining(): void {
-    if (!this.draining) return;
-    this.draining.destroy();
-    this.draining = null;
+  stats(sessionId: string): Omit<LiveMicStatsMessage, "type"> | null {
+    const s = this.current;
+    if (!s || s.sessionId !== sessionId) return null;
+    return { state: s.state, ...s.source.stats(), levelDb: s.source.takeLevelDb() };
+  }
+
+  /** Ends everything immediately (process shutdown). */
+  shutdown(): void {
+    const all = [...this.draining];
+    if (this.current) all.push(this.current);
+    for (const s of all) {
+      this.clearAllTimers(s);
+      this.mixer.removeMicSource(s.source);
+      s.source.destroy();
+    }
+    this.draining.clear();
+    this.current = null;
+  }
+
+  // --- internals ---
+
+  private activeSession(sessionId: string): Session | null {
+    const s = this.current;
+    return s && s.sessionId === sessionId && s.state !== "ending" ? s : null;
+  }
+
+  /**
+   * Moves `s` to `ending`: tells the client, stops input, and drains the buffered audio. The session stays
+   * `current` (published as `ending`) until the drain finishes, unless a new session replaces it first.
+   */
+  private endSession(s: Session, reason: string, closeCode: number = LIVE_MIC_CLOSE_CODES.sessionEnded): void {
+    if (s.state === "ending") return;
+    this.clearTimer(s, "connectTimer");
+    this.clearTimer(s, "graceTimer");
+    this.clearTimer(s, "expiryTimer");
+    s.state = "ending";
+    this.rememberEnded(s.sessionId);
+    this.server.endSession(s.sessionId, reason, closeCode);
+    this.logger.info({ sessionId: s.sessionId, reason, bufferedMs: Math.round(s.source.bufferedMs) }, "live mic session ending; draining");
+
+    s.drainTimer = setTimeout(() => {
+      s.drainTimer = null;
+      this.logger.warn({ sessionId: s.sessionId }, "live mic drain did not finish in time; forcing it");
+      this.finishDrain(s);
+    }, Math.ceil(s.source.bufferedMs) + this.drainMarginMs);
+    s.source.drain(() => this.finishDrain(s));
+    this.publish();
+  }
+
+  /** The current (ending) session stops being `current` and finishes in the background. */
+  private retireCurrent(): void {
+    const s = this.current;
+    if (!s) return;
+    this.current = null;
+    this.draining.add(s);
+  }
+
+  private finishDrain(s: Session): void {
+    this.clearAllTimers(s);
+    this.mixer.removeMicSource(s.source);
+    s.source.destroy();
+    this.draining.delete(s);
+    if (this.current === s) {
+      this.current = null;
+      this.logger.info({ sessionId: s.sessionId }, "live mic session ended");
+      this.publish();
+    }
+  }
+
+  /** Ends `s` at its expiresAt; re-arms itself when the delay exceeds what one setTimeout can wait. */
+  private armExpiryTimer(s: Session): void {
+    const remainingMs = s.expiresAtMs - this.now();
+    s.expiryTimer = setTimeout(() => {
+      s.expiryTimer = null;
+      if (this.current !== s || s.state === "ending") return;
+      if (s.expiresAtMs > this.now()) {
+        this.armExpiryTimer(s);
+        return;
+      }
+      this.logger.info({ sessionId: s.sessionId }, "live mic session reached its expiry");
+      this.endSession(s, LIVE_MIC_ENDING_REASONS.expired);
+    }, Math.max(0, Math.min(MAX_TIMER_MS, remainingMs)));
+  }
+
+  private rememberEnded(sessionId: string): void {
+    if (this.recentlyEnded.includes(sessionId)) return;
+    this.recentlyEnded.push(sessionId);
+    if (this.recentlyEnded.length > RECENTLY_ENDED_LIMIT) this.recentlyEnded.shift();
+  }
+
+  private clearTimer(s: Session, key: "connectTimer" | "graceTimer" | "expiryTimer" | "drainTimer"): void {
+    const timer = s[key];
+    if (timer) clearTimeout(timer);
+    s[key] = null;
+  }
+
+  private clearAllTimers(s: Session): void {
+    this.clearTimer(s, "connectTimer");
+    this.clearTimer(s, "graceTimer");
+    this.clearTimer(s, "expiryTimer");
+    this.clearTimer(s, "drainTimer");
   }
 }

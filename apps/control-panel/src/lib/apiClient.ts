@@ -41,17 +41,21 @@ const REFRESH_EXEMPT_PATHS = new Set(["/auth/login", "/auth/refresh"]);
 // Shared in-flight refresh so concurrent 401s (e.g. several queries firing
 // at once after the access token expires) trigger a single /auth/refresh
 // call instead of a stampede of them.
-let refreshPromise: Promise<boolean> | null = null;
+let refreshPromise: Promise<RefreshResult> | null = null;
+
+/** "expired": the server rejected the refresh token (401/403) -- the session is really gone.
+ * "transient": network failure or 5xx -- the session may still be valid, so don't log out. */
+export type RefreshResult = "ok" | "expired" | "transient";
 
 /** Also used outside `request()`: by the upload XHR (its own 401 retry) and by AppShell's
  * proactive refresh timer -- `<img>`/`<audio>`/download links pointed at apiUrl() (cover art,
  * previews, the waveform fetch) can't run a 401-refresh-retry of their own, so the access
  * cookie must simply never be allowed to lapse while the app is open. */
-export function refreshAccessToken(): Promise<boolean> {
+export function refreshAccessToken(): Promise<RefreshResult> {
   if (!refreshPromise) {
     refreshPromise = fetch(apiUrl("/auth/refresh"), { method: "POST", credentials: "include" })
-      .then((res) => res.ok)
-      .catch(() => false)
+      .then((res): RefreshResult => (res.ok ? "ok" : res.status === 401 || res.status === 403 ? "expired" : "transient"))
+      .catch((): RefreshResult => "transient")
       .finally(() => {
         refreshPromise = null;
       });
@@ -95,11 +99,16 @@ async function request<T>(path: string, init?: RequestInit, isRetry = false): Pr
   // retry once instead of surfacing a spurious "logged out".
   if (res.status === 401 && !isRetry && !REFRESH_EXEMPT_PATHS.has(path)) {
     const refreshed = await refreshAccessToken();
-    if (refreshed) {
+    if (refreshed === "ok") {
       return request<T>(path, init, true);
     }
-  }
-  if (res.status === 401 && !REFRESH_EXEMPT_PATHS.has(path)) {
+    // A transient refresh failure (network blip, 5xx) falls through to throw the original 401
+    // ApiError without dropping the session; only a rejected refresh token logs the user out.
+    if (refreshed === "expired") {
+      onSessionExpired?.();
+    }
+  } else if (res.status === 401 && isRetry && !REFRESH_EXEMPT_PATHS.has(path)) {
+    // The retry after a successful refresh still 401'd: the session is really gone.
     onSessionExpired?.();
   }
 

@@ -77,7 +77,7 @@ Wheels, and encoder/stream configuration.
 
 ## How it works
 
-1. **Library**: songs and jingles are uploaded (via the API) into MinIO (S3-compatible object storage), with metadata
+1. **Library**: songs and jingles are uploaded (via the API) into Garage (S3-compatible object storage), with metadata
    (title, artist, album, cover art, category/tags, duration) extracted from file tags and stored in Postgres via
    Prisma.
 2. **Queue resolution**: the encoder asks the API "what's next" (`GET /internal/playback/next`) whenever it needs to
@@ -90,17 +90,18 @@ Wheels, and encoder/stream configuration.
    ordered pick-rule steps, and selecting concrete media per step's category/tag filter, selection strategy, and the
    global artist/album/song separation rules — falling back to the one required Default wheel for any time no other
    active wheel's slot matches). All three tiers drain from the same underlying queue table, one item after another.
-   The result is a signed, time-limited MinIO URL the encoder decodes directly via ffmpeg — it never holds storage
+   The result is a signed, time-limited Garage URL the encoder decodes directly via ffmpeg — it never holds storage
    credentials itself. When the queue is empty, the encoder falls back to real silence (not a filler tone).
 3. **Encoding**: the encoder mixes whatever should currently be audible (queue track, jingle overlay, live mic
-   overlay, or an external relay) into a single continuous PCM bus, which a persistent ffmpeg process encodes into
-   two HLS variants (low/high bitrate AAC) written to a shared volume.
+   overlay, or an external relay) into a single continuous PCM bus behind one look-ahead peak limiter, which a
+   persistent ffmpeg process encodes into two HLS variants (low/high bitrate AAC) written to a shared volume. Live mic
+   audio arrives as raw PCM frames over a websocket straight from the manager's browser (no ffmpeg decode).
 4. **Delivery**: Caddy is the _only_ public entry point. It serves the built control panel and player SPAs, reverse
    proxies the API, serves the HLS output directly from the shared volume, and proxies both the NATS websocket
    (realtime status) and the encoder's live-mic ingestion websocket. TLS is optional and built in — see Deployment.
 5. **Realtime control**: the control panel sends commands (skip, play jingle, switch live/manual mode, start/stop
    live mic, schedule an external relay) over authenticated HTTP to the API, which publishes them to NATS. The
-   encoder consumes those commands and publishes status (now-playing, queue-advanced, errors, heartbeat) back over
+   encoder consumes those commands and publishes status (now-playing, queue-advanced, live-mic state, errors, heartbeat) back over
    NATS, which both the API and the control panel's browser (over NATS websocket, subscribe-only) consume directly.
 6. **Public player**: has no visibility into any of the above — it just polls a public, cached "now playing" endpoint
    and plays the HLS stream.
@@ -121,7 +122,7 @@ flowchart TB
     subgraph Data["docker network: data"]
         PG[("Postgres")]
         Redis[("Redis")]
-        Minio[("MinIO")]
+        Garage[("Garage")]
         Nats{{"NATS (+ websocket)"}}
     end
 
@@ -134,11 +135,11 @@ flowchart TB
     Web -->|"/api/*"| API
     Web -->|"/master.m3u8, *.ts (HLS)"| Encoder
     Web -->|"/realtime (NATS-ws, subscribe-only)"| Nats
-    Web -->|"/live-mic (websocket)"| Encoder
+    Web -->|"/live-mic (websocket, PCM frames)"| Encoder
 
     API --> PG
     API --> Redis
-    API -->|"presigned URLs"| Minio
+    API -->|"presigned URLs"| Garage
     API <-->|"cmd/control publish, status subscribe"| Nats
 
     Encoder -->|"GET /internal/playback/next"| API
@@ -146,9 +147,9 @@ flowchart TB
     Encoder -->|"writes HLS segments"| Web
 ```
 
-Two Docker networks enforce the trust boundary: **`data`** (Postgres, Redis, MinIO, NATS) is never reachable from the
+Two Docker networks enforce the trust boundary: **`data`** (Postgres, Redis, Garage, NATS) is never reachable from the
 public internet, and only `api`/`encoder` bridge into it. **`edge`** carries only what Caddy needs to reach
-(`webserver`, plus `api`/`encoder`/`nats`, which all also join `edge` for exactly the proxied paths above). MinIO in
+(`webserver`, plus `api`/`encoder`/`nats`, which all also join `edge` for exactly the proxied paths above). Garage in
 particular is never reached by a browser or by the encoder directly — uploads/reads go through the API, and the
 encoder only ever receives a short-lived presigned URL.
 
@@ -165,7 +166,7 @@ encoder only ever receives a short-lived presigned URL.
 | `packages/database`     | Prisma 7                                      | Schema, migrations, seed script, driver-adapter-based `PrismaClient` singleton                                            |
 | Postgres                | —                                             | Metadata, schedule, history, users                                                                                        |
 | Redis                   | —                                             | Now-playing cache for the public player                                                                                   |
-| MinIO                   | S3-compatible                                 | Song/jingle/cover-art storage (internal only; swappable for any S3-compatible provider)                                   |
+| Garage (`garage`)       | S3-compatible, single node                    | Song/jingle/cover-art storage (internal only; swappable for any S3-compatible provider). Replaced MinIO — see [Object storage](#object-storage-garage) |
 | NATS                    | —                                             | Realtime command/status bus, with websocket for the browser                                                               |
 
 ## Data model
@@ -353,6 +354,7 @@ erDiagram
         json links
         string timeFormat
         int queuePlanningHorizonMinutes
+        float liveMusicVolume
         string updatedById FK
     }
 
@@ -426,8 +428,9 @@ packages/
   database/         Prisma schema, migrations, seed script
   config/typescript/ Shared tsconfig bases
 infra/docker/nats/  NATS server config (auth + websocket)
+infra/docker/garage/ Garage config (garage.toml) + the idempotent garage-init bootstrap (Dockerfile + init.sh)
 docker-compose.yml           Base stack definition
-docker-compose.override.yml  Auto-merged for local dev (hot reload, host ports for DB/MinIO/NATS)
+docker-compose.override.yml  Auto-merged for local dev (hot reload, host ports for DB/Garage/NATS)
 docker-compose.prod.yml      Explicit -f only: restart policies, no dev conveniences
 .env.example                 Every env var, documented, safe to commit
 ```
@@ -435,14 +438,39 @@ docker-compose.prod.yml      Explicit -f only: restart policies, no dev convenie
 ## Prerequisites
 
 - Docker and Docker Compose (v2 CLI, i.e. `docker compose`, not `docker-compose`)
-- Node.js 22+ and `corepack`/`pnpm` — only needed if you want to run commands (typecheck, migrations) outside Docker
-- Nothing else — Postgres/Redis/MinIO/NATS/ffmpeg all run inside containers
+- Node.js 24+ and pnpm **10.34.9** (pinned by the root `packageManager` field — `corepack enable` picks it up, or run
+  `npx pnpm@10.34.9 …`) — only needed if you want to run commands (typecheck, tests, migrations) outside Docker
+- Nothing else — Postgres/Redis/Garage/NATS/ffmpeg all run inside containers
+
+### Toolchain and dependency policy
+
+- **Pinned toolchain.** Every image uses an exact Node 24 tag (`node:24.22.3-alpine`; the encoder uses
+  `node:24.22.3-bookworm-slim` for Debian's ffmpeg) and activates pnpm 10.34.9 via corepack, matching `packageManager`.
+  Third-party images are pinned too (`postgres:16.16-alpine3.24`, `redis:7.2.17-alpine3.22`, `nats:2.15.3-alpine`,
+  `caddy:2.11.9-alpine`, `dxflrs/garage:v2.6.0`), and the encoder builds GPAC from the `v26.07.0` release tag
+  (`ARG GPAC_REF`). Redis stays on 7.2 (the last BSD-licensed line) and Postgres on 16 (the data volume's major).
+- **Release-age delay.** `pnpm-workspace.yaml` sets `minimumReleaseAge: 10080` — pnpm refuses to resolve any version
+  published less than 7 days ago (`ERR_PNPM_NO_MATURE_MATCHING_VERSION`). Wait, or pick an older version; don't add
+  exclusions to dodge it.
+- **Build scripts.** pnpm 10 runs no dependency lifecycle scripts unless the package is listed in
+  `onlyBuiltDependencies` (currently `prisma` and `@prisma/engines`, which the Prisma CLI's `generate`/`migrate` need).
+  A new dependency that genuinely needs its postinstall shows up as `Ignored build scripts: …` — add it there
+  deliberately, after checking what the script does.
+- **Images install from the lockfile.** The control-panel/player images copy the whole workspace and run
+  `pnpm install --frozen-lockfile`; the api/encoder images copy only a slice, so they can't be frozen, but they still
+  reuse the lockfile's versions. Commit `pnpm-lock.yaml` with every dependency change.
+- **Transitive security fixes** live in `pnpm-workspace.yaml` `overrides` (same-major floors only).
+- **NATS client.** api/encoder use `@nats-io/transport-node` v3, the control panel `@nats-io/nats-core` v3
+  (`wsconnect`); the old `nats`/`nats.ws` v2 packages and their `JSONCodec`/`StringCodec` are gone — publish JSON
+  strings and read with `msg.json()`.
 
 ## Getting started (local development)
 
 ```bash
 cp .env.example .env
-# edit .env: at minimum change every "change-me" password/secret
+# edit .env: at minimum change every "change-me" password/secret, and fill in the four empty Garage values
+# (S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, GARAGE_RPC_SECRET, GARAGE_ADMIN_TOKEN) with keys you generate using
+# the commands in the comments next to them -- Compose refuses to start until they are set
 
 pnpm install    # optional, only needed for local typecheck/prisma CLI use outside docker
 pnpm run dev
@@ -457,7 +485,7 @@ pnpm run dev
   servers with HMR, reachable at `http://localhost:5173/manage/` and `http://localhost:5174/`;
 - the one-shot `control-panel-build`/`player-build`/`webserver` path _also_ still runs alongside (harmless, just a
   few extra seconds of build time), so the static, production-like build stays available at
-  `http://localhost:8000/` / `http://localhost:8000/manage/` too — useful for checking what an actual deploy would
+  `http://localhost/` / `http://localhost/manage/` (or your `WEBSERVER_HOST_PORT`) too — useful for checking what an actual deploy would
   look like without leaving dev mode.
 
 It runs in the foreground (streaming every container's logs) — `Ctrl+C` stops everything, or run `pnpm run dev:down`
@@ -475,17 +503,17 @@ from another terminal. If you'd rather run detached without the frontend HMR con
 > `player-dev` containers instead override `VITE_DEV_API_PROXY_TARGET` to `http://api:3000` (see the Troubleshooting
 > entry on the dev proxy below) since `localhost` inside those containers means the container itself, not `api`.
 
-The database schema is **not** created automatically the very first time — generate and apply the initial migration
-once against the running Postgres:
+The database schema is created automatically: the committed migrations under `packages/database/prisma/migrations/`
+are applied by the `api-migrate` service (`prisma migrate deploy`) on every `docker compose up`, including on a fresh
+clone — no manual step. Only run `prisma migrate dev --name <change>` (against the dev Postgres, whose port the override
+publishes on `127.0.0.1:5432`) when you change `schema.prisma` and need to _create_ a new migration:
 
 ```bash
 DATABASE_URL="postgresql://radio:change-me@localhost:5432/radio?schema=public" \
-  pnpm --filter @spectado/database exec prisma migrate dev --name init
+  pnpm --filter @spectado/database exec prisma migrate dev --name <change>
 ```
 
-(Match the user/password/db to whatever you set in `.env`.) This commits real migration files under
-`packages/database/prisma/migrations/` — from then on, the `api-migrate` service applies them automatically on every
-`docker compose up` via `prisma migrate deploy`, including for anyone else who clones the repo.
+(Match the user/password/db to whatever you set in `.env`.)
 
 Seed an admin user and baseline data:
 
@@ -520,8 +548,9 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 `docker-compose.prod.yml` is never auto-merged — it only adds `restart: unless-stopped` policies and disables dev
 conveniences. Before deploying anywhere real:
 
-- Rotate every secret in `.env` (`.env.example` marks them all with `change-me` placeholders) — Postgres/Redis/MinIO
-  passwords, the three NATS user passwords, `JWT_SECRET`, `ENCODER_CALLBACK_TOKEN`.
+- Rotate every secret in `.env` (`.env.example` ships `change-me` placeholders and leaves the Garage keys empty
+  for you to generate with the commands next to them) — Postgres/Redis
+  passwords, the Garage S3 key + `GARAGE_RPC_SECRET`/`GARAGE_ADMIN_TOKEN` (see the caveat below: rotating those needs extra steps on an initialized volume), the three NATS user passwords, `JWT_SECRET`, `ENCODER_CALLBACK_TOKEN`.
 - Set `PUBLIC_BASE_URL` to your real public origin (used to generate the `ws(s)://` NATS URL handed to the control
   panel, and its scheme decides the auth cookies' `Secure` flag: `https://…` = Secure; override with
   `COOKIE_SECURE=true|false`). `docker-compose.prod.yml` sets `NODE_ENV=production` for the api (info-level logs);
@@ -533,17 +562,52 @@ conveniences. Before deploying anywhere real:
   `apps/webserver/Caddyfile`'s top comments for the mechanics.
 - Run the migration + seed steps from [Getting started](#getting-started-local-development) once against the
   production database (the seed script is idempotent — safe to re-run).
-- MinIO can be swapped for any S3-compatible provider by changing `S3_ENDPOINT` (and credentials) only — the API
-  uses the AWS SDK v3 with `forcePathStyle`, not a MinIO-specific client.
+- Garage can be swapped for any S3-compatible provider by changing `S3_ENDPOINT`, `S3_REGION` and the credentials
+  only — the API uses the AWS SDK v3 with `forcePathStyle`, not a Garage-specific client (then drop `garage`/`garage-init`
+  from your stack; `api` depends on `garage-init`).
+
+### Object storage (Garage)
+
+Media (songs, jingles, ads, voice tracks, cover art, station logo) lives in an S3 bucket served by a single-node
+[Garage](https://garagehq.deuxfleurs.fr/) (`dxflrs/garage`, pinned to `v2.6.0`), which replaced MinIO because the
+`minio/minio` and `minio/mc` images are no longer pullable from Docker Hub.
+
+- `garage` — the daemon (S3 API `:3900`, admin API `:3903`, RPC `:3901`, all on the internal `data` network only).
+  Config is `infra/docker/garage/garage.toml` (bind-mounted; `docker compose restart garage` after edits); secrets come
+  from `.env`. Data lives in the named volumes `garage_meta` and `garage_data` — **never `docker compose down -v`** unless
+  you mean to delete the library.
+- `garage-init` — idempotent one-shot run on every `up` (the `api` waits for it): applies the single-node layout, imports the
+  S3 key from `.env`, creates `S3_BUCKET`, grants the key. Re-running it is harmless.
+- The browser never talks to Garage, and neither does Caddy: cover art/audio previews are streamed through
+  authenticated api routes, and the encoder only receives presigned GET URLs that name the internal `S3_ENDPOINT`
+  (`http://garage:3900`, region `garage`, path-style), fetched inside the Docker network.
+- Dev override publishes the S3 API on `127.0.0.1:9000` and the admin API on `127.0.0.1:3903` for host-side tools (there is no web console).
+  Inspect with the CLI: `docker compose exec garage /garage status` / `bucket list` / `key list`.
+
+**Migrating from MinIO.** Existing MinIO volume data (`minio_data`) is **not** migrated — the new `garage_*` volumes start empty
+and the stack no longer references `minio_data`. Either re-upload the library through the control panel, or copy the objects
+with any S3 client while both servers run (start the old one from a `minio/minio` image you still have, or from a backup, on
+another port), e.g. with rclone:
+
+```bash
+rclone sync minio:spectado-media garage:spectado-media    # remotes: minio (provider Minio), garage (provider Other, region garage, force_path_style)
+```
+
+The DB stores object keys only (`songs/<id>/original-<token>.mp3`, …), so a key-preserving copy needs no DB changes. Once
+satisfied, remove the old volume with `docker volume rm <project>_minio_data`.
 
 ## Configuration reference
 
-All environment variables are documented in `.env.example`. Notable ones:
+Most environment variables are documented in `.env.example`. Compose only forwards the variables it lists per service, so optional
+service-level knobs read by the code but not wired through compose (e.g. the encoder's `LOG_LEVEL`/`LIVE_MIC_WS_PORT`) have no
+effect from `.env` unless you add them to the service's `environment:` in `docker-compose.yml`. Notable ones:
 
 | Variable                                                                      | Used by                        | Notes                                                                                                                                                                                      |
 | ----------------------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `DATABASE_URL`                                                                | api, encoder migration tooling | Standard Prisma/Postgres connection string                                                                                                                                                 |
-| `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`        | api                            | MinIO today; any S3-compatible endpoint works. All four are required — the library upload routes need a real connection, unlike earlier when nothing in the API actually touched MinIO yet |
+| `DATABASE_URL`, `REDIS_URL`                                                   | api, api-migrate               | Standard connection strings. They embed the Postgres/Redis passwords literally — keep them in sync when rotating `POSTGRES_PASSWORD`/`REDIS_PASSWORD`, and percent-encode URL-special characters (`@ : / ? #`) |
+| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_FORCE_PATH_STYLE`                | api, garage-init (bucket)      | Garage by default (`http://garage:3900`, region `garage`, path-style). Any S3-compatible endpoint works for the api |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`                                    | api, garage-init               | The S3 key. **Garage requires a fixed format**: key id = `GK` + 24 lowercase hex chars (`echo "GK$(openssl rand -hex 12)"`), secret = 64 lowercase hex chars (`openssl rand -hex 32`). `garage-init` imports exactly this pair into Garage (these replace the old `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD`) |
+| `GARAGE_RPC_SECRET`, `GARAGE_ADMIN_TOKEN`                                     | garage, garage-init            | Garage's cluster RPC secret and admin-API bearer token (each `openssl rand -hex 32`); injected as env vars, never written into `garage.toml` |
 | `MUSICBRAINZ_USER_AGENT`                                                      | api                            | Sent on every song metadata search request; MusicBrainz asks for a descriptive value (ideally with a contact URL) instead of an API key                                                    |
 | `API_NATS_PASSWORD` / `ENCODER_NATS_PASSWORD` / `CONTROL_PANEL_NATS_PASSWORD` | nats, api, encoder             | Per-role NATS credentials; permissions enforced server-side in `infra/docker/nats/nats-server.conf.template`                                                                               |
 | `ENCODER_CALLBACK_TOKEN`                                                      | api, encoder                   | Shared secret guarding `GET /internal/playback/next`                                                                                                                                       |
@@ -563,7 +627,7 @@ Defined once in `packages/shared-types/src/nats/subjects.ts` and enforced at the
 | Namespace                | Publisher | Subscribers                    | Purpose                                                                                                   |
 | ------------------------ | --------- | ------------------------------ | --------------------------------------------------------------------------------------------------------- |
 | `radio.encoder.cmd.*`    | api       | encoder                        | Commands: advance/skip, set mode, play/stop jingle, start/stop live mic + set music-duck volume, start/stop/cancel external relay |
-| `radio.encoder.status.*` | encoder   | api, control-panel (read-only) | Telemetry: now-playing, queue-advanced, jingle/live/relay start-stop, errors, heartbeat, command acks     |
+| `radio.encoder.status.*` | encoder   | api, control-panel (read-only) | Telemetry: now-playing, queue-advanced, jingle/relay start-stop, `live.state` (live-mic session + music volume, also embedded in the heartbeat), errors, heartbeat, command acks |
 | `radio.control.*`        | api       | control-panel (read-only)      | API-originated broadcasts not sourced from the encoder: mode confirmation, queue-updated signal, alerts   |
 
 The control panel's browser NATS credential is **subscribe-only** across the board — every command flows
@@ -572,11 +636,11 @@ audit-logged (`CommandAuditLog` in Postgres) server-side.
 
 ## Implementation status
 
-This scaffold prioritized getting real infrastructure wiring working end-to-end over feature completeness. Concretely:
+The project started as an infrastructure-first scaffold; every feature below has since been implemented. Current breakdown:
 
 **Real and verified:**
 
-- Full Docker Compose stack (all 6 services + 3 one-shot init containers) builds and boots cleanly from scratch, including the database migration.
+- Full Docker Compose stack (all 7 long-running services (postgres, redis, garage, nats, api, encoder, webserver) + 4 one-shot containers (garage-init, api-migrate, control-panel-build, player-build)) builds and boots cleanly from scratch, including the database migration.
 - Login (JWT httpOnly cookies), `/auth/me`, NATS-ws credential broker.
 - NATS command publishing from the queue skip/start/mode-set endpoints, with audit logging.
 - The encoder's full audio pipeline: PCM FIFO → real multi-bitrate ffmpeg HLS encode, continuously producing a
@@ -609,7 +673,7 @@ This scaffold prioritized getting real infrastructure wiring working end-to-end 
   state instead of hardcoded placeholders), and the encoder's on-demand `GET /internal/playback/next` fetch (driven
   by the queue controller's advance loop, not a fixed-interval poll — that endpoint has a real dequeue side effect).
 - Public now-playing endpoint (Redis-cached) and the player's HLS playback + polling.
-- **Songs/jingles/ads library** — full upload/edit/delete for all three media kinds, each in its own MinIO
+- **Songs/jingles/ads library** — full upload/edit/delete for all three media kinds, each in its own Garage
   key prefix (`songs/{id}/`, `jingles/{id}/`, `ads/{id}/`). ID3 tag extraction (`music-metadata`) auto-fills
   title/artist/album/duration on upload, editable afterward; embedded ID3 cover art is auto-extracted, or a
   cover image can be uploaded/replaced separately. Categories are user-defined and many-to-many (a song/jingle
@@ -672,38 +736,106 @@ This scaffold prioritized getting real infrastructure wiring working end-to-end 
   grid of which wheel is active when (default wheel as the base fill color, specific wheels as colored blocks);
   the Queue/Dashboard "Up Next" views tag clock-wheel-filled rows "Rotation" to distinguish them from manual/
   scheduled items.
-- **Live Mic** — a real browser-mic-to-encoder broadcast, finishing the design the original scaffold's stub
-  comments already described. `POST /live-mic/session` mints a random per-session `sessionId`/`token`, publishes
-  `LiveStartCommand` (the encoder is the sole authority on validating a websocket connection's token/expiry — the
-  api only guards against two concurrent broadcasts, in-process, since it runs as a single instance), and returns a
-  relative `wsPath` (`/live-mic/<sessionId>?token=…`) that the browser turns into a `ws(s)://` URL against **its own
-  page origin** (so it works from a LAN IP, a domain, HTTPS→`wss`, or the Vite dev server, which proxies `/live-mic`
-  too; the absolute, `PUBLIC_BASE_URL`-based `wsUrl` is still returned for compatibility but no longer used). The
-  browser captures the picked device via `getUserMedia` **with echo cancellation / noise suppression / auto gain
-  control turned off** (see Troubleshooting — the WebRTC voice processing defaults suppress steady signals and pump
-  against the music bed), applies the **mic volume** slider client-side via a `GainNode` before encoding (no
-  encoder-side per-broadcaster gain control needed at all), encodes with `MediaRecorder` (WebM/Opus where supported,
-  else Ogg/Opus or MP4 — first supported wins), and streams the chunks (as Blobs, preserving order) over that
-  websocket. Mic capture needs a secure context: the panel refuses to go on air — before creating a session — when
-  opened over plain `http://` from anything but `localhost`. `ws/liveMicServer.ts` correlates the connection to the
-  session `LiveMicController` already authorized (one socket per session), and feeds incoming chunks into
-  `sources/micSource.ts` -- a real per-session ffmpeg decode process (`-i pipe:0 -f f32le ... pipe:1`, container
-  autodetected, fed over stdin) into the same ring-buffer/framing plumbing every other decode source uses, behind an
-  **adaptive jitter buffer** (nothing is emitted until ~1s is buffered; each underrun re-buffers and raises the
-  target by 250ms, up to 3s; a backlog over 5s is trimmed back to the target so latency can't creep). That ~1s is
-  inaudible to listeners, who are already many seconds behind via HLS; ending a session **drains** it (the slot stays
-  mounted until the buffered audio has played) so the last words aren't cut off. `core/mixer.ts`'s mic overlay slot
-  sums the decoded audio onto the bus at unity gain (already client-scaled) and continuously ramps the primary bus's
-  gain toward a **music volume** target (the Dashboard's own slider, `POST /live-mic/music-volume`, a station-wide
-  `radio.encoder.cmd.live.musicVolume` command, re-sent by the Dashboard on every go-live since the encoder forgets
-  it on restart) whenever a mic is mounted — a ~1s fade in both directions (duck in on connect, fade back to 100% on
-  disconnect), not an instant snap. An unsolicited socket close (dropped tab, navigating away from the Dashboard,
-  network blip), a decode failure, or a browser that never connects within 60s ends the session exactly like an
-  explicit stop, guarded the same idempotent way `RelayController.finishRelay` already was for relays; every end
-  publishes `liveEnded`, which the api uses to release its one-broadcast guard (with the encoder heartbeat's
-  `activeSlots.mic` as a backstop for an encoder restart mid-broadcast). Verified end-to-end with a real Chrome
-  (fake-device mic playing a 1 kHz tone) driving the Dashboard's on-air button, measuring the tone and the music
-  bed in the recorded HLS output; Safari/Firefox capture paths are untested.
+- **Live Mic (v2, raw PCM transport — see [ADR-0002](docs/adr/0002-live-mic-v2-pcm-transport.md))** — a browser
+  mic broadcast straight into the encoder's mixer, no codec and no ffmpeg in the mic path. Wire contract (constants,
+  Zod schemas, frame helpers) lives in `packages/shared-types/src/live-mic/protocol.ts` and is imported by both ends.
+  - *Browser* (`apps/control-panel/src/lib/liveMicBroadcast.ts`, `micCaptureWorklet.js`): `getUserMedia` with echo
+    cancellation / noise suppression / auto gain control **off** (see Troubleshooting) → optional voice processing
+    (80 Hz highpass + gentle compressor, toggle persisted, crossfaded so toggling on air never clicks) → mic-volume
+    `GainNode` (0–400 %, i.e. up to +12 dB) → AudioWorklet `mic-capture`, which runs a peak limiter (−1 dBFS ceiling,
+    instant attack, ~200 ms release, bit-exact below the ceiling — so a hot input or 400 % gain is turned down instead
+    of hard-clipped) and cuts the AudioContext's own (never forced) sample rate into 20 ms mono Int16 frames. Each
+    frame is **one binary websocket message**: a 4-byte little-endian `seq` + s16le samples (~768 kbit/s at 48 kHz).
+    Frames captured while (re)connecting are queued (up to 1 s, oldest dropped) and sent right after the next `ready`,
+    so a short network blip loses no audio. If the socket's send buffer holds more than ~1 s of audio, frames are
+    dropped (`seq` still advances); the UI shows "weak connection" for that and whenever the encoder reports a new
+    underrun (Chrome's `bufferedAmount` stays ~0 even while TCP is stalled, so underruns are the reliable signal).
+  - *Handshake*: `ws(s)://<page host>/live-mic/<sessionId>` (no credentials in the URL; Caddy and the Vite dev proxy
+    strip `/live-mic` and forward to `encoder:8080`). The first message must be `{type:"hello", v:2, token,
+    sampleRate}` within 5 s; the encoder answers `ready` (only then is the panel "live"), sends `stats` every 500 ms
+    (`state`, `bufferMs`, `targetMs`, `levelDb`, `underruns`) and `ending {reason}` before it closes a session. The
+    client ends gracefully with `bye` after its last frame. Close codes: **4001** unauthorized / no hello, **4008**
+    session ended or expired, **4009** replaced by a newer socket for the same session (the newer one wins) — all
+    three terminal (a path naming a session the encoder does not know gets 4001 at once, before taking one of the
+    32 connection slots, so anonymous connections cannot fill them); anything else (network drop, 1013 when the
+    encoder's 32-socket cap is hit, 1006) makes the
+    browser keep capturing and reconnect with the same session id + token (first retry immediate, then 250 ms → 2 s
+    backoff) for up to 20 s.
+  - *Encoder* (`apps/encoder/src/ws/liveMicServer.ts`, `controllers/liveMicController.ts`, `sources/micSource.ts`,
+    `sources/mic/`): Int16 → float ring → 4-point Hermite resampler to 48 kHz → stereo at unity, behind an
+    **adaptive jitter buffer** — playback starts at 250 ms depth; target = clamp(2.5 × measured arrival jitter,
+    200 ms, 2 s), +100 ms per underrun, −20 ms per 10 s clean. The jitter estimate is the arrival-offset spread over
+    10 s with the two worst 1 s buckets ignored, so a one-off stall costs one +100 ms underrun step instead of
+    reading as 400 ms of "jitter" (which used to lift the target to 1 s for minutes); recurring jitter still counts. An underrun fades the last frame out and resumes
+    (faded in) at max(100 ms, target/2) — never a full silent re-buffer. Clock drift is absorbed by nudging the
+    resampling ratio (±1 %, slew-limited); a backlog over target + 500 ms sheds near-silent frames (< −50 dBFS,
+    crossfaded) and speeds up to +3 %; only above target + 4 s is it hard-trimmed (crossfaded, logged). Every edge
+    of mic audio is faded; stopping drains the buffer (ratio frozen, no pitch step) before unmounting. A new
+    session started while the previous one is still draining waits for that tail to finish (it plays right after it,
+    one-frame crossfade) unless the tail is over 1 s, which is faded out within one frame instead — so a quick
+    stop → start never cuts the previous session's last words. Liveness: ws ping every 5 s and a 5 s no-audio
+    watchdog; a dropped socket puts the session into `reconnecting`, and it ends ("reconnect timeout") unless audio
+    flows again within 20 s of that drop — a reconnect's hello alone does not reset the deadline, so a client that
+    reconnects but never sends audio (e.g. a suspended AudioContext) cannot hold the slot until the 6 h expiry.
+    Messages over 64 KiB close with 1009;
+    audio messages longer than two frames are ignored. Each session logs a summary line (`framesIn`,
+    `missingFrames`, `underruns`, `shedFrames`, `hardTrims`, `maxDepthMs`, `finalTargetMs`, `peakDb`, …).
+  - *Mixing* (`core/mixer.ts`, `core/duck.ts`, `core/limiter.ts`): music ducks to the **music volume** only while
+    the mic is actually *delivering* audio (not at authorization/connect) — dB-linear ramps, 300 ms attack, 1 s
+    release, holding through gaps up to 2 s; combined with a jingle duck as `min()`, not the product. A music-volume
+    change while ducked ramps over the whole distance in the same attack/release time (0 % → 60 % used to crawl up
+    at 4.4 dB/s and took ~13 s). The bus is a
+    linear sum into one always-on, stereo-linked look-ahead peak limiter (ceiling 0.98, 5 ms look-ahead → ~5 ms
+    added latency, 150 ms release, bit-transparent below the ceiling) — the old `Math.tanh` soft clip is gone, here
+    and in the song crossfade. A throwing mic source is unmounted; any other tick error writes silence but never
+    stops the audio clock.
+  - *Session control* (encoder is the source of truth): states `connecting` (authorized, no socket yet, not ducked,
+    ends after 30 s) → `live` ⇄ `reconnecting` → `ending` (draining). Every change is published on
+    `radio.encoder.status.live.state` and embedded in each heartbeat (`live`). The session expires after 6 h (encoder
+    timer). The token is kept by the encoder only as a SHA-256 digest, never logged, and redacted from the api's
+    `CommandAuditLog`. A second `live.start` is refused (command ack `ok:false`) unless `takeOver` is set, which ends
+    the current presenter with `ending "taken over"`.
+  - *API* (`apps/api/src/modules/liveMic/`): mirrors the encoder's snapshot (adopted from the next heartbeat after an
+    api restart; reads as "no session" once the encoder has been silent for 15 s). `GET /live-mic/state` →
+    `{session|null, musicVolume}`; `POST /live-mic/session {takeOver?}` → **201** `{sessionId, wsPath, token,
+    expiresAt, musicVolume}` once the encoder reports the session (≤ 3 s, else **503** + a stop command), **409**
+    `{error, active:{sessionId,userName,startedAt}}` when someone else is on air — also when only the encoder knew
+    (it re-publishes `live.state` right before refusing with "a live mic session is already active", so the api
+    answers 409 with that session even with an empty mirror) — and an immediate 503 when the encoder refuses for
+    another reason; `POST /live-mic/stop` stops whatever is on air (404 if nothing); `POST /live-mic/session/:id/stop`
+    (409 if `:id` isn't the active session); `POST /live-mic/music-volume {volume}` persists
+    `StationSettings.liveMusicVolume` (default 0.3) and publishes it — and the api re-sends the saved value whenever
+    the encoder reports a different one (e.g. its 0.3 default after a restart).
+  - *Control panel* (`lib/liveMicStore.ts`, `components/LiveMicControls.tsx`, `NavSidebar.tsx`): the broadcast lives
+    in a module-level zustand store, so route changes never end or orphan it. Go-live opens the mic first, then
+    creates the session, then does the hello/ready handshake. Every tab shows "ON AIR by <user> since <time>" (from
+    `/live-mic/state` + `live.state` + heartbeat) with **Stop broadcast** / **Take over** for non-broadcasting tabs, a
+    global on-air strip in the sidebar, a `beforeunload` confirm while live and `bye` on `pagehide`. Input level
+    meter with clip indicator, **Test microphone** (meter only, no session), device picker that never prompts on page
+    load (`enumerateDevices` + `devicechange`, falls back to the default input when the saved one vanished, locked
+    on air), and the encoder-reported buffer/underrun stats. Mic capture needs a secure context (HTTPS or
+    `localhost`); the panel checks this before creating a session.
+  - *Tests*: vitest suites cover the jitter buffer and arrival-jitter estimator (30 min at ±500 ppm drift with
+    jitter, bursts, one-off and recurring stalls, fades), resampler, limiter, duck, mixer, controller, the websocket
+    server (real `ws` client on an ephemeral port), the command router, the api mirror/routes, and the panel's link,
+    store and worklet.
+  - *Measured end-to-end* (2026-12-05, headless Chrome with a fake-mic WAV against the running dev stack, output
+    recorded from the HLS `high` variant; numbers are for this setup, not a real mic or a remote network). Clean link,
+    190 s over real music: click → first mic audio in the mixer ~0.34 s (v1: 1.33 s); music ducks 16–66 ms after the
+    first mic sample (v1: 1.3 s *before* any voice) to within 0.03 dB of the slider; mic → mixer latency median ~220
+    ms (184–270), drift 10 ms over 190 s; 0 underruns / missing / shed frames; mic level in = out (−0.02 dB). Stop: 0
+    ms of the last words lost (v1: up to 300 ms), no click (> 9 kHz transient ≤ −75 dBFS), music back ~1.3 s after the
+    click (v1: 1.9 s). Quick stop → start: both sessions' frames played in full. A 21.5-min soak: 64 476 frames, 0
+    missing / underruns / shed / trims, buffer 115–260 ms (median 166) with no creep while the resampler absorbed a
+    ~540 ppm clock offset between Chrome and the encoder. Page-side socket drop: reconnected in ~15 ms with no audio
+    lost and no underrun; a webserver restart (socket back after 0.76 s): one underrun (~0.5–0.7 s of mic silence,
+    estimated, not measured sample-exact), no audio lost (0 missing frames), latency +~0.5 s afterwards draining at
+    ~10 ms/s; webserver down 26 s: the session ends cleanly after the 20 s grace and the UI reads off air with an
+    error (no stale ON AIR). Uplink stalls through a TCP proxy: a 500 ms stall → one underrun, target 250 → 330 ms; a
+    3 s stall → ~2.1 s of mic silence (nothing arrived), no hard trim, backlog shed; 250 ms random jitter → target
+    ~630 ms, no underruns. Encoder restart: the panel reads off air ~0.6 s after the encoder is back and the first
+    retry goes on air in ~70 ms (v1: 5.8 s of 409s). Mic 400 % on a hot input: sent peak −1 dBFS, 0 % clipped samples
+    (25 % before the worklet limiter). Not measured: a real hardware mic, Safari/Firefox, HTTPS/remote networks.
 - **Voice Track** (`VoiceTrack`, Library → Voice Track) — record a mic clip in the browser, edit it against a
   visible waveform (`components/VoiceTrackEditor.tsx`, the same client-side-decoded Web Audio API canvas approach
   as the Songs library's `WaveformEditor.tsx`, but destructive: drag-select a range to trim to it or ripple-delete
@@ -804,7 +936,7 @@ This scaffold prioritized getting real infrastructure wiring working end-to-end 
     Defensively, `claimNextQueueItem` now **cancels** any media-less row it meets instead of throwing, the Queue/
     Schedule lists omit such rows with a warning, and a firing rule skips items whose media is gone. Deleting a
     category still filtered on by a clock-wheel step is also a 409 (null would silently mean "all categories").
-  - *Uploads.* Every MinIO key now carries a random per-upload token (`songs/{id}/original-<token>.mp3`, likewise
+  - *Uploads.* Every Garage key now carries a random per-upload token (`songs/{id}/original-<token>.mp3`, likewise
     cover art, jingles, ads, voice tracks, the station logo), so replacing a file can never overwrite — and a failed
     replace can never delete — the live object. A file whose duration can't be determined is rejected with **400**
     before anything is stored (`music-metadata` now also scans the stream when headers lack a duration).
@@ -836,7 +968,7 @@ This scaffold prioritized getting real infrastructure wiring working end-to-end 
     and `/auth/refresh` re-checks that the user still exists and is active. Auth cookies' `Secure` flag follows
     `PUBLIC_BASE_URL`'s scheme (`COOKIE_SECURE` overrides), not `NODE_ENV`.
   - *API resilience.* The api's NATS client reconnects forever (it used to give up after ~20s); S3 object streams
-    use `pipeline()` (a MinIO reset mid-stream no longer crashes the api, aborted previews release their socket);
+    use `pipeline()` (a Garage reset mid-stream no longer crashes the api, aborted previews release their socket);
     `S3_FORCE_PATH_STYLE=false` is honored.
   - *Frontends.* Client ids no longer use `crypto.randomUUID()` directly (undefined over plain-HTTP LAN access,
     which broke toasts/uploads/editors there). The control panel refreshes its access cookie every 10 minutes
@@ -847,8 +979,7 @@ This scaffold prioritized getting real infrastructure wiring working end-to-end 
     errors (a `master.m3u8` 404 during an encoder restart used to leave it "reconnecting…" forever). The generated
     `env-config.js` uses a same-origin `/api` base, so the SPAs work from any hostname the site is reached by.
 
-**Stubbed:** nothing, as of this pass — live mic mixing (the last remaining stub) is now real; see the **Live Mic**
-and **Voice Track** entries above.
+**Stubbed:** nothing, as of this pass — see the **Live Mic** and **Voice Track** entries above.
 
 ## Troubleshooting
 
@@ -1027,27 +1158,41 @@ dev override recreates this step inline in its `command:`) or `ffmpeg` missing f
 container is actually running (both the `builder` and `runtime` stages install it, from a shared `base` stage, for
 exactly this reason).
 
-**Rotated a password in `.env` and now `api-migrate`/`api` can't authenticate to Postgres.** Postgres (and MinIO)
-only use their root password env vars to initialize a _fresh_ data volume — changing `.env` and restarting an
+**Rotated a password in `.env` and now `api-migrate`/`api` can't authenticate to Postgres.** Postgres
+only uses its password env var to initialize a _fresh_ data volume — changing `.env` and restarting an
 already-initialized container does not rotate the real stored credential, it just changes what the _other_ services
 now try to connect with. Rotate it in place instead of wiping data:
 
 ```bash
-docker run --rm --network <project>_data -e PGPASSWORD=<old password> postgres:16-alpine \
+docker run --rm --network <project>_data -e PGPASSWORD=<old password> postgres:16.16-alpine3.24 \
   psql -h postgres -U radio -d radio -c "ALTER ROLE radio WITH PASSWORD '<new password>';"
 ```
+
+Garage behaves the same way: `garage-init` imports the key only if it doesn't exist yet, and refuses (exit 1, message
+"already exists ... DIFFERENT secret") if `.env` now holds another secret for the same `S3_ACCESS_KEY_ID`. To rotate the S3 key
+either pick a **new** `S3_ACCESS_KEY_ID` + secret (init imports the new key and grants it on the bucket; delete the old one
+with `docker compose exec garage /garage key delete --yes <old-id>`), or reset the old one the same way first.
+`GARAGE_RPC_SECRET` is only the cluster's network key — on a single node, changing it and recreating the container
+(`docker compose up -d --force-recreate garage`) is enough; `GARAGE_ADMIN_TOKEN` is re-read on every start.
 
 (Redis is the exception — `requirepass` isn't stored in its persisted data at all, so recreating that one container,
 e.g. `docker compose up -d --force-recreate redis`, is enough.)
 
-**Live mic: "go on air" fails with `a live mic session is already active` (409) and only an `api` restart fixes
-it.** Fixed — the api's one-broadcast guard used to be cleared *only* by the explicit off-air button
-(`POST /live-mic/session/:id/stop`). Every other way a broadcast ends — navigating away from the Dashboard while on
-air, closing/reloading the tab, a network drop, the encoder dropping the socket, the browser never connecting — left
-it set for the session token's full 6h TTL. The guard now lives in `apps/api/src/modules/liveMic/
-liveMicSessionState.ts` and is released by the encoder's `radio.encoder.status.live.ended` (and, as a backstop, by a
-heartbeat whose `activeSlots.mic` is false). If you still see the 409, check that the encoder is publishing
-heartbeats (System Status page).
+**Live mic: "go on air" says someone is already on air (409), or the ON AIR banner won't go away.** The api has
+no session state of its own: it mirrors the encoder's `radio.encoder.status.live.state` / heartbeat `live` snapshot
+(`apps/api/src/modules/liveMic/liveMicSessionState.ts`). A real broadcast in another tab or by another manager is
+shown with **Stop broadcast** / **Take over** — use those. If the banner sticks with nobody actually on air, check
+that the encoder is publishing heartbeats (System Status page): once it has been silent for 15 s the api reports no
+session, and the panel re-asks the api when its own feed goes quiet.
+
+**Live mic: "The encoder didn't start the live session in time" (503).** `POST /live-mic/session` waits up to 3 s for
+the encoder to report the new session on `live.state`; it then sends a stop for it and gives up. Check `docker compose
+logs encoder` (is it running and connected to NATS?) and `docker compose logs api` for `[live-mic]` lines. A 503
+whose text starts with "the encoder refused the live session" carries the encoder's own reason instead.
+
+**Live mic: the broadcast ends right after an encoder restart ("The encoder no longer accepts this broadcast").**
+Expected: the encoder keeps sessions in memory only, so after a restart it answers the browser's reconnect with 4001
+and the panel stops. Go on air again.
 
 **Live mic: on air, but the mic is near-silent / fades out after a second, or "pumps".** The browser's default
 `getUserMedia` audio processing is built for video calls: noise suppression treats any steady sound as noise
@@ -1063,19 +1208,15 @@ context — `https://…` or `http://localhost`. Opening the panel as `http://19
 machine can never capture a mic. Set `SITE_ADDRESS` to a real domain for automatic HTTPS (see Deployment), or use
 `localhost` (e.g. via an SSH tunnel).
 
-**Live mic: the encoder process died (`write EPIPE` → `uncaughtException`, the stream's playlist gets
-`#EXT-X-ENDLIST`) when a mic session's decoder failed.** Fixed — `MicSource` wrote to its ffmpeg's stdin with no
-`'error'` listener, so a write racing ffmpeg's exit (it rejected the input, crashed, or was killed) became an
-uncaught exception that took down the whole encoder, not just the mic session; under `tsx watch` (dev) the process
-then just sits there dead until a file changes. Reproduced by sending non-audio bytes over an authorized socket. The
-error is now contained and the session ends cleanly.
-
-**Live mic: choppy audio / short gaps under a less-than-perfect uplink.** Fixed — `MicSource` used to hand frames to
-the mixer the moment they were decoded, but `MediaRecorder` delivers audio in ~250-320ms bursts and the network adds
-jitter, so the buffer ran dry between bursts (replaying a real Chrome capture with 100-450ms delivery jitter: up to 7
-gaps of 20-120ms per 25s before; 0 after) — and after any stall the backlog never shrank again. It now has an
-adaptive jitter buffer (see the Live Mic entry in Implementation status); `mic source stopped` log lines report
-`underruns`/`framesTrimmed`/`finalJitterTargetMs` per session.
+**Live mic: choppy audio, gaps, or growing delay.** Look at the panel's buffer/underrun line and the encoder's
+per-session summary log line (`mic source` … `underruns`/`missingFrames`/`shedFrames`/`hardTrims`/`maxDepthMs`/
+`finalTargetMs`). The panel shows "weak connection" when the encoder reports a new underrun or frames are dropped
+client-side. `missingFrames` > 0 means audio never arrived (an outage longer than the 1 s the browser queues while
+reconnecting, or a send buffer over 1 s); underruns without missing frames mean delivery jitter or a stall beyond the
+buffer's target, which grows by 100 ms after each underrun and decays by 20 ms per clean 10 s. After a stall or a
+reconnect the queued audio arrives at once: the extra latency is shed gradually (≤ 1 % speed-up, plus dropping
+near-silent frames and up to 3 % once the backlog exceeds target + 500 ms), so latency can stay a few hundred ms
+higher for up to a minute after a hiccup — normal, nothing is lost.
 
 **`encoder` dev container crashes at startup with `Cannot find package 'zod' imported from
 /workspace/packages/shared-types/...`** right after a fresh image build. The encoder image used to `pnpm install`
@@ -1085,9 +1226,34 @@ dev override bind-mounts `./packages` — including the host's lockfile-installe
 container. `apps/encoder/Dockerfile` now copies `pnpm-lock.yaml` in first. If it still happens, rebuild and renew
 the anon volumes: `docker compose up -d --build --force-recreate --renew-anon-volumes encoder`.
 
-**`prisma.user... The table does not exist`.** No migration has been generated yet — see the `prisma migrate dev
---name init` step in [Getting started](#getting-started-local-development). `prisma migrate deploy` (what the
-`api-migrate` service runs) only _applies_ existing migration files, it doesn't generate new ones from the schema.
+**Production encoder image fails at `pnpm deploy` with `ERR_PNPM_DEPLOY_NONINJECTED_WORKSPACE`.** pnpm 10 only
+deploys from workspaces that set `inject-workspace-packages=true`. `apps/encoder/Dockerfile` uses
+`pnpm deploy --legacy` (the pnpm 9 behaviour). The dev stack never hits this because the override targets the
+`builder` stage, so check prod builds separately: `docker build -f apps/encoder/Dockerfile --target runtime .`.
+
+**`pnpm install` prints `Ignored build scripts: …`, or `prisma migrate` can't find its schema engine.** pnpm 10
+skips dependency postinstall scripts unless the package is in `onlyBuiltDependencies` (`pnpm-workspace.yaml`). The
+Prisma CLI needs `prisma` and `@prisma/engines` there. The Dockerfiles copy `pnpm-workspace.yaml` before installing,
+so the same allow-list applies inside the images. See [Toolchain and dependency policy](#toolchain-and-dependency-policy).
+
+**The stream goes silent once the manually queued songs have played.** The clock-wheel engine only fills the queue
+from steps. The seeded **Default** wheel starts with none, so an empty manual queue means silence (by design: no
+filler tone). Add at least one step to the Default wheel (Schedule → Clock Wheels, e.g. Song / all categories /
+least recently played). Rotation rows then appear in the queue within one 15 s scheduler tick.
+
+**api logs show `DeprecationWarning: Calling client.query() when the client is already executing a query`.** It comes
+from `pg` 8.22 under `@prisma/adapter-pg`. It's harmless for now: pg still queues the query. It will matter only
+when pg 9 removes that behaviour, so check the Prisma adapter's support before bumping `pg` to 9.
+
+**api request logs contained `Authorization: Bearer …` / JWT cookies.** pino-http logs every header by default, so
+every encoder callback logged `ENCODER_CALLBACK_TOKEN` and every browser request logged its auth cookies. The api
+logger (`apps/api/src/logger.ts`) now redacts `req.headers.authorization`, `req.headers.cookie` and
+`res.headers["set-cookie"]`. If you saw old logs from before this fix, rotate `ENCODER_CALLBACK_TOKEN` and `JWT_SECRET`
+when those logs left the machine.
+
+**`prisma.user... The table does not exist`.** The `api-migrate` service didn't run or failed — check `docker compose logs api-migrate`. It applies the committed
+migrations via `prisma migrate deploy` on every `up`; it only _applies_ existing migration files, it doesn't generate
+new ones from the schema (use `prisma migrate dev --name <change>` for that).
 
 **Deleting a song/jingle/ad returns `409 … still used by schedule rule …` / `… still pending in the queue`.** By
 design — remove it from that rule, or remove the queue item, first (see the robustness bullet under Implementation

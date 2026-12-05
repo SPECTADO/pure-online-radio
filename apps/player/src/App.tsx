@@ -69,7 +69,7 @@ export function App() {
 
   return (
     <div className="flex min-h-screen w-full flex-col bg-slate-950">
-      <AudioElement playing={playing} muted={muted} volume={volume} onError={setStreamError} />
+      <AudioElement playing={playing} muted={muted} volume={volume} onError={setStreamError} onPlayingChange={setPlaying} />
 
       <StationHeader station={stationQuery.data} />
 
@@ -86,8 +86,20 @@ export function App() {
           muted={muted}
           volume={volume}
           onTogglePlay={() => setPlaying((p) => !p)}
-          onToggleMute={() => setMuted((m) => !m)}
-          onVolumeChange={setVolume}
+          onToggleMute={() => {
+            // "Unmute" at volume 0 would otherwise change nothing audible.
+            if (volume === 0) {
+              setVolume(1);
+              setMuted(false);
+            } else {
+              setMuted((m) => !m);
+            }
+          }}
+          onVolumeChange={(v) => {
+            setVolume(v);
+            // Moving the slider up from a muted state is an explicit "I want to hear it".
+            if (v > 0) setMuted(false);
+          }}
         />
 
         <div className="flex w-full max-w-xs flex-col gap-2">

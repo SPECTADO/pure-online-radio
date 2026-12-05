@@ -3,7 +3,7 @@ import { z } from "zod";
 /**
  * Response contract for GET /internal/playback/next — the encoder's only
  * source of truth for "what should play now". `url` is always a short-lived
- * presigned MinIO GET URL; the encoder never holds its own storage credentials.
+ * presigned S3 GET URL; the encoder never holds its own storage credentials.
  */
 export const TrackDirectiveSchema = z.object({
   type: z.literal("track"),

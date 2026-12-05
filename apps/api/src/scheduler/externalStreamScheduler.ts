@@ -5,7 +5,7 @@ import { publishRelayStartCommand, publishRelayStopCommand } from "../nats/publi
 import { SCHEDULER_TICK_MS } from "./constants.js";
 import { isTimeTriggerDue } from "./triggerEngine.js";
 
-/** SCHEDULED = not yet started; STOPPED = a recurring (WEEKLY/INTERVAL/PLAY_COUNT) stream
+/** SCHEDULED = not yet started; STOPPED = a recurring (WEEKLY/INTERVAL; PLAY_COUNT is rejected for streams) stream
  * that already ran once and is eligible to fire again. FAILED/CANCELLED/PLAYING are excluded
  * (PLAYING is handled by evaluateExternalStreamEndings below). */
 const REFIRABLE_STATUSES: ExternalStreamStatus[] = ["SCHEDULED", "STOPPED"];
@@ -22,7 +22,7 @@ async function fireExternalStream(stream: ExternalStream, now: Date): Promise<vo
 
   await prisma.externalStream.update({
     where: { id: stream.id },
-    data: { status: "PLAYING", startedAt: now, lastTriggeredAt: now, playsSinceLastTrigger: 0 },
+    data: { status: "PLAYING", startedAt: now, lastTriggeredAt: now },
   });
 
   logger.info({ streamId: stream.id, insertionMode: stream.insertionMode }, "external stream fired");

@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SeparationRulesDTO, StationSettingsDTO } from "@spectado/shared-types";
 import { apiClient, ApiError } from "../lib/apiClient";
@@ -24,8 +24,13 @@ function QueuePlanningSection() {
   const [horizonMinutes, setHorizonMinutes] = useState(240);
   const [error, setError] = useState<string | null>(null);
 
+  // Seed the form once from the first load. Re-seeding on every change of query.data would also
+  // fire when the *other* section saves (both share the station-settings query) and wipe this
+  // section's unsaved edits; after our own save the form already holds the saved values.
+  const seeded = useRef(false);
   useEffect(() => {
-    if (!query.data) return;
+    if (!query.data || seeded.current) return;
+    seeded.current = true;
     setHorizonMinutes(query.data.queuePlanningHorizonMinutes);
   }, [query.data]);
 
@@ -108,8 +113,11 @@ function CrossfadeDefaultsSection() {
   const [mixOutSeconds, setMixOutSeconds] = useState(5);
   const [error, setError] = useState<string | null>(null);
 
+  // Seed once -- see QueuePlanningSection for why not on every query.data change.
+  const seeded = useRef(false);
   useEffect(() => {
-    if (!query.data) return;
+    if (!query.data || seeded.current) return;
+    seeded.current = true;
     setMixInSeconds(query.data.defaultMixInDurationMs / 1000);
     setMixOutSeconds(query.data.defaultMixOutDurationMs / 1000);
   }, [query.data]);

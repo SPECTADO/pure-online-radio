@@ -8,8 +8,7 @@ import {
   JingleEndedStatusSchema,
   RelayStartedStatusSchema,
   RelayEndedStatusSchema,
-  LiveStartedStatusSchema,
-  LiveEndedStatusSchema,
+  LiveStateStatusSchema,
   type HeartbeatStatus,
   type ErrorStatus,
   type NowPlayingStatus,
@@ -18,8 +17,8 @@ import {
   type JingleEndedStatus,
   type RelayStartedStatus,
   type RelayEndedStatus,
-  type LiveStartedStatus,
-  type LiveEndedStatus,
+  type LiveStateSnapshot,
+  type LiveStateStatus,
 } from "@spectado/shared-types";
 import type { NatsClient } from "./natsClient.js";
 import type { HealthMonitor } from "../health/healthMonitor.js";
@@ -28,11 +27,10 @@ import type { Mixer } from "../core/mixer.js";
 import type { Logger } from "../util/logger.js";
 
 /**
- * REAL: publishes every encoder status message, validated against the
- * shared-types schemas, over NATS. The heartbeat's `activeSlots`/
- * `mixerUnderruns` reflect the mixer's actual live state (primarySlotKind /
- * jingleActive / underrunCount) rather than the original pass's hardcoded
- * "filler"/0 placeholders, now that the mixer really swaps sources.
+ * Publishes every encoder status message, validated against the shared-types schemas, over NATS. The
+ * heartbeat's `activeSlots`/`mixerUnderruns` reflect the mixer's actual state, and its `live` field embeds the
+ * same live-mic snapshot as the latest `live.state` (from `getLiveState`), so a subscriber that missed a
+ * `live.state` message (e.g. the api after a restart) converges within one heartbeat.
  */
 export class StatusPublisher {
   constructor(
@@ -41,6 +39,7 @@ export class StatusPublisher {
     private readonly mixer: Mixer,
     private readonly logger: Logger,
     private readonly hlsOutputDir: string,
+    private readonly getLiveState: () => LiveStateSnapshot,
   ) {}
 
   publishHeartbeat(): void {
@@ -55,6 +54,7 @@ export class StatusPublisher {
       mixerUnderruns: this.mixer.underrunCount,
       hlsWriterHealthy: this.healthMonitor.isMasterEncoderHealthy(),
       currentSegment: getCurrentSegmentFilename(this.hlsOutputDir),
+      live: this.getLiveState(),
     };
     const validated = HeartbeatStatusSchema.parse(status);
     this.natsClient.publish(NATS_SUBJECTS.encoderStatus.heartbeat, validated);
@@ -110,16 +110,12 @@ export class StatusPublisher {
     this.logger.debug({ status: validated }, "published relay ended");
   }
 
-  publishLiveStarted(status: LiveStartedStatus): void {
-    const validated = LiveStartedStatusSchema.parse(status);
-    this.natsClient.publish(NATS_SUBJECTS.encoderStatus.liveStarted, validated);
-    this.logger.debug({ status: validated }, "published live started");
-  }
-
-  publishLiveEnded(status: LiveEndedStatus): void {
-    const validated = LiveEndedStatusSchema.parse(status);
-    this.natsClient.publish(NATS_SUBJECTS.encoderStatus.liveEnded, validated);
-    this.logger.debug({ status: validated }, "published live ended");
+  /** `live.state`: published by LiveMicController on every change of the mic session or music volume. */
+  publishLiveState(snapshot: LiveStateSnapshot): void {
+    const status: LiveStateStatus = { ts: new Date().toISOString(), ...snapshot };
+    const validated = LiveStateStatusSchema.parse(status);
+    this.natsClient.publish(NATS_SUBJECTS.encoderStatus.liveState, validated);
+    this.logger.debug({ status: validated }, "published live state");
   }
 
   /** Starts the heartbeat interval and returns the timer so callers can clear it on shutdown. */

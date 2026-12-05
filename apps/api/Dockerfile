@@ -13,9 +13,9 @@
 # DATABASE_URL, reusing the exact installed workspace + generated prisma
 # client instead of maintaining a separate migration image.
 ###############################################################################
-FROM node:22-alpine AS builder
+FROM node:24.22.3-alpine AS builder
 
-RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
+RUN corepack enable && corepack prepare pnpm@10.34.9 --activate
 
 WORKDIR /workspace
 
@@ -45,7 +45,7 @@ RUN pnpm --filter @spectado/api build
 # runner — slim production image: only the compiled app, its node_modules,
 # and the generated prisma client are needed at runtime.
 ###############################################################################
-FROM node:22-alpine AS runner
+FROM node:24.22.3-alpine AS runner
 
 WORKDIR /workspace
 

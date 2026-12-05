@@ -108,7 +108,7 @@ const COVER_ART_FETCH_TIMEOUT_MS = 15_000;
 /** The apply-metadata request echoes back whatever `coverArtUrl` the client sends, and the
  * fetched bytes become readable cover art -- so only ever fetch from where findCoverArtUrl's
  * results actually live (CAA redirects to archive.org), over https. Anything else would be a
- * full-read SSRF into the compose network (nats:8222, minio, ...). */
+ * full-read SSRF into the compose network (nats:8222, garage, ...). */
 function isAllowedCoverArtUrl(url: URL): boolean {
   if (url.protocol !== "https:") return false;
   const host = url.hostname.toLowerCase();

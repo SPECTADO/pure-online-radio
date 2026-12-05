@@ -1,7 +1,10 @@
+---
+spoor_id: 4f7cb3ec-5f6a-4843-8a39-d32fa1208f32
+---
 # ADR-0001: Live-mic fix and robustness-pass trade-offs
 
 - **Date:** 2026-10-31
-- **Status:** Accepted (pending owner review)
+- **Status:** Accepted (pending owner review); superseded in part by [ADR-0002](0002-live-mic-v2-pcm-transport.md) (decision 1, and the `wsUrl`/`live.ended` parts of decision 3)
 - **Deciders:** Claude (agent, ultracode review/fix workflow), requested by Ladislav Soukup ("check it, fix it")
 
 ## Context

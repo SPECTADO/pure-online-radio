@@ -4,5 +4,27 @@ packages:
 
 catalog:
   typescript: ^7.0.2
-  zod: ^4.4.3
-  vitest: ^2.1.0
+  zod: ^4.6.7
+  vitest: ^5.1.2
+
+# Supply-chain hygiene (dependency-safety policy): never resolve a release younger than 7 days.
+minimumReleaseAge: 10080
+
+# pnpm 10 blocks dependency lifecycle scripts by default; allow only what genuinely needs them.
+#  - prisma:           postinstall wires up the CLI/engine download.
+#  - @prisma/engines:  postinstall downloads the schema-engine binary used by `prisma migrate`.
+# esbuild is deliberately NOT listed: its postinstall is only an optimisation, the platform binary arrives via
+# optionalDependencies. Everything else (e.g. vite/rolldown, tsx, ws) needs no build script.
+onlyBuiltDependencies:
+  - prisma
+  - "@prisma/engines"
+
+# Transitive security fixes (pnpm audit, 2026-12-05). Same-major floors only; the 7-day minimumReleaseAge still applies.
+#  fast-uri/effect: via the prisma CLI chain; source-map-js: via tailwind; body-parser: via express 5.3.
+overrides:
+  fast-uri: ^3.1.9
+  effect: ^3.22.1
+  source-map-js: ^1.2.2
+  body-parser: ^2.4.0
+# TODO: cross-spawn <7.1.1 (Windows-only command injection, via prisma > @prisma/dev > foreground-child) -- the fixed
+# 7.1.x releases are younger than minimumReleaseAge on 2026-12-05; add `cross-spawn: ^7.1.1` above once 7.1.1 matures.

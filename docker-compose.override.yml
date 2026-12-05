@@ -1,5 +1,6 @@
 # Auto-merged by `docker compose up` for local development.
-# Publishes DB/cache/storage/bus ports to the host for local GUI tools, runs
+# Publishes DB/cache/storage/bus ports to the host (bound to 127.0.0.1 only -- the
+# .env passwords are usually still "change-me", and NATS :8222 has no auth) for local GUI tools, runs
 # api/encoder from source with hot reload. The base control-panel-build/
 # player-build one-shot services still run too (so `webserver` keeps working
 # end-to-end); control-panel-dev/player-dev below are additional opt-in
@@ -8,21 +9,23 @@
 
 services:
   postgres:
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]
 
   redis:
-    ports: ["6379:6379"]
+    ports: ["127.0.0.1:6379:6379"]
 
-  minio:
+  # Garage: S3 API published on host :9000 (-> container 3900), admin API on :3903. No web console.
+  # Host S3 clients: endpoint http://127.0.0.1:9000, region "garage", path-style, key from .env.
+  garage:
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:3900"
+      - "127.0.0.1:3903:3903"
 
   nats:
     ports:
-      - "4222:4222"
-      - "8222:8222"
-      - "9222:9222"
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+      - "127.0.0.1:9222:9222"
 
   # NOTE: apps/api and apps/encoder Dockerfiles both use WORKDIR /workspace in
   # their "builder" stage (unlike control-panel/player, which use /app) — the
@@ -38,8 +41,10 @@ services:
       - "/workspace/apps/api/node_modules"
     environment:
       NODE_ENV: development
+    # Loopback only, like the ports above: the api trusts one proxy hop's X-Forwarded-For (apps/api/src/app.ts),
+    # so a LAN client reaching :3000 directly could fake its address and slip past the login rate limiter.
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
 
   encoder:
     build:
@@ -59,8 +64,9 @@ services:
       - "./packages:/workspace/packages"
       - "/workspace/node_modules"
       - "/workspace/apps/encoder/node_modules"
+    # Loopback only: the live-mic ingest is reached through Caddy or the Vite dev proxy, never directly.
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
 
   control-panel-dev:
     build:

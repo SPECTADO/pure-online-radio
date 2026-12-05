@@ -3,9 +3,11 @@
  * so it can hold `Buffer`s (raw PCM frames from a decode process) or
  * `Float32Array`s (already-parsed frames) interchangeably.
  *
- * Not wired into the real mixing path yet in this pass - queueSource and
- * relaySource will eventually decode ahead of real-time into one of these so
- * the mixer's 20ms tick never has to wait on ffmpeg/network I/O.
+ * Used by the decode sources (queueSource, jingleSource, relaySource) to
+ * decouple the mixer's 20ms tick from ffmpeg's pipe delivery. Those sources
+ * run ffmpeg with `-re`, so at steady state the buffer holds roughly one pipe
+ * chunk, NOT seconds of read-ahead; its capacity is only an upper bound that
+ * absorbs bursts (e.g. -re catching up after a network stall).
  *
  * Backpressure policy: when full, `push()` drops the OLDEST buffered frame to
  * make room for the newest one (favors staying close to real-time playback
@@ -45,14 +47,6 @@ export class RingBuffer<T> {
     this.head = (this.head + 1) % this.capacity;
     this.count -= 1;
     return item ?? null;
-  }
-
-  get size(): number {
-    return this.count;
-  }
-
-  get isFull(): boolean {
-    return this.count === this.capacity;
   }
 
   get isEmpty(): boolean {

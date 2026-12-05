@@ -52,42 +52,70 @@ export interface CommandControllers {
   liveMicController: LiveMicController;
 }
 
+/** Payload keys whose values must never reach a log line (the live mic session token). */
+const REDACTED_KEYS = new Set(["token"]);
+
+/** Shallow copy of a command payload with secret fields replaced, for logging. */
+export function redactCommandPayload(data: unknown): unknown {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return data;
+  const copy: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(data)) copy[key] = REDACTED_KEYS.has(key) ? "[redacted]" : value;
+  return copy;
+}
+
 /**
- * REAL: subscribes to every `radio.encoder.cmd.*` subject (via
- * NATS_WILDCARDS.cmd), validates each payload against its matching schema,
- * and dispatches `advance`/`setMode`/`jingle.play`/`jingle.stop`/`relay.*`/
- * `live.*` to the real queueController/jingleController/relayController/
- * liveMicController.
+ * Subscribes to every `radio.encoder.cmd.*` subject (via NATS_WILDCARDS.cmd), validates each payload against its
+ * schema, dispatches it to the owning controller, and publishes the CommandAck only after the handler has
+ * finished: ok:true when it returned, ok:false with the error message when it threw (e.g. live.start while
+ * another mic session is active). A payload that fails validation is acked ok:false straight away.
+ * Payloads are logged with secrets redacted (see `redactCommandPayload`).
  */
 export function startCommandRouter(natsClient: NatsClient, logger: Logger, controllers: CommandControllers): void {
   natsClient.subscribe(NATS_WILDCARDS.cmd, (subject, data) => {
-    const entry = COMMAND_SCHEMAS[subject];
-    if (!entry) {
-      logger.warn({ subject }, "received command on unrecognized subject");
-      return;
-    }
-
-    const parsed = entry.schema.safeParse(data);
-    if (!parsed.success) {
-      logger.error({ subject, command: entry.name, issues: parsed.error.issues }, "command payload failed schema validation");
-      const commandId = extractCommandId(data);
-      if (commandId) {
-        publishAck(natsClient, logger, { commandId, ok: false, error: parsed.error.message });
-      }
-      return;
-    }
-
-    const commandId = extractCommandId(parsed.data);
-    logger.info({ subject, command: entry.name, commandId, payload: parsed.data }, `received cmd ${entry.name}`);
-
-    void dispatch(subject, parsed.data, controllers).catch((err: unknown) => {
-      logger.error({ err, subject, command: entry.name }, "command handler threw");
-    });
-
-    publishAck(natsClient, logger, { commandId: commandId ?? "unknown", ok: true, error: null });
+    void handleCommand(natsClient, logger, controllers, subject, data);
   });
 
   logger.info({ subject: NATS_WILDCARDS.cmd }, "command router subscribed");
+}
+
+/** Validates, dispatches and acks one command. Never rejects. Exported for tests. */
+export async function handleCommand(
+  natsClient: Pick<NatsClient, "publish">,
+  logger: Logger,
+  controllers: CommandControllers,
+  subject: string,
+  data: unknown,
+): Promise<void> {
+  const entry = COMMAND_SCHEMAS[subject];
+  if (!entry) {
+    logger.warn({ subject }, "received command on unrecognized subject");
+    return;
+  }
+
+  const parsed = entry.schema.safeParse(data);
+  if (!parsed.success) {
+    logger.error({ subject, command: entry.name, issues: parsed.error.issues }, "command payload failed schema validation");
+    const commandId = extractCommandId(data);
+    if (commandId) publishAck(natsClient, logger, { commandId, ok: false, error: parsed.error.message });
+    return;
+  }
+
+  const commandId = extractCommandId(parsed.data) ?? "unknown";
+  logger.info({ subject, command: entry.name, commandId, payload: redactCommandPayload(parsed.data) }, `received cmd ${entry.name}`);
+
+  let error: string | null = null;
+  try {
+    await dispatch(subject, parsed.data, controllers);
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err);
+    logger.error({ err, subject, command: entry.name, commandId }, "command handler threw");
+  }
+
+  try {
+    publishAck(natsClient, logger, { commandId, ok: error === null, error });
+  } catch (err) {
+    logger.error({ err, subject, commandId }, "failed to publish command ack");
+  }
 }
 
 async function dispatch(subject: string, data: unknown, controllers: CommandControllers): Promise<void> {
@@ -135,7 +163,7 @@ function extractCommandId(data: unknown): string | null {
   return null;
 }
 
-function publishAck(natsClient: NatsClient, logger: Logger, ack: CommandAckStatus): void {
+function publishAck(natsClient: Pick<NatsClient, "publish">, logger: Logger, ack: CommandAckStatus): void {
   const validated = CommandAckStatusSchema.parse(ack);
   natsClient.publish(NATS_SUBJECTS.encoderStatus.commandAck, validated);
   logger.debug({ ack: validated }, "published command ack");

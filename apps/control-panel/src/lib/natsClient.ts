@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { connect as natsConnect, JSONCodec, type NatsConnection } from "nats.ws";
+import { wsconnect, type NatsConnection } from "@nats-io/nats-core";
 import type { NatsCredentialsDTO } from "@spectado/shared-types";
 import { apiClient } from "./apiClient";
 
@@ -7,8 +7,6 @@ export type ConnectionStatus = "disconnected" | "connecting" | "connected" | "er
 
 type StatusHandler = (status: ConnectionStatus) => void;
 type MessageHandler = (data: unknown, subject: string) => void;
-
-const codec = JSONCodec();
 
 const INITIAL_RECONNECT_DELAY_MS = 2_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
@@ -20,7 +18,7 @@ const MAX_RECONNECT_DELAY_MS = 30_000;
  * `onMessage`/`useNatsSubject`. Control-panel never publishes here — all
  * commands go browser -> HTTP -> api -> NATS.
  *
- * Self-healing: nats.ws itself reconnects forever (`maxReconnectAttempts: -1`
+ * Self-healing: nats.js itself reconnects forever (`maxReconnectAttempts: -1`
  * -- its default gives up after ~20s, e.g. across a `docker compose restart
  * nats`), and a failed first connect or a closed connection schedules a full
  * reconnect with backoff (re-fetching credentials), until disconnect() (logout).
@@ -33,6 +31,8 @@ class NatsClient {
   private messageHandlers = new Map<string, Set<MessageHandler>>();
   /** Set by disconnect() so a deliberate close doesn't trigger a reconnect. */
   private stopped = false;
+  /** Bumped by disconnect(); lets an in-flight doConnect notice it was cancelled. */
+  private epoch = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
 
@@ -62,10 +62,11 @@ class NatsClient {
       return this.connecting ?? Promise.resolve();
     }
 
-    this.connecting = this.doConnect().finally(() => {
-      this.connecting = null;
+    const attempt: Promise<void> = this.doConnect().finally(() => {
+      if (this.connecting === attempt) this.connecting = null;
     });
-    return this.connecting;
+    this.connecting = attempt;
+    return attempt;
   }
 
   private scheduleReconnect() {
@@ -84,14 +85,23 @@ class NatsClient {
 
   private async doConnect(): Promise<void> {
     this.setStatus("connecting");
+    // disconnect() bumps the epoch; a connect that was in flight across it must discard its
+    // connection instead of adopting it (this.nc is still null while natsConnect is pending, so
+    // disconnect() had nothing to close).
+    const epoch = this.epoch;
     try {
       const creds = await apiClient.get<NatsCredentialsDTO>("/realtime/nats-credentials");
-      const nc = await natsConnect({
+      if (epoch !== this.epoch) return;
+      const nc = await wsconnect({
         servers: creds.url,
         user: creds.user,
         pass: creds.password,
         maxReconnectAttempts: -1,
       });
+      if (epoch !== this.epoch) {
+        await nc.close().catch(() => {});
+        return;
+      }
       this.nc = nc;
       this.reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
       this.setStatus("connected");
@@ -108,7 +118,7 @@ class NatsClient {
           for await (const msg of sub) {
             let data: unknown;
             try {
-              data = codec.decode(msg.data);
+              data = msg.json();
             } catch {
               continue;
             }
@@ -126,6 +136,8 @@ class NatsClient {
 
   async disconnect(): Promise<void> {
     this.stopped = true;
+    this.epoch++;
+    this.connecting = null;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     this.reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;

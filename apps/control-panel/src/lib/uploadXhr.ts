@@ -24,7 +24,7 @@ export async function uploadWithProgress(
   // Same 401 -> /auth/refresh -> retry-once dance as apiClient.request(): a batch of large
   // uploads (3 at a time) can easily outlive the 15-minute access cookie.
   const first = await sendOnce(path, formData, onProgress);
-  if (first.status === 401 && (await refreshAccessToken())) {
+  if (first.status === 401 && (await refreshAccessToken()) === "ok") {
     return finish(await sendOnce(path, formData, onProgress));
   }
   return finish(first);

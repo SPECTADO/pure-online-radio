@@ -6,6 +6,7 @@ import { ToastContainer } from "./ToastContainer";
 import { UploadQueueTray } from "./UploadQueueTray";
 import { natsClient } from "../lib/natsClient";
 import { refreshAccessToken } from "../lib/apiClient";
+import { useLiveMicStore } from "../lib/liveMicStore";
 
 /** Comfortably inside the default 15m JWT_ACCESS_TTL. */
 const PROACTIVE_REFRESH_MS = 10 * 60 * 1000;
@@ -17,6 +18,9 @@ export function AppShell() {
     // never block the rest of the UI.
     natsClient.connect().catch(() => {});
   }, []);
+
+  // Live-mic server state + page-lifecycle handling for the whole signed-in session (see liveMicStore.ts).
+  useEffect(() => useLiveMicStore.getState().init(), []);
 
   useEffect(() => {
     // Plain <img>/<audio>/download links to the API (cover art, previews, the

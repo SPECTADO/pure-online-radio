@@ -15,16 +15,18 @@
 #     that copies this out into the shared static_assets volume does NOT set
 #     `target`, so it gets this final stage automatically.
 
-FROM node:22-alpine AS base
-RUN corepack enable
+FROM node:24.22.3-alpine AS base
+RUN corepack enable && corepack prepare pnpm@10.34.9 --activate
 WORKDIR /app
 
 FROM base AS builder
 # Full monorepo context: player only depends on @spectado/shared-types
 # (workspace:*), but `pnpm install` resolves/links the whole workspace, so we
-# copy everything and let pnpm figure out the graph.
+# copy everything and let pnpm figure out the graph. --frozen-lockfile: the whole
+# workspace (lockfile included) is in the context, so the image must install
+# exactly what pnpm-lock.yaml pins -- never a fresh resolve of a caret range.
 COPY . .
-RUN pnpm install --no-frozen-lockfile
+RUN pnpm install --frozen-lockfile
 
 FROM builder AS build
 RUN pnpm --filter @spectado/player build

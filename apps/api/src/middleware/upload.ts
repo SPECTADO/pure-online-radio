@@ -1,8 +1,8 @@
 import multer from "multer";
 
-// Keep in sync with `client_max_body_size` in apps/webserver/nginx/conf.d/default.conf's
-// /api/ location -- nginx sits in front of this in every real deployment and
-// defaults to a 1MB cap, so raising the limit here alone isn't enough.
+// Caddy (apps/webserver/Caddyfile) sits in front of this in every real deployment and sets no
+// `request_body max_size`, so it imposes no body cap by default -- these multer limits are the
+// effective ones. If a cap is ever added to the Caddyfile, keep it >= these.
 const MAX_AUDIO_BYTES = 200 * 1024 * 1024; // 200MB -- generous for uncompressed WAV/FLAC uploads.
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10MB -- cover art only.
 
@@ -19,7 +19,7 @@ function fileFilter(
 }
 
 /** In-memory storage: files are small enough (relative to container memory)
- * that streaming straight to a Buffer, then to MinIO in one PutObject call,
+ * that streaming straight to a Buffer, then to the object store in one PutObject call,
  * is simpler than juggling a temp-file + multipart S3 upload for v1. */
 const storage = multer.memoryStorage();
 

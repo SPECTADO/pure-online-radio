@@ -2,23 +2,22 @@
   "name": "spectado-pure-online-radio",
   "private": true,
   "version": "0.1.0",
-  "packageManager": "pnpm@9.15.0",
+  "packageManager": "pnpm@10.34.9",
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
     "build": "turbo run build",
     "dev": "docker compose --profile dev-hmr up --build",
     "dev:down": "docker compose --profile dev-hmr down",
-    "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "db:generate": "turbo run db:generate",
     "db:migrate:deploy": "turbo run db:migrate:deploy"
   },
   "devDependencies": {
-    "turbo": "^2.10.6",
+    "turbo": "^2.11.13",
     "typescript": "^7.0.2",
-    "prettier": "^3.4.0"
+    "prettier": "^3.10.1"
   }
 }

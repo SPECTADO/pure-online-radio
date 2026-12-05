@@ -1,5 +1,6 @@
 # Used explicitly via `-f docker-compose.yml -f docker-compose.prod.yml` — never auto-merged.
-# No bind mounts, pre-built/tagged images, restart policies for long-running services.
+# Adds restart policies for long-running services and NODE_ENV=production for the api. Images are still
+# built locally from the Dockerfiles (no `image:` pins), and the webserver still bind-mounts the Caddyfile.
 
 services:
   postgres:
@@ -8,7 +9,7 @@ services:
   redis:
     restart: unless-stopped
 
-  minio:
+  garage:
     restart: unless-stopped
 
   nats:
@@ -23,6 +24,14 @@ services:
 
   encoder:
     restart: unless-stopped
+    # Flags a hung ffmpeg/gpac pipeline: the low-bitrate playlist must have been rewritten recently.
+    # (Informational -- Docker does not restart an unhealthy container; it makes `docker compose ps` honest.)
+    healthcheck:
+      test: ["CMD-SHELL", "find /data/hls/low/playlist.m3u8 -mmin -1 | grep -q ."]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 60s
 
   webserver:
     restart: unless-stopped

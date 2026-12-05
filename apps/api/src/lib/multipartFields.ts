@@ -44,3 +44,14 @@ export function optionalNumberField(value: unknown): number | null | undefined {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : undefined;
 }
+
+/** Parses a JSON-encoded multipart field. Returns `{ ok: false }` on malformed JSON so the route
+ * can answer 400 instead of letting a SyntaxError reach the error handler as a 500. */
+export function parseJsonField(value: unknown): { ok: true; value: unknown } | { ok: false } {
+  if (typeof value !== "string") return { ok: false };
+  try {
+    return { ok: true, value: JSON.parse(value) };
+  } catch {
+    return { ok: false };
+  }
+}

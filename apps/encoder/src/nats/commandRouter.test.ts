@@ -1,0 +1,94 @@
+import { describe, expect, it } from "vitest";
+import { NATS_SUBJECTS } from "@spectado/shared-types";
+import { handleCommand, redactCommandPayload, type CommandControllers } from "./commandRouter.js";
+import { capturingLogger } from "../__tests__/helpers.js";
+
+const TOKEN = "very-secret-session-token";
+
+function liveStart(overrides: Record<string, unknown> = {}) {
+  return {
+    commandId: "cmd-1",
+    sessionId: "sess-1",
+    token: TOKEN,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    userId: "u1",
+    userName: "Alice",
+    musicVolume: 0.3,
+    takeOver: false,
+    ...overrides,
+  };
+}
+
+function setup(liveStartImpl: () => Promise<void>) {
+  const events: string[] = [];
+  const published: { subject: string; data: unknown }[] = [];
+  const nats = {
+    publish(subject: string, data: unknown) {
+      events.push(`publish ${subject}`);
+      published.push({ subject, data });
+    },
+  };
+  const controllers = {
+    liveMicController: {
+      async handleLiveStart() {
+        events.push("handler start");
+        await liveStartImpl();
+        events.push("handler end");
+      },
+    },
+  } as unknown as CommandControllers;
+  return { events, published, nats, controllers };
+}
+
+describe("handleCommand", () => {
+  it("publishes the ack only after the handler has finished", async () => {
+    const { events, published, nats, controllers } = setup(() => new Promise((r) => setTimeout(r, 30)));
+    const { logger } = capturingLogger();
+    await handleCommand(nats, logger, controllers, NATS_SUBJECTS.cmd.liveStart, liveStart());
+    expect(events).toEqual(["handler start", "handler end", `publish ${NATS_SUBJECTS.encoderStatus.commandAck}`]);
+    expect(published[0]!.data).toEqual({ commandId: "cmd-1", ok: true, error: null });
+  });
+
+  it("acks ok:false with the handler's error message when it throws", async () => {
+    const { published, nats, controllers } = setup(async () => {
+      throw new Error("a live mic session is already active (sess-0, Bob)");
+    });
+    const { logger } = capturingLogger();
+    await handleCommand(nats, logger, controllers, NATS_SUBJECTS.cmd.liveStart, liveStart());
+    expect(published).toHaveLength(1);
+    expect(published[0]!.data).toEqual({
+      commandId: "cmd-1",
+      ok: false,
+      error: "a live mic session is already active (sess-0, Bob)",
+    });
+  });
+
+  it("acks ok:false without calling the handler when the payload is invalid", async () => {
+    const { events, published, nats, controllers } = setup(async () => {});
+    const { logger } = capturingLogger();
+    await handleCommand(nats, logger, controllers, NATS_SUBJECTS.cmd.liveStart, liveStart({ musicVolume: 7 }));
+    expect(events).not.toContain("handler start");
+    expect(published[0]!.data).toMatchObject({ commandId: "cmd-1", ok: false });
+  });
+
+  it("never logs the session token, even at debug level or on failure", async () => {
+    const { nats, controllers } = setup(async () => {
+      throw new Error("nope");
+    });
+    const { logger, lines } = capturingLogger();
+    await handleCommand(nats, logger, controllers, NATS_SUBJECTS.cmd.liveStart, liveStart());
+    await handleCommand(nats, logger, controllers, NATS_SUBJECTS.cmd.liveStart, liveStart({ userName: "" , musicVolume: -1 }));
+    expect(lines.length).toBeGreaterThan(2);
+    const all = lines.join("\n");
+    expect(all).not.toContain(TOKEN);
+    expect(all).toContain("[redacted]");
+  });
+});
+
+describe("redactCommandPayload", () => {
+  it("replaces the token and leaves everything else", () => {
+    expect(redactCommandPayload({ a: 1, token: "x" })).toEqual({ a: 1, token: "[redacted]" });
+    expect(redactCommandPayload(null)).toBeNull();
+    expect(redactCommandPayload("str")).toBe("str");
+  });
+});

@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { VoiceTrackDTO } from "@spectado/shared-types";
 import { apiClient, ApiError, apiUrl } from "../lib/apiClient";
 import { showToast } from "../lib/toastStore";
-import { useAudioInputDevices } from "../lib/useAudioInputDevices";
+import { notifyAudioPermissionGranted, useAudioInputDevices } from "../lib/useAudioInputDevices";
 import { useAddToQueue } from "../lib/useAddToQueue";
 import { useUploadQueueStore } from "../lib/uploadQueueStore";
 import { useAudioPreviewStore } from "../lib/audioPreviewStore";
@@ -61,6 +61,7 @@ function RecorderSection({ onRecorded }: { onRecorded: (buffer: AudioBuffer) => 
       });
       streamRef.current = stream;
       chunksRef.current = [];
+      notifyAudioPermissionGranted();
 
       // First supported container wins (Safari < 18.4 has no WebM/Opus recording, and the
       // constructor throws on an unsupported mimeType). The blob is only ever decoded locally.
