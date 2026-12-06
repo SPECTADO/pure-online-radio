@@ -1,0 +1,7 @@
+# Release image for the `garage` service (ghcr.io/spectado/pure-online-radio/garage): the official
+# daemon with this stack's garage.toml baked in, so deploy/docker-compose.yml needs no bind mount.
+# (docker-compose.yml, for development, uses the upstream image and bind-mounts garage.toml instead.)
+# Keep the tag in sync with the `garage` service in docker-compose.yml.
+FROM dxflrs/garage:v2.6.0
+
+COPY garage.toml /etc/garage.toml
