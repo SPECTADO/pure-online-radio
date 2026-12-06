@@ -4,6 +4,34 @@ A self-hosted online radio platform: a manager control panel for running the sta
 automated ffmpeg-based encoder that produces a continuous multi-bitrate HLS stream from a scheduled/rotated song
 queue, jingles, live mic input, and external stream relays. Everything runs as a single Docker Compose stack.
 
+## Quick install
+
+You only need Docker (with the Compose plugin) — no checkout of this repository. One command downloads the install
+script, which asks a few questions, generates every secret and writes a ready-to-run `docker-compose.yml` + `.env`
+into a directory of your choice:
+
+**macOS / Linux**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SPECTADO/pure-online-radio/main/deploy/install.sh | sh
+```
+
+With options instead of questions (`sh -s -- --help` lists them all):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SPECTADO/pure-online-radio/main/deploy/install.sh \
+  | sh -s -- --dir /opt/radio --domain radio.example.com --start
+```
+
+**Windows**
+
+The script is a POSIX shell script, so run the same command inside **WSL 2** (which Docker Desktop uses anyway) or
+**Git Bash** — it does not run in PowerShell or `cmd`. Alternatively skip the script on any system: download
+[`deploy/docker-compose.yml`](deploy/docker-compose.yml) and set the variables listed at its top.
+
+Then `cd <dir> && docker compose up -d` and open `<your address>/manage/`. Details, Portainer and upgrades:
+[Deployment](#deployment).
+
 ## Control panel
 
 The manager control panel (`apps/control-panel`) is where a station operator runs everything day to day: live
@@ -62,6 +90,7 @@ Wheels, and encoder/stream configuration.
 
 ## Contents
 
+- [Quick install](#quick-install)
 - [Control panel](#control-panel)
 - [How it works](#how-it-works)
 - [Architecture](#architecture)
