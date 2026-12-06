@@ -2,10 +2,12 @@ import { Router } from "express";
 import { prisma } from "@spectado/database";
 import {
   HEARTBEAT_STALE_MS,
+  MonitorSnapshotResponseSchema,
   SystemStatusSchema,
   type CategoryLibraryStatsDTO,
   type ComponentStatusDTO,
   type LibraryStatsDTO,
+  type MonitorSnapshotResponseDTO,
   type QueueStatsDTO,
   type SystemStatusDTO,
 } from "@spectado/shared-types";
@@ -15,6 +17,7 @@ import { getStorageStats, isStorageHealthy } from "../../lib/storage.js";
 import { getNatsUptimeSec, isNatsConnected } from "../../nats/client.js";
 import { getRedisUptimeSec, redis } from "../../redis/client.js";
 import { getLatestHeartbeat } from "./heartbeatCache.js";
+import { getMonitorState } from "./monitorCache.js";
 
 export const statusRoutes = Router();
 
@@ -245,4 +248,20 @@ statusRoutes.get("/", async (_req, res) => {
     queue,
   };
   res.json(SystemStatusSchema.parse(status));
+});
+
+/**
+ * The control panel's Realtime monitor: the latest cached `status.monitor` plus this api's clock, for an NTP-style
+ * clock-offset estimate (api and encoder share a host clock in the supported single-host deployment). `serverTime`
+ * is taken after the Redis read so it is as close as possible to the response leaving.
+ */
+statusRoutes.get("/monitor", async (_req, res) => {
+  const cached = await getMonitorState();
+  const snapshot: MonitorSnapshotResponseDTO = {
+    serverTime: new Date().toISOString(),
+    state: cached?.state ?? null,
+    receivedAt: cached?.receivedAt ?? null,
+  };
+  res.setHeader("Cache-Control", "no-store");
+  res.json(MonitorSnapshotResponseSchema.parse(snapshot));
 });

@@ -9,7 +9,9 @@ import {
   RelayStartedStatusSchema,
   RelayEndedStatusSchema,
   LiveStateStatusSchema,
+  MonitorStateSchema,
   type HeartbeatStatus,
+  type MonitorState,
   type ErrorStatus,
   type NowPlayingStatus,
   type QueueAdvancedStatus,
@@ -118,14 +120,23 @@ export class StatusPublisher {
     this.logger.debug({ status: validated }, "published live state");
   }
 
-  /** Starts the heartbeat interval and returns the timer so callers can clear it on shutdown. */
-  startHeartbeatLoop(intervalMs: number): NodeJS.Timeout {
+  /** `status.monitor`: the resolved mix state for the panel's Realtime monitor (see nats/monitorState.ts). */
+  publishMonitor(state: MonitorState): void {
+    const validated = MonitorStateSchema.parse(state);
+    this.natsClient.publish(NATS_SUBJECTS.encoderStatus.monitor, validated);
+    this.logger.debug({ status: validated }, "published monitor state");
+  }
+
+  /** Starts the heartbeat interval and returns the timer so callers can clear it on shutdown. `onTick` runs on
+   * the same tick (the monitor's periodic re-publish), isolated from a heartbeat failure. */
+  startHeartbeatLoop(intervalMs: number, onTick?: () => void): NodeJS.Timeout {
     return setInterval(() => {
       try {
         this.publishHeartbeat();
       } catch (err) {
         this.logger.error({ err }, "failed to publish heartbeat");
       }
+      onTick?.();
     }, intervalMs);
   }
 }

@@ -57,6 +57,12 @@ export class Mixer {
   private readonly micDuck: MicDuck;
   private musicVolumeLinear: number;
   private lastMicDuckGain = 1;
+  private lastMicDuckEngaged = false;
+  /**
+   * Called when the mic duck engages (the mic started delivering) or releases (hold over, or the source was
+   * unmounted). Runs inside the frame render: keep it cheap. The Realtime monitor's `mic.ducked` follows it.
+   */
+  onMicDuckChange: ((engaged: boolean) => void) | null = null;
   private readonly limiter = new LookaheadLimiter();
   private readonly mix = new Float32Array(FRAME_SAMPLES);
   private readonly out = new Float32Array(FRAME_SAMPLES);
@@ -193,6 +199,16 @@ export class Mixer {
     const micStart = this.lastMicDuckGain;
     const micEnd = dbToGain(this.micDuck.advance(micDelivering, this.micSources.size > 0, FRAME_MS));
     this.lastMicDuckGain = micEnd;
+    const micDuckEngaged = this.micDuck.engaged;
+    if (micDuckEngaged !== this.lastMicDuckEngaged) {
+      this.lastMicDuckEngaged = micDuckEngaged;
+      try {
+        this.onMicDuckChange?.(micDuckEngaged);
+      } catch (err) {
+        // A failing listener (a status publish) must never cost a frame.
+        this.noteTickError(err);
+      }
+    }
 
     let jingleStart = this.lastJingleGain;
     let jingleEnd = 0;

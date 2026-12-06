@@ -1,3 +1,5 @@
+import { MIC_DUCK } from "@spectado/shared-types";
+
 /** Gains at or below this are treated as silence (linear 0); also the deepest point of a dB ramp. */
 export const DUCK_FLOOR_DB = -60;
 
@@ -19,7 +21,8 @@ export interface MicDuckOptions {
   holdMs: number;
 }
 
-export const DEFAULT_MIC_DUCK_OPTIONS: MicDuckOptions = { attackMs: 300, releaseMs: 1_000, holdMs: 2_000 };
+/** Shared with the control panel's Realtime monitor, which models the same duck (shared-types MIC_DUCK). */
+export const DEFAULT_MIC_DUCK_OPTIONS: MicDuckOptions = { ...MIC_DUCK };
 
 /**
  * Music-under-mic duck, as a per-frame state machine (pure; time advances by `frameMs` per `advance`).

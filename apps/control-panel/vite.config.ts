@@ -10,6 +10,11 @@ const devApiProxyTarget = process.env.VITE_DEV_API_PROXY_TARGET ?? "http://local
 // liveMicSocketUrl), so on this dev server it connects to :5173/live-mic/<sessionId> -- without this
 // proxy that request has nowhere to go.
 const devLiveMicProxyTarget = process.env.VITE_DEV_LIVE_MIC_PROXY_TARGET ?? "http://localhost:8080";
+// The header Monitor's Stream mode plays the public HLS (/master.m3u8 + high/ and low/), which only the webserver
+// serves. Without this proxy Vite's SPA fallback answers with index.html and hls.js fails with
+// manifestParsingError (same as apps/player/vite.config.ts). Override via VITE_DEV_HLS_PROXY_TARGET if
+// WEBSERVER_HOST_PORT isn't the default 8000.
+const devHlsProxyTarget = process.env.VITE_DEV_HLS_PROXY_TARGET ?? "http://localhost:8000";
 
 export default defineConfig({
   base: "/manage/",
@@ -40,6 +45,10 @@ export default defineConfig({
         ws: true,
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/live-mic/, ""),
+      },
+      "^/(master\\.m3u8$|high/|low/)": {
+        target: devHlsProxyTarget,
+        changeOrigin: true,
       },
     },
   },

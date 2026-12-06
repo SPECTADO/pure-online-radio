@@ -3,11 +3,13 @@ import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import {
   LIVE_MIC_CLOSE_CODES,
   LIVE_MIC_HELLO_TIMEOUT_MS,
+  LIVE_MIC_MAX_MESSAGE_BYTES,
   LIVE_MIC_NO_AUDIO_TIMEOUT_MS,
   LIVE_MIC_PING_INTERVAL_MS,
   LIVE_MIC_STATS_INTERVAL_MS,
-  decodeMicFrame,
+  firstChunkMatchesFormat,
   parseLiveMicClientMessage,
+  type LiveMicFormat,
   type LiveMicServerMessage,
   type LiveMicStatsMessage,
 } from "@spectado/shared-types";
@@ -25,9 +27,13 @@ export interface LiveMicSessionHandler {
   knows(sessionId: string): boolean;
   /** Validates a hello for `sessionId`. "ended": the session exists/existed but can no longer take audio. */
   authorize(sessionId: string, token: string): LiveMicAuthResult;
-  /** A socket for `sessionId` completed its hello and is now the session's socket (`ready` is sent next). */
-  attach(sessionId: string, sampleRate: number): void;
-  audio(sessionId: string, seq: number, pcm: Int16Array): void;
+  /**
+   * A socket for `sessionId` became the session's socket: right after its hello when the session had no socket,
+   * or on its first valid chunk when it was waiting as a pending newcomer. Its chunks are in `format`.
+   */
+  attach(sessionId: string, format: LiveMicFormat): void;
+  /** One whole MediaRecorder chunk from the session's socket (the first one already passed the magic check). */
+  audio(sessionId: string, chunk: Buffer): void;
   /** The client sent `bye` (graceful stop after its last frame). */
   bye(sessionId: string): void;
   /** The session's socket went away without the server ending it (close, error, missed pong, no audio). */
@@ -47,8 +53,8 @@ export interface LiveMicServerOptions {
   now?: () => number;
 }
 
-/** Largest accepted message: a 20 ms frame at 192 kHz is 3 844 bytes; anything far above that is not ours. */
-const MAX_PAYLOAD_BYTES = 64 * 1024;
+/** Largest accepted message (ws closes with 1009 above it): a 2 s Opus chunk at 96 kbit/s is about 24 KiB. */
+const MAX_PAYLOAD_BYTES = LIVE_MIC_MAX_MESSAGE_BYTES;
 /** After sending a close frame, a socket that does not finish the handshake is destroyed after this long. */
 const CLOSE_GRACE_MS = 2_000;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -68,6 +74,15 @@ interface Connection {
   sessionId: string;
   remoteAddress: string | undefined;
   authed: boolean;
+  /** Container format announced in the hello. */
+  format: LiveMicFormat | null;
+  /** Whether the first binary message arrived (and passed the magic check). */
+  gotFirstChunk: boolean;
+  /**
+   * Authenticated while the session already had a socket: the incumbent keeps feeding the session until this
+   * newcomer's first valid chunk promotes it (LiveSport's rule: an unverified newcomer never evicts a working line).
+   */
+  pending: boolean;
   /** Set once the server decided to close this socket; its close event is then not a "drop". */
   closing: boolean;
   alive: boolean;
@@ -81,13 +96,18 @@ interface Connection {
  * Path: `/<sessionId>` (Caddy and the Vite dev proxy strip the `/live-mic` prefix; a full `/live-mic/<id>` path
  * is accepted too). A path naming no session the handler knows is closed with 4001 immediately, without taking a
  * connection slot. No credentials in the URL: the first message must be a text `hello` with the token and the
- * capture sample rate, within LIVE_MIC_HELLO_TIMEOUT_MS, else the socket is closed with 4001. A valid hello
- * makes the socket the session's socket -- a newer socket for the same session wins and the older one is
- * closed with 4009 -- and is answered with `ready`. Then binary audio frames flow in and `stats` flows out
- * every LIVE_MIC_STATS_INTERVAL_MS.
+ * container format, within LIVE_MIC_HELLO_TIMEOUT_MS, else the socket is closed with 4001. A valid hello is
+ * answered with `ready` (the client starts its MediaRecorder only then), and:
+ *  - when the session has no socket, this one becomes the session's socket at once (`attach`);
+ *  - when it has one, the newcomer is *pending*: the incumbent keeps feeding the session until the newcomer's
+ *    first valid chunk, which promotes it (`attach`) and closes the incumbent with 4009. A newer pending socket
+ *    replaces an older pending one (4009). A pending socket that dies is not a drop.
+ * Then binary messages flow in, one whole MediaRecorder chunk each (`audio`); the first chunk of every socket must
+ * pass the container magic check for its format, else the socket is closed with 4400. `stats` flows out to the
+ * session's socket every LIVE_MIC_STATS_INTERVAL_MS.
  *
  * Liveness: a ws ping every LIVE_MIC_PING_INTERVAL_MS (a socket that missed the previous pong is terminated),
- * and a socket that delivers no audio frame for LIVE_MIC_NO_AUDIO_TIMEOUT_MS is terminated too. Either way the
+ * and a socket that delivers no audio chunk for LIVE_MIC_NO_AUDIO_TIMEOUT_MS is terminated too. Either way the
  * handler is told the session's socket `dropped`; the controller decides between reconnect grace and ending.
  *
  * The session token is never logged.
@@ -98,6 +118,8 @@ export class LiveMicServer {
   private readonly connections = new Set<Connection>();
   /** The authenticated socket of each session. */
   private readonly sessionSockets = new Map<string, Connection>();
+  /** A newcomer per session waiting for its first valid chunk to replace the session's socket. */
+  private readonly pendingSockets = new Map<string, Connection>();
   private pingTimer: NodeJS.Timeout | null = null;
   private statsTimer: NodeJS.Timeout | null = null;
   private readonly logger: Logger;
@@ -168,6 +190,7 @@ export class LiveMicServer {
     }
     this.connections.clear();
     this.sessionSockets.clear();
+    this.pendingSockets.clear();
     const wss = this.wss;
     this.wss = null;
     if (wss) await new Promise<void>((resolve) => wss.close(() => resolve()));
@@ -184,6 +207,24 @@ export class LiveMicServer {
     this.send(conn, { type: "ending", reason });
     this.closeConnection(conn, code, reason);
     this.logger.info({ sessionId, reason, code }, "live-mic websocket ended by server");
+    const pending = this.pendingSockets.get(sessionId);
+    if (pending) {
+      this.pendingSockets.delete(sessionId);
+      this.send(pending, { type: "ending", reason });
+      this.closeConnection(pending, code, reason);
+    }
+  }
+
+  /**
+   * Closes the session's socket with `code` (e.g. 4500 after its decoder died) without ending the session and
+   * without a `dropped` callback: the caller handles the drop itself. A pending newcomer is left alone.
+   */
+  closeSessionSocket(sessionId: string, code: number, reason: string): void {
+    const conn = this.sessionSockets.get(sessionId);
+    if (!conn) return;
+    this.sessionSockets.delete(sessionId);
+    this.closeConnection(conn, code, reason);
+    this.logger.warn({ sessionId, reason, code }, "live-mic websocket closed by server");
   }
 
   private onConnection(socket: WebSocket, url: string | undefined, remoteAddress: string | undefined): void {
@@ -193,6 +234,9 @@ export class LiveMicServer {
       sessionId: sessionId ?? "",
       remoteAddress,
       authed: false,
+      format: null,
+      gotFirstChunk: false,
+      pending: false,
       closing: false,
       alive: true,
       lastAudioAtMs: this.now(),
@@ -258,39 +302,87 @@ export class LiveMicServer {
 
       this.clearHelloTimer(conn);
       conn.authed = true;
+      conn.format = message.format;
       conn.lastAudioAtMs = this.now();
-      const previous = this.sessionSockets.get(conn.sessionId);
-      this.sessionSockets.set(conn.sessionId, conn);
-      if (previous && previous !== conn) {
-        this.logger.info({ sessionId: conn.sessionId }, "live-mic websocket replaced by a newer connection");
-        this.closeConnection(previous, LIVE_MIC_CLOSE_CODES.replaced, "replaced");
+      const incumbent = this.sessionSockets.get(conn.sessionId);
+      if (incumbent && !incumbent.closing) {
+        conn.pending = true;
+        const olderPending = this.pendingSockets.get(conn.sessionId);
+        this.pendingSockets.set(conn.sessionId, conn);
+        if (olderPending && olderPending !== conn) this.closeConnection(olderPending, LIVE_MIC_CLOSE_CODES.replaced, "replaced");
+        this.logger.info(
+          { sessionId: conn.sessionId, remoteAddress: conn.remoteAddress, format: message.format },
+          "live-mic websocket authenticated; pending until its first chunk",
+        );
+        this.send(conn, { type: "ready" });
+        return;
       }
+      this.sessionSockets.set(conn.sessionId, conn);
       this.logger.info(
-        { sessionId: conn.sessionId, remoteAddress: conn.remoteAddress, sampleRate: message.sampleRate },
+        { sessionId: conn.sessionId, remoteAddress: conn.remoteAddress, format: message.format },
         "live-mic websocket authenticated",
       );
-      handler.attach(conn.sessionId, message.sampleRate);
+      handler.attach(conn.sessionId, message.format);
       this.send(conn, { type: "ready" });
       return;
     }
 
-    if (this.sessionSockets.get(conn.sessionId) !== conn) return; // superseded; its close is in flight
+    const isSessionSocket = this.sessionSockets.get(conn.sessionId) === conn;
+    const isPending = conn.pending && this.pendingSockets.get(conn.sessionId) === conn;
+    if (!isSessionSocket && !isPending) return; // superseded; its close is in flight
 
     if (isBinary) {
-      const frame = decodeMicFrame(rawToBytes(data));
-      if (!frame) return;
+      const chunk = rawToBuffer(data);
+      if (!conn.gotFirstChunk) {
+        if (!firstChunkMatchesFormat(conn.format!, chunk)) {
+          this.rejectBadStream(conn, isSessionSocket);
+          return;
+        }
+        conn.gotFirstChunk = true;
+        if (isPending) this.promote(conn);
+      }
       conn.lastAudioAtMs = this.now();
-      handler.audio(conn.sessionId, frame.seq, frame.pcm);
+      handler.audio(conn.sessionId, chunk);
       return;
     }
 
+    if (isPending) return; // only the session's socket can say bye
     const message = parseLiveMicClientMessage(rawToString(data));
     if (message?.type === "bye") handler.bye(conn.sessionId);
+  }
+
+  /** A pending newcomer delivered its first valid chunk: it becomes the session's socket, the incumbent gets 4009. */
+  private promote(conn: Connection): void {
+    this.pendingSockets.delete(conn.sessionId);
+    conn.pending = false;
+    const previous = this.sessionSockets.get(conn.sessionId);
+    this.sessionSockets.set(conn.sessionId, conn);
+    if (previous && previous !== conn) {
+      this.logger.info({ sessionId: conn.sessionId }, "live-mic websocket replaced by a newer connection");
+      this.closeConnection(previous, LIVE_MIC_CLOSE_CODES.replaced, "replaced");
+    }
+    this.handler?.attach(conn.sessionId, conn.format!);
+  }
+
+  /** The first chunk is not of the announced container: 4400 (terminal). The session's socket counts as dropped. */
+  private rejectBadStream(conn: Connection, isSessionSocket: boolean): void {
+    this.logger.warn(
+      { sessionId: conn.sessionId, remoteAddress: conn.remoteAddress, format: conn.format },
+      "live-mic websocket rejected: first chunk is not the announced format",
+    );
+    if (isSessionSocket) this.sessionSockets.delete(conn.sessionId);
+    else this.pendingSockets.delete(conn.sessionId);
+    this.closeConnection(conn, LIVE_MIC_CLOSE_CODES.badStream, `stream is not ${conn.format}`);
+    if (isSessionSocket) this.handler?.dropped(conn.sessionId, "bad stream");
   }
 
   private onClose(conn: Connection, code: number, reason: string): void {
     this.connections.delete(conn);
     this.clearHelloTimer(conn);
+    if (this.pendingSockets.get(conn.sessionId) === conn) {
+      this.pendingSockets.delete(conn.sessionId); // a newcomer that never took over: not a drop
+      return;
+    }
     if (!conn.authed || this.sessionSockets.get(conn.sessionId) !== conn) return;
     this.sessionSockets.delete(conn.sessionId);
     if (conn.closing) return;
@@ -304,6 +396,7 @@ export class LiveMicServer {
     conn.closing = true;
     const isSessionSocket = conn.authed && this.sessionSockets.get(conn.sessionId) === conn;
     if (isSessionSocket) this.sessionSockets.delete(conn.sessionId);
+    if (this.pendingSockets.get(conn.sessionId) === conn) this.pendingSockets.delete(conn.sessionId);
     this.logger.warn({ sessionId: conn.sessionId, reason }, "live-mic websocket dropped");
     conn.socket.terminate();
     if (isSessionSocket) this.handler?.dropped(conn.sessionId, reason);
@@ -361,6 +454,12 @@ export class LiveMicServer {
       const stats = this.handler?.stats(conn.sessionId);
       if (stats) this.send(conn, { type: "stats", ...stats });
     }
+    // A pending newcomer that sends nothing within the same timeout is discarded (never reported as a drop).
+    for (const conn of [...this.pendingSockets.values()]) {
+      if (conn.closing || now - conn.lastAudioAtMs < this.noAudioTimeoutMs) continue;
+      this.pendingSockets.delete(conn.sessionId);
+      this.dropConnection(conn, "pending socket sent no audio");
+    }
   }
 
   private send(conn: Connection, message: LiveMicServerMessage): void {
@@ -395,12 +494,12 @@ function parseSessionId(url: string | undefined): string | null {
   return SESSION_ID_PATTERN.test(id) ? id : null;
 }
 
-function rawToBytes(data: RawData): Uint8Array {
+function rawToBuffer(data: RawData): Buffer {
   if (Array.isArray(data)) return Buffer.concat(data);
-  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (data instanceof ArrayBuffer) return Buffer.from(data);
   return data;
 }
 
 function rawToString(data: RawData): string {
-  return Buffer.from(rawToBytes(data)).toString("utf8");
+  return rawToBuffer(data).toString("utf8");
 }

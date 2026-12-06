@@ -10,11 +10,22 @@ import { getObjectStream } from "./storage.js";
  * Range request would keep a socket from the SDK's pool). pipeline() handles both. Headers are
  * already sent by the time this can fail, so errors are logged, never rethrown to Express. */
 export async function pipeObjectToResponse(body: Readable, res: Response): Promise<void> {
+  // Which side failed first. When the client goes away, pipeline() destroys the S3 body, and the SDK's
+  // IncomingMessage then rejects with its own "aborted" (ECONNRESET) -- not ERR_STREAM_PREMATURE_CLOSE -- so the
+  // error code alone can't tell a dropped Range request from a storage failure; the order of events can.
+  let bodyFailed = false;
+  let clientGone = false;
+  body.once("error", () => {
+    bodyFailed = true;
+  });
+  res.once("close", () => {
+    if (!bodyFailed && !res.writableFinished) clientGone = true;
+  });
   try {
     await pipeline(body, res);
   } catch (err) {
-    // Client went away mid-stream (seek, closed tab) -- routine, not worth a log line.
-    if ((err as NodeJS.ErrnoException).code === "ERR_STREAM_PREMATURE_CLOSE") return;
+    // Client went away mid-stream (seek, closed tab, a monitor deck unloading) -- routine, not worth a log line.
+    if (clientGone || (err as NodeJS.ErrnoException).code === "ERR_STREAM_PREMATURE_CLOSE") return;
     logger.warn({ err }, "failed streaming object to response");
   }
 }

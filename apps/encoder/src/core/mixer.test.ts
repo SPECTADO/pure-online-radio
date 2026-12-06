@@ -106,6 +106,48 @@ describe("Mixer: music duck under the mic", () => {
     expect(levels[10]).toBeGreaterThan(0.15);
     expect(levels[59]).toBe(0.5);
   });
+
+  it("reports each change of the duck state once: engaged at the first mic audio, released after the hold or the unmount", () => {
+    const mixer = makeMixer(new ConstSource(0.5), 0.3);
+    const changes: { frame: number; engaged: boolean }[] = [];
+    let frame = 0;
+    mixer.onMicDuckChange = (engaged) => changes.push({ frame, engaged });
+    const run = (n: number) => {
+      for (let i = 0; i < n; i++, frame++) mixer.renderFrame();
+    };
+    const mic = new ConstSource(0.2);
+    mic.on = false;
+    mixer.addMicSource(mic);
+    run(50); // mounted, silent (connecting): not ducked
+    expect(changes).toEqual([]);
+    mic.on = true;
+    run(50);
+    expect(changes).toEqual([{ frame: 50, engaged: true }]);
+    mic.on = false;
+    run(150); // 3 s without audio while mounted: released when the 2 s hold is over
+    expect(changes).toEqual([
+      { frame: 50, engaged: true },
+      { frame: 199, engaged: false },
+    ]);
+    mic.on = true;
+    run(10);
+    mixer.removeMicSource(mic);
+    run(10); // unmounted (drain finished): released at once, no hold
+    expect(changes.slice(2)).toEqual([
+      { frame: 250, engaged: true },
+      { frame: 260, engaged: false },
+    ]);
+  });
+
+  it("a throwing duck listener does not cost the frame", () => {
+    const mixer = makeMixer(new ConstSource(0.5), 0.3);
+    mixer.onMicDuckChange = () => {
+      throw new Error("publish failed");
+    };
+    mixer.addMicSource(new ConstSource(0.2));
+    const levels = render(mixer, 40);
+    expect(levels[39]).toBeCloseTo(0.5 * 0.3 + 0.2, 6);
+  });
 });
 
 describe("Mixer: output stage", () => {

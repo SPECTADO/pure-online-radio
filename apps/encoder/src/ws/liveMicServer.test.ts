@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import {
   LIVE_MIC_CLOSE_CODES,
+  LIVE_MIC_MAX_MESSAGE_BYTES,
   LIVE_MIC_PROTOCOL_VERSION,
-  encodeMicFrame,
   isTerminalLiveMicCloseCode,
+  type LiveMicFormat,
   parseLiveMicServerMessage,
   type LiveMicServerMessage,
   type LiveMicStatsMessage,
@@ -12,14 +13,20 @@ import {
 import { LiveMicServer, type LiveMicAuthResult, type LiveMicSessionHandler } from "./liveMicServer.js";
 import { LiveMicController, type MicMixer } from "../controllers/liveMicController.js";
 import type { Source } from "../core/types.js";
+import { fakeDecoderFactory } from "../sources/mic/__tests__/fakeMicDecoder.js";
 import { capturingLogger, silentLogger } from "../__tests__/helpers.js";
 
 const TOKEN = "tok-abcdefghijklmnopqrstuvwxyz";
+/** A first chunk as MediaRecorder sends it: EBML magic, then (here) filler. */
+const WEBM_HEAD = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]);
+const OGG_HEAD = Buffer.from("OggS\x00\x02", "latin1");
+/** A later chunk: no container header. */
+const BODY = Buffer.from([9, 8, 7, 6]);
 
 /** Records every handler call; authorizes `TOKEN` for any session id unless told otherwise. */
 class SpyHandler implements LiveMicSessionHandler {
   calls: string[] = [];
-  frames: { sessionId: string; seq: number; samples: number[] }[] = [];
+  chunks: { sessionId: string; bytes: number[] }[] = [];
   auth: LiveMicAuthResult = "ok";
   /** Session ids the handler knows; null = every id. */
   known: Set<string> | null = null;
@@ -30,11 +37,11 @@ class SpyHandler implements LiveMicSessionHandler {
     this.calls.push(`authorize ${sessionId}`);
     return token === TOKEN ? this.auth : "unauthorized";
   }
-  attach(sessionId: string, sampleRate: number): void {
-    this.calls.push(`attach ${sessionId} ${sampleRate}`);
+  attach(sessionId: string, format: LiveMicFormat): void {
+    this.calls.push(`attach ${sessionId} ${format}`);
   }
-  audio(sessionId: string, seq: number, pcm: Int16Array): void {
-    this.frames.push({ sessionId, seq, samples: Array.from(pcm) });
+  audio(sessionId: string, chunk: Buffer): void {
+    this.chunks.push({ sessionId, bytes: Array.from(chunk) });
   }
   bye(sessionId: string): void {
     this.calls.push(`bye ${sessionId}`);
@@ -43,7 +50,7 @@ class SpyHandler implements LiveMicSessionHandler {
     this.calls.push(`dropped ${sessionId} ${reason}`);
   }
   stats(): Omit<LiveMicStatsMessage, "type"> | null {
-    return { state: "live", bufferMs: 120, targetMs: 250, levelDb: -20, underruns: 0 };
+    return { state: "live", bufferMs: 1200, targetMs: 600, levelDb: -20, underruns: 0 };
   }
 }
 
@@ -83,8 +90,8 @@ function connect(port: number, path: string, options: WebSocket.ClientOptions = 
   });
 }
 
-function hello(client: Client, token = TOKEN, sampleRate = 48_000): void {
-  client.ws.send(JSON.stringify({ type: "hello", v: LIVE_MIC_PROTOCOL_VERSION, token, sampleRate }));
+function hello(client: Client, token = TOKEN, format: LiveMicFormat = "opus-webm"): void {
+  client.ws.send(JSON.stringify({ type: "hello", v: LIVE_MIC_PROTOCOL_VERSION, token, format }));
 }
 
 const servers: LiveMicServer[] = [];
@@ -103,19 +110,19 @@ async function startServer(handler: LiveMicSessionHandler, overrides: Partial<Co
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("LiveMicServer protocol", () => {
-  it("answers a valid hello with ready, then delivers binary frames (seq + s16le) to the handler", async () => {
+  it("answers a valid hello with ready, then delivers whole binary chunks to the handler", async () => {
     const handler = new SpyHandler();
     const { port } = await startServer(handler);
     const client = await connect(port, "/sess-1");
-    hello(client, TOKEN, 44_100);
+    hello(client, TOKEN, "opus-ogg");
     await client.next("ready");
-    expect(handler.calls).toEqual(["authorize sess-1", "attach sess-1 44100"]);
-    client.ws.send(encodeMicFrame(7, new Int16Array([1, -2, 32767, -32768])));
-    client.ws.send(encodeMicFrame(8, new Int16Array([5])));
+    expect(handler.calls).toEqual(["authorize sess-1", "attach sess-1 opus-ogg"]);
+    client.ws.send(OGG_HEAD);
+    client.ws.send(BODY);
     await sleep(50);
-    expect(handler.frames).toEqual([
-      { sessionId: "sess-1", seq: 7, samples: [1, -2, 32767, -32768] },
-      { sessionId: "sess-1", seq: 8, samples: [5] },
+    expect(handler.chunks).toEqual([
+      { sessionId: "sess-1", bytes: Array.from(OGG_HEAD) },
+      { sessionId: "sess-1", bytes: Array.from(BODY) },
     ]);
     client.ws.close();
   });
@@ -126,15 +133,16 @@ describe("LiveMicServer protocol", () => {
     const client = await connect(port, "/live-mic/sess-9");
     hello(client);
     await client.next("ready");
-    expect(handler.calls[1]).toBe("attach sess-9 48000");
+    expect(handler.calls[1]).toBe("attach sess-9 opus-webm");
     client.ws.close();
   });
 
   it.each([
     ["a wrong token", (c: Client) => hello(c, "nope")],
-    ["a binary first message", (c: Client) => c.ws.send(encodeMicFrame(0, new Int16Array(4)))],
-    ["a wrong protocol version", (c: Client) => c.ws.send(JSON.stringify({ type: "hello", v: 1, token: TOKEN, sampleRate: 48_000 }))],
-    ["an out-of-range sample rate", (c: Client) => hello(c, TOKEN, 1_000_000)],
+    ["a binary first message", (c: Client) => c.ws.send(WEBM_HEAD)],
+    ["a v2 (PCM) hello", (c: Client) => c.ws.send(JSON.stringify({ type: "hello", v: 2, token: TOKEN, sampleRate: 48_000 }))],
+    ["a hello without a format", (c: Client) => c.ws.send(JSON.stringify({ type: "hello", v: LIVE_MIC_PROTOCOL_VERSION, token: TOKEN }))],
+    ["an unknown format", (c: Client) => c.ws.send(JSON.stringify({ type: "hello", v: LIVE_MIC_PROTOCOL_VERSION, token: TOKEN, format: "pcm" }))],
     ["bye before hello", (c: Client) => c.ws.send(JSON.stringify({ type: "bye" }))],
   ])("closes with 4001 on %s", async (_label, send) => {
     const handler = new SpyHandler();
@@ -168,7 +176,10 @@ describe("LiveMicServer protocol", () => {
     const big = await connect(port, "/sess-2");
     hello(big);
     await big.next("ready");
-    big.ws.send(new Uint8Array(64 * 1024 + 1));
+    big.ws.send(WEBM_HEAD);
+    big.ws.send(new Uint8Array(LIVE_MIC_MAX_MESSAGE_BYTES)); // the largest accepted message
+    await sleep(50);
+    big.ws.send(new Uint8Array(LIVE_MIC_MAX_MESSAGE_BYTES + 1));
     expect((await big.closed).code).toBe(1009); // ws maxPayload: "message too big"
   });
 
@@ -182,7 +193,7 @@ describe("LiveMicServer protocol", () => {
     hello(presenter);
     await presenter.next("ready");
     for (const c of flood) expect((await c.closed).code).toBe(LIVE_MIC_CLOSE_CODES.unauthorized);
-    expect(handler.calls).toEqual(["authorize sess-1", "attach sess-1 48000"]);
+    expect(handler.calls).toEqual(["authorize sess-1", "attach sess-1 opus-webm"]);
     presenter.ws.close();
   });
 
@@ -203,22 +214,120 @@ describe("LiveMicServer protocol", () => {
     expect(client.messages.map((m) => m.type)).toEqual(["ending"]);
   });
 
-  it("lets a newer socket for the same session win; the older one gets 4009 and no drop is reported", async () => {
+  it("closes with 4400 (terminal) when the first chunk is not the announced container; the session socket counts as dropped", async () => {
+    const handler = new SpyHandler();
+    const { port } = await startServer(handler);
+    const client = await connect(port, "/sess-1");
+    hello(client, TOKEN, "opus-webm");
+    await client.next("ready");
+    client.ws.send(OGG_HEAD);
+    const { code } = await client.closed;
+    expect(code).toBe(LIVE_MIC_CLOSE_CODES.badStream);
+    expect(isTerminalLiveMicCloseCode(code)).toBe(true);
+    expect(handler.chunks).toEqual([]);
+    expect(handler.calls.at(-1)).toBe("dropped sess-1 bad stream");
+  });
+
+  it("keeps a newcomer pending (the incumbent keeps feeding) until its first valid chunk, then promotes it", async () => {
     const handler = new SpyHandler();
     const { port } = await startServer(handler);
     const first = await connect(port, "/sess-1");
     hello(first);
     await first.next("ready");
+    first.ws.send(WEBM_HEAD);
     const second = await connect(port, "/sess-1");
-    hello(second);
+    hello(second, TOKEN, "opus-ogg");
     await second.next("ready");
-    expect((await first.closed).code).toBe(LIVE_MIC_CLOSE_CODES.replaced);
-    // Frames from the new socket flow; nothing was reported as dropped.
-    second.ws.send(encodeMicFrame(1, new Int16Array([3])));
+    // Still the incumbent's session: its chunks flow, the newcomer is not attached yet.
+    first.ws.send(Buffer.from([1]));
     await sleep(50);
-    expect(handler.frames.map((f) => f.seq)).toEqual([1]);
+    expect(handler.calls).toEqual(["authorize sess-1", "attach sess-1 opus-webm", "authorize sess-1"]);
+    expect(handler.chunks.map((c) => c.bytes[0])).toEqual([0x1a, 1]);
+
+    second.ws.send(OGG_HEAD);
+    expect((await first.closed).code).toBe(LIVE_MIC_CLOSE_CODES.replaced);
+    second.ws.send(Buffer.from([2]));
+    await sleep(50);
+    expect(handler.calls.slice(3)).toEqual(["attach sess-1 opus-ogg"]);
+    expect(handler.chunks.map((c) => c.bytes[0])).toEqual([0x1a, 1, 0x4f, 2]);
     expect(handler.calls.filter((c) => c.startsWith("dropped"))).toEqual([]);
     second.ws.close();
+  });
+
+  it("a pending newcomer that dies or sends a bad first chunk never evicts the incumbent and is not a drop", async () => {
+    const handler = new SpyHandler();
+    const { port } = await startServer(handler);
+    const first = await connect(port, "/sess-1");
+    hello(first);
+    await first.next("ready");
+    first.ws.send(WEBM_HEAD);
+
+    const quitter = await connect(port, "/sess-1");
+    hello(quitter);
+    await quitter.next("ready");
+    quitter.ws.terminate();
+
+    const bogus = await connect(port, "/sess-1");
+    hello(bogus);
+    await bogus.next("ready");
+    bogus.ws.send(Buffer.from("not webm"));
+    expect((await bogus.closed).code).toBe(LIVE_MIC_CLOSE_CODES.badStream);
+
+    first.ws.send(Buffer.from([5]));
+    await sleep(50);
+    expect(handler.chunks.map((c) => c.bytes[0])).toEqual([0x1a, 5]);
+    expect(handler.calls.filter((c) => c.startsWith("attach") || c.startsWith("dropped"))).toEqual(["attach sess-1 opus-webm"]);
+    first.ws.close();
+  });
+
+  it("a newer pending socket replaces an older pending one with 4009", async () => {
+    const handler = new SpyHandler();
+    const { port } = await startServer(handler);
+    const first = await connect(port, "/sess-1");
+    hello(first);
+    await first.next("ready");
+    const a = await connect(port, "/sess-1");
+    hello(a);
+    await a.next("ready");
+    const b = await connect(port, "/sess-1");
+    hello(b);
+    await b.next("ready");
+    expect((await a.closed).code).toBe(LIVE_MIC_CLOSE_CODES.replaced);
+    b.ws.send(WEBM_HEAD);
+    expect((await first.closed).code).toBe(LIVE_MIC_CLOSE_CODES.replaced);
+    expect(handler.calls.filter((c) => c.startsWith("dropped"))).toEqual([]);
+    b.ws.close();
+  });
+
+  it("discards a pending socket that sends no audio within the no-audio timeout, without a drop", async () => {
+    const handler = new SpyHandler();
+    const { port } = await startServer(handler, { noAudioTimeoutMs: 150, statsIntervalMs: 25 });
+    const first = await connect(port, "/sess-1");
+    hello(first);
+    await first.next("ready");
+    first.ws.send(WEBM_HEAD);
+    const keepAlive = setInterval(() => first.ws.send(BODY), 20);
+    const silent = await connect(port, "/sess-1");
+    hello(silent);
+    await silent.next("ready");
+    expect((await silent.closed).code).toBe(1006);
+    clearInterval(keepAlive);
+    expect(handler.calls.filter((c) => c.startsWith("dropped"))).toEqual([]);
+    first.ws.close();
+  });
+
+  it("closeSessionSocket closes with the given code (4500, retryable) without a drop callback", async () => {
+    const handler = new SpyHandler();
+    const { server, port } = await startServer(handler);
+    const client = await connect(port, "/sess-1");
+    hello(client);
+    await client.next("ready");
+    server.closeSessionSocket("sess-1", LIVE_MIC_CLOSE_CODES.encoderError, "encoder error");
+    const { code } = await client.closed;
+    expect(code).toBe(LIVE_MIC_CLOSE_CODES.encoderError);
+    expect(isTerminalLiveMicCloseCode(code)).toBe(false);
+    expect(server.hasSocket("sess-1")).toBe(false);
+    expect(handler.calls.some((c) => c.startsWith("dropped"))).toBe(false);
   });
 
   it("reports a peer close of the session socket as dropped", async () => {
@@ -249,10 +358,11 @@ describe("LiveMicServer protocol", () => {
     const client = await connect(port, "/sess-1");
     hello(client);
     await client.next("ready");
-    const keepAlive = setInterval(() => client.ws.send(encodeMicFrame(0, new Int16Array(4))), 20);
+    client.ws.send(WEBM_HEAD);
+    const keepAlive = setInterval(() => client.ws.send(BODY), 20);
     const stats = await client.next("stats");
     clearInterval(keepAlive);
-    expect(stats).toEqual({ type: "stats", state: "live", bufferMs: 120, targetMs: 250, levelDb: -20, underruns: 0 });
+    expect(stats).toEqual({ type: "stats", state: "live", bufferMs: 1200, targetMs: 600, levelDb: -20, underruns: 0 });
     client.ws.close();
   });
 
@@ -274,7 +384,8 @@ describe("LiveMicServer protocol", () => {
     const client = await connect(port, "/sess-1", { autoPong: false });
     hello(client);
     await client.next("ready");
-    const keepAlive = setInterval(() => client.ws.send(encodeMicFrame(0, new Int16Array(4))), 20);
+    client.ws.send(WEBM_HEAD);
+    const keepAlive = setInterval(() => client.ws.send(BODY), 20);
     const { code } = await client.closed;
     clearInterval(keepAlive);
     expect(code).toBe(1006);
@@ -313,11 +424,13 @@ describe("LiveMicServer + LiveMicController end to end", () => {
     servers.push(server);
     const mixer = new RecordingMixer();
     const states: (string | null)[] = [];
+    const { factory, created: decoders } = fakeDecoderFactory();
     const controller = new LiveMicController({
       mixer,
       server,
       logger,
       publishState: (s) => states.push(s.session?.state ?? null),
+      micSourceOptions: { createDecoder: factory },
     });
     server.setHandler(controller);
     await server.start();
@@ -337,30 +450,46 @@ describe("LiveMicServer + LiveMicController end to end", () => {
     const a = await connect(port, "/sess-e2e");
     hello(a);
     await a.next("ready");
-    for (let seq = 0; seq < 20; seq++) a.ws.send(encodeMicFrame(seq, new Int16Array(960).fill(1000)));
+    // The fake decoder treats chunk bytes as f32 samples: a webm magic plus 1 s of samples.
+    a.ws.send(Buffer.concat([WEBM_HEAD, Buffer.alloc(48_000 * 4)]));
     await sleep(80);
     const stats = (await a.next("stats")) as LiveMicStatsMessage;
     expect(stats.state).toBe("live");
+    expect(stats.targetMs).toBe(600);
+    expect(decoders[0]!.stats.chunksIn).toBe(1);
     // Reconnect: the network drops the socket, a new one says hello with the same token.
     a.ws.terminate();
     await sleep(50);
     expect(controller.snapshot().session?.state).toBe("reconnecting");
+    expect(decoders[0]!.ended).toBe(true);
     const b = await connect(port, "/sess-e2e");
     hello(b);
     await b.next("ready");
     expect(controller.snapshot().session?.state).toBe("live");
+    expect(decoders.length).toBe(2); // a fresh decoder for the new connection
+
+    // Its decoder dies: the socket is closed with 4500 and the session waits for the client's reconnect.
+    decoders[1]!.crash();
+    expect((await b.closed).code).toBe(LIVE_MIC_CLOSE_CODES.encoderError);
+    expect(controller.snapshot().session?.state).toBe("reconnecting");
+    const b2 = await connect(port, "/sess-e2e");
+    hello(b2);
+    await b2.next("ready");
+    b2.ws.send(WEBM_HEAD);
+    await sleep(30);
+    expect(controller.snapshot().session?.state).toBe("live");
 
     await controller.handleLiveStop({ commandId: "c2", sessionId: "sess-e2e" });
-    const { code } = await b.closed;
+    const { code } = await b2.closed;
     expect(code).toBe(LIVE_MIC_CLOSE_CODES.sessionEnded);
-    expect(b.messages.find((m) => m.type === "ending")).toEqual({ type: "ending", reason: "stopped" });
+    expect(b2.messages.find((m) => m.type === "ending")).toEqual({ type: "ending", reason: "stopped" });
 
     // A reconnect attempt after the end is refused as terminal.
     const c = await connect(port, "/sess-e2e");
     hello(c);
     expect((await c.closed).code).toBe(LIVE_MIC_CLOSE_CODES.sessionEnded);
 
-    expect(states.slice(0, 4)).toEqual(["connecting", "live", "reconnecting", "live"]);
+    expect(states.slice(0, 6)).toEqual(["connecting", "live", "reconnecting", "live", "reconnecting", "live"]);
     expect(lines.join("\n")).not.toContain(TOKEN);
     controller.shutdown();
   });

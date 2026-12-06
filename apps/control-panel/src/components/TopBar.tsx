@@ -1,6 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import { useAuthStore } from "../lib/authStore";
 import { EncoderStatusBadge } from "./EncoderStatusBadge";
+import { MonitorControl } from "./MonitorControl";
 
 export function TopBar() {
   const user = useAuthStore((s) => s.user);
@@ -14,7 +15,9 @@ export function TopBar() {
 
   return (
     <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-6">
-      <div />
+      <div>
+        <MonitorControl />
+      </div>
       <div className="flex items-center gap-4">
         <EncoderStatusBadge />
         {user && (

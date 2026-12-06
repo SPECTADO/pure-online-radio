@@ -8,6 +8,8 @@ import {
 } from "@spectado/shared-types";
 import { LiveMicController, type MicMixer, type MicSocketServer } from "./liveMicController.js";
 import type { Source } from "../core/types.js";
+import type { MicSource } from "../sources/micSource.js";
+import { f32Chunk, fakeDecoderFactory, toneSamples, type FakeMicDecoder } from "../sources/mic/__tests__/fakeMicDecoder.js";
 import { capturingLogger } from "../__tests__/helpers.js";
 
 const T0 = Date.parse("2026-12-05T10:00:00.000Z");
@@ -29,10 +31,17 @@ class FakeMixer implements MicMixer {
 
 class FakeServer implements MicSocketServer {
   ended: { sessionId: string; reason: string; code: number | undefined }[] = [];
+  closedSockets: { sessionId: string; code: number; reason: string }[] = [];
   endSession(sessionId: string, reason: string, code?: number): void {
     this.ended.push({ sessionId, reason, code });
   }
+  closeSessionSocket(sessionId: string, code: number, reason: string): void {
+    this.closedSockets.push({ sessionId, code, reason });
+  }
 }
+
+/** `ms` of a constant-level signal as one fake chunk (the fake decoder passes raw f32 samples through). */
+const chunk = (ms: number, level = 0.25) => f32Chunk(new Float32Array(Math.round(ms * 48)).fill(level));
 
 function startCommand(overrides: Partial<LiveStartCommand> = {}): LiveStartCommand {
   return {
@@ -55,6 +64,7 @@ describe("LiveMicController", () => {
   let server: FakeServer;
   let published: LiveStateSnapshot[];
   let lines: string[];
+  let decoders: FakeMicDecoder[];
   let controller: LiveMicController;
 
   beforeEach(() => {
@@ -65,11 +75,14 @@ describe("LiveMicController", () => {
     published = [];
     const captured = capturingLogger();
     lines = captured.lines;
+    const fake = fakeDecoderFactory();
+    decoders = fake.created;
     controller = new LiveMicController({
       mixer,
       server,
       publishState: (s) => published.push(structuredClone(s)),
       logger: captured.logger,
+      micSourceOptions: { createDecoder: fake.factory },
     });
   });
 
@@ -107,22 +120,22 @@ describe("LiveMicController", () => {
     expect(controller.authorize("sess-1", "wrong")).toBe("unauthorized");
     expect(controller.authorize("other", TOKEN)).toBe("unauthorized");
     expect(controller.authorize("sess-1", TOKEN)).toBe("ok");
-    controller.attach("sess-1", 48_000);
+    controller.attach("sess-1", "opus-webm");
     expect(lines.length).toBeGreaterThan(0);
     expect(lines.join("\n")).not.toContain(TOKEN);
   });
 
   it("goes connecting -> live -> reconnecting -> live, publishing every change", async () => {
     await controller.handleLiveStart(startCommand());
-    controller.attach("sess-1", 48_000);
+    controller.attach("sess-1", "opus-webm");
     expect(state()).toBe("live");
     controller.dropped("sess-1", "closed (1006)");
     expect(state()).toBe("reconnecting");
     vi.advanceTimersByTime(19_000);
     expect(state()).toBe("reconnecting");
-    controller.attach("sess-1", 48_000);
+    controller.attach("sess-1", "opus-webm");
     expect(state()).toBe("live");
-    controller.audio("sess-1", 0, new Int16Array(960)); // audio flowing again cancels the grace timer
+    controller.audio("sess-1", chunk(20)); // audio flowing again cancels the grace timer
     vi.advanceTimersByTime(60_000);
     expect(state()).toBe("live");
     expect(published.map((p) => p.session?.state)).toEqual(["connecting", "live", "reconnecting", "live"]);
@@ -130,14 +143,14 @@ describe("LiveMicController", () => {
 
   it("ends a session whose socket keeps reconnecting without ever sending audio, 20 s after the first drop", async () => {
     await controller.handleLiveStart(startCommand());
-    controller.attach("sess-1", 48_000);
+    controller.attach("sess-1", "opus-webm");
     // The server's no-audio watchdog drops the socket every ~5 s; the client reconnects at once each time.
     for (let i = 0; i < 3; i++) {
       controller.dropped("sess-1", "no audio");
       expect(state()).toBe("reconnecting");
       vi.advanceTimersByTime(100);
       expect(controller.authorize("sess-1", TOKEN)).toBe("ok");
-      controller.attach("sess-1", 48_000);
+      controller.attach("sess-1", "opus-webm");
       expect(state()).toBe("live");
       vi.advanceTimersByTime(5_000);
     }
@@ -150,17 +163,17 @@ describe("LiveMicController", () => {
 
   it("also ends at the first drop's deadline when the silent socket is still attached (`live`) at that moment", async () => {
     await controller.handleLiveStart(startCommand());
-    controller.attach("sess-1", 48_000);
+    controller.attach("sess-1", "opus-webm");
     controller.dropped("sess-1", "no audio");
     vi.advanceTimersByTime(18_000);
-    controller.attach("sess-1", 48_000);
+    controller.attach("sess-1", "opus-webm");
     vi.advanceTimersByTime(2_000);
     expect(server.ended.map((e) => e.reason)).toEqual(["reconnect timeout"]);
   });
 
   it("ends a session that does not reconnect within the 20 s grace", async () => {
     await controller.handleLiveStart(startCommand());
-    controller.attach("sess-1", 48_000);
+    controller.attach("sess-1", "opus-webm");
     controller.dropped("sess-1", "no audio");
     vi.advanceTimersByTime(20_000);
     expect(server.ended).toEqual([{ sessionId: "sess-1", reason: "reconnect timeout", code: LIVE_MIC_CLOSE_CODES.sessionEnded }]);
@@ -183,7 +196,7 @@ describe("LiveMicController", () => {
 
   it("ends the session at its expiresAt", async () => {
     await controller.handleLiveStart(startCommand({ expiresAt: new Date(T0 + 60_000).toISOString() }));
-    controller.attach("sess-1", 48_000);
+    controller.attach("sess-1", "opus-webm");
     vi.advanceTimersByTime(59_999);
     expect(state()).toBe("live");
     vi.advanceTimersByTime(1);
@@ -199,7 +212,7 @@ describe("LiveMicController", () => {
 
   it("rejects a second session unless takeOver is set; takeOver ends the old one with `taken over`", async () => {
     await controller.handleLiveStart(startCommand());
-    controller.attach("sess-1", 48_000);
+    controller.attach("sess-1", "opus-webm");
     const before = published.length;
     const refusal = controller.handleLiveStart(startCommand({ sessionId: "sess-2", userName: "Bob" }));
     await expect(refusal).rejects.toThrow(new RegExp(`^${LIVE_MIC_START_ALREADY_ACTIVE_ERROR} \\(sess-1, Alice\\)$`));
@@ -235,34 +248,33 @@ describe("LiveMicController", () => {
 
   it("stops via live.stop (4008 `stopped`) and via client bye (1000)", async () => {
     await controller.handleLiveStart(startCommand());
-    controller.attach("sess-1", 48_000);
+    controller.attach("sess-1", "opus-webm");
     await controller.handleLiveStop({ commandId: "c2", sessionId: "sess-1" });
     expect(server.ended[0]).toEqual({ sessionId: "sess-1", reason: "stopped", code: LIVE_MIC_CLOSE_CODES.sessionEnded });
     await flushMicrotasks();
     expect(controller.snapshot().session).toBeNull();
 
     await controller.handleLiveStart(startCommand({ sessionId: "sess-2" }));
-    controller.attach("sess-2", 48_000);
+    controller.attach("sess-2", "opus-webm");
     controller.bye("sess-2");
     expect(server.ended[1]).toEqual({ sessionId: "sess-2", reason: "stopped", code: LIVE_MIC_CLOSE_CODES.normal });
   });
 
   it("drains buffered audio on stop before unmounting, then publishes the end", async () => {
     await controller.handleLiveStart(startCommand());
-    controller.attach("sess-1", 48_000);
-    const pcm = new Int16Array(960).fill(8000);
-    for (let seq = 0; seq < 20; seq++) controller.audio("sess-1", seq, pcm); // 400 ms buffered
+    controller.attach("sess-1", "opus-webm");
+    controller.audio("sess-1", chunk(2_000));
     const source = [...mixer.sources][0]!;
-    expect(source.getFrame()).not.toBeNull(); // over the 250 ms start threshold
+    expect(source.getFrame()).toBeNull(); // holding
+    vi.advanceTimersByTime(600);
+    expect(source.getFrame()).not.toBeNull(); // the 600 ms hold is over
 
     await controller.handleLiveStop({ commandId: "c2", sessionId: "sess-1" });
     expect(state()).toBe("ending");
     let frames = 0;
     while (source.getFrame()) frames += 1;
-    // Everything that was buffered still plays: 19 frames, plus one mostly-padding frame when the drift
-    // ratio left a sample or two of fractional remainder.
-    expect(frames).toBeGreaterThanOrEqual(19);
-    expect(frames).toBeLessThanOrEqual(20);
+    // Everything that was buffered still plays.
+    expect(frames).toBe(99);
     await flushMicrotasks();
     expect(mixer.sources.size).toBe(0);
     expect(controller.snapshot().session).toBeNull();
@@ -272,22 +284,23 @@ describe("LiveMicController", () => {
     // Regression (e2e scenario 6): a stop immediately followed by a new start used to fade the previous
     // session out within one frame, losing the last ~180 ms of what the presenter said before stopping.
     await controller.handleLiveStart(startCommand());
-    controller.attach("sess-1", 48_000);
-    const pcm = new Int16Array(960).fill(8000);
-    for (let seq = 0; seq < 15; seq++) controller.audio("sess-1", seq, pcm); // 300 ms buffered
+    controller.attach("sess-1", "opus-webm");
+    controller.audio("sess-1", chunk(3_000)); // a normal tail: up to one 2 s chunk on top of the hold, < 3.5 s
     const old = [...mixer.sources][0]!;
+    vi.advanceTimersByTime(600);
     expect(old.getFrame()).not.toBeNull();
     controller.bye("sess-1");
     await controller.handleLiveStart(startCommand({ sessionId: "sess-2" }));
-    controller.attach("sess-2", 48_000);
+    controller.attach("sess-2", "opus-webm");
     const next = [...mixer.sources].find((s) => s !== old)!;
-    for (let seq = 0; seq < 20; seq++) controller.audio("sess-2", seq, pcm); // already past its start threshold
+    controller.audio("sess-2", chunk(2_000));
+    vi.advanceTimersByTime(600); // the new session is already past its hold
 
     // Mixer order: the old source is ticked first. Every remaining old frame plays and the new one stays silent;
     // it starts (faded in) on the tick of the old tail's final, faded-out frame -- a one-frame crossfade.
     let oldFrames = 1;
     let newStarted = false;
-    for (let tick = 0; tick < 100 && !newStarted; tick++) {
+    for (let tick = 0; tick < 200 && !newStarted; tick++) {
       const o = old.getFrame();
       const n = next.getFrame();
       if (o) oldFrames += 1;
@@ -299,7 +312,7 @@ describe("LiveMicController", () => {
       }
     }
     expect(newStarted).toBe(true);
-    expect(oldFrames).toBeGreaterThanOrEqual(15);
+    expect(oldFrames).toBe(150);
     await flushMicrotasks();
     expect(mixer.sources.has(old)).toBe(false);
     expect(controller.snapshot().session?.sessionId).toBe("sess-2");
@@ -307,11 +320,11 @@ describe("LiveMicController", () => {
 
   it("a new session fades out a previous session's unusually long backlog instead of waiting for it", async () => {
     await controller.handleLiveStart(startCommand());
-    controller.attach("sess-1", 48_000);
-    const pcm = new Int16Array(960).fill(8000);
-    for (let seq = 0; seq < 75; seq++) controller.audio("sess-1", seq, pcm); // 1.5 s buffered (> 1 s)
+    controller.attach("sess-1", "opus-webm");
+    controller.audio("sess-1", chunk(4_000)); // 4 s buffered (> 3.5 s): a stall backlog
     const old = [...mixer.sources][0]!;
-    old.getFrame();
+    vi.advanceTimersByTime(600);
+    expect(old.getFrame()).not.toBeNull();
     await controller.handleLiveStop({ commandId: "c2", sessionId: "sess-1" });
     await controller.handleLiveStart(startCommand({ sessionId: "sess-2" }));
     // The old source plays exactly one more frame, faded to silence, then is gone.
@@ -324,6 +337,88 @@ describe("LiveMicController", () => {
     expect(controller.snapshot().session?.sessionId).toBe("sess-2");
   });
 
+  it("spawns a decoder per attached socket in the announced format, and ends it when the socket drops", async () => {
+    await controller.handleLiveStart(startCommand());
+    controller.attach("sess-1", "opus-ogg");
+    expect(decoders.map((d) => d.options.format)).toEqual(["opus-ogg"]);
+    controller.audio("sess-1", chunk(100));
+    expect(decoders[0]!.stats.chunksIn).toBe(1);
+    controller.dropped("sess-1", "closed (1006)");
+    expect(decoders[0]!.ended).toBe(true); // what it received still decodes and plays out
+    controller.attach("sess-1", "opus-webm");
+    expect(decoders.map((d) => d.options.format)).toEqual(["opus-ogg", "opus-webm"]);
+  });
+
+  it("closes the socket with 4500 when its decoder dies and waits for the reconnect (grace keeps running)", async () => {
+    await controller.handleLiveStart(startCommand());
+    controller.attach("sess-1", "opus-webm");
+    controller.audio("sess-1", chunk(100));
+    decoders[0]!.crash();
+    expect(server.closedSockets).toEqual([{ sessionId: "sess-1", code: LIVE_MIC_CLOSE_CODES.encoderError, reason: "encoder error" }]);
+    expect(state()).toBe("reconnecting");
+    // The client reconnects at once; audio on the new socket cancels the grace.
+    controller.attach("sess-1", "opus-webm");
+    controller.audio("sess-1", chunk(100));
+    vi.advanceTimersByTime(30_000);
+    expect(state()).toBe("live");
+    expect(server.ended).toEqual([]);
+    // An ended decoder exiting later is not a failure.
+    controller.dropped("sess-1", "closed (1006)");
+    expect(server.closedSockets.length).toBe(1);
+  });
+
+  it("ends a session whose chunks never decode: the 4500 reconnect loop does not cancel the grace", async () => {
+    await controller.handleLiveStart(startCommand());
+    controller.attach("sess-1", "opus-webm");
+    // Every connection delivers a chunk that passes the container check, and its decoder dies without output.
+    for (let i = 0; i < 9; i++) {
+      decoders[i]!.hold(); // nothing is ever decoded
+      controller.audio("sess-1", chunk(2_000));
+      decoders[i]!.crash();
+      expect(state()).toBe("reconnecting");
+      expect(server.ended).toEqual([]);
+      vi.advanceTimersByTime(2_000);
+      controller.attach("sess-1", "opus-webm"); // the client reconnects at once after 4500
+      expect(state()).toBe("live");
+    }
+    expect(server.closedSockets.length).toBe(9);
+    vi.advanceTimersByTime(2_000); // 20 s after the first failure
+    expect(server.ended).toEqual([{ sessionId: "sess-1", reason: "reconnect timeout", code: LIVE_MIC_CLOSE_CODES.sessionEnded }]);
+  });
+
+  it("a chunk that arrives after the drop, or decodes only after it, does not cancel the grace", async () => {
+    await controller.handleLiveStart(startCommand());
+    controller.attach("sess-1", "opus-webm");
+    controller.dropped("sess-1", "closed (1006)");
+    controller.attach("sess-1", "opus-webm");
+    decoders[1]!.hold();
+    controller.audio("sess-1", chunk(2_000));
+    controller.dropped("sess-1", "closed (1006)"); // the socket is gone before its chunk decoded
+    decoders[1]!.finish();
+    vi.advanceTimersByTime(20_000);
+    expect(server.ended.map((e) => e.reason)).toEqual(["reconnect timeout"]);
+  });
+
+  it("drain waits for the chunk still being decoded at stop before unmounting", async () => {
+    await controller.handleLiveStart(startCommand());
+    controller.attach("sess-1", "opus-webm");
+    controller.audio("sess-1", chunk(1_000));
+    const source = [...mixer.sources][0]! as MicSource;
+    vi.advanceTimersByTime(600);
+    decoders[0]!.hold();
+    controller.audio("sess-1", chunk(2_000)); // the final chunk, flushed just before bye
+    controller.bye("sess-1");
+    // The drain deadline allows for the buffered audio plus one chunk still being decoded.
+    vi.advanceTimersByTime(2_500);
+    expect(mixer.sources.has(source)).toBe(true);
+    decoders[0]!.finish();
+    let frames = 0;
+    while (source.getFrame()) frames += 1;
+    expect(frames).toBe(150);
+    await flushMicrotasks();
+    expect(mixer.sources.size).toBe(0);
+  });
+
   it("applies and publishes music volume changes", async () => {
     controller.handleSetMusicVolume({ commandId: "c3", volume: 0.6 });
     expect(mixer.musicVolume).toBe(0.6);
@@ -332,12 +427,12 @@ describe("LiveMicController", () => {
 
   it("reports stats for the session's socket", async () => {
     await controller.handleLiveStart(startCommand());
-    controller.attach("sess-1", 48_000);
-    controller.audio("sess-1", 0, new Int16Array(960).fill(16384));
+    controller.attach("sess-1", "opus-webm");
+    controller.audio("sess-1", chunk(20, 0.5));
     const stats = controller.stats("sess-1")!;
     expect(stats.state).toBe("live");
     expect(stats.bufferMs).toBe(20);
-    expect(stats.targetMs).toBe(250);
+    expect(stats.targetMs).toBe(600);
     expect(stats.underruns).toBe(0);
     expect(stats.levelDb).toBeCloseTo(-6.02, 1);
     expect(controller.stats("sess-1")!.levelDb).toBe(-100); // peak since the previous stats

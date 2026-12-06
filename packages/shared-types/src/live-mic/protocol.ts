@@ -1,28 +1,30 @@
 import { z } from "zod";
 
 /**
- * Live mic websocket protocol (control panel browser <-> encoder `LiveMicServer`).
+ * Live mic websocket protocol v3 (control panel browser <-> encoder `LiveMicServer`), ported from the LiveSport
+ * HLS uploader: compressed MediaRecorder chunks, one ffmpeg decoder per connection (ADR-0007).
  *
  * Connection: `ws(s)://<page host>/live-mic/<sessionId>` (no credentials in the URL). The first message from the
- * client must be a text `hello` carrying the session token and the capture sample rate; the server answers `ready`
- * and only then is the connection considered live. After that:
+ * client must be a text `hello` carrying the session token and the container format it will send; the server
+ * answers `ready` and only then does the client start its MediaRecorder. After that:
  *
- *  - client -> server, binary: one audio frame per message (see `encodeMicFrame`/`decodeMicFrame`):
- *      bytes 0..3  uint32 little-endian `seq` (increments once per captured frame, including frames the client
- *                  dropped locally under backpressure, so the server can see gaps)
- *      bytes 4..   signed 16-bit little-endian mono PCM at the `hello.sampleRate`
- *  - client -> server, text: `bye` (graceful stop; sent after the last audio frame)
+ *  - client -> server, binary: one whole MediaRecorder chunk per message (`LIVE_MIC_TIMESLICE_MS` of Opus audio,
+ *    no header of our own). The first chunk of a connection carries the container header and must pass
+ *    `firstChunkMatchesFormat`, otherwise the server closes with `badStream` (4400). Every connection starts a
+ *    fresh recorder (and so a fresh container stream); the encoder spawns a fresh decoder for it.
+ *  - client -> server, text: `bye` (graceful stop; sent after the recorder's last chunk has been flushed)
  *  - server -> client, text: `ready`, `stats` (every LIVE_MIC_STATS_INTERVAL_MS), `ending`
  *
  * Text messages are JSON objects discriminated by `type`; both ends validate them with the schemas below.
  */
 
 /** Protocol version carried in `hello.v`; the server rejects any other value with close code 4001. */
-export const LIVE_MIC_PROTOCOL_VERSION = 2;
+export const LIVE_MIC_PROTOCOL_VERSION = 3;
 
 /**
- * Websocket close codes. `unauthorized`, `sessionEnded` and `replaced` are terminal: the client must not
- * reconnect after receiving one of them (see `isTerminalLiveMicCloseCode`).
+ * Websocket close codes. `unauthorized`, `sessionEnded`, `replaced` and `badStream` are terminal: the client must
+ * not reconnect after receiving one of them (see `isTerminalLiveMicCloseCode`). `encoderError` is retryable (at once
+ * when the connection had carried audio, with the normal backoff otherwise).
  */
 export const LIVE_MIC_CLOSE_CODES = {
   /** Normal closure, e.g. after a `bye`. */
@@ -33,6 +35,14 @@ export const LIVE_MIC_CLOSE_CODES = {
   sessionEnded: 4008,
   /** A newer connection for the same session replaced this one (the newer socket wins). */
   replaced: 4009,
+  /** The first audio message was not binary or failed the container magic check for `hello.format`. Terminal. */
+  badStream: 4400,
+  /**
+   * The encoder's decoder for this connection died (or produced no audio from the chunks it got). Retryable: the
+   * client reconnects with a fresh recorder -- immediately if this connection had carried audio, otherwise with its
+   * normal backoff. A session whose connections never deliver decodable audio still ends by the reconnect grace.
+   */
+  encoderError: 4500,
 } as const;
 export type LiveMicCloseCode = (typeof LIVE_MIC_CLOSE_CODES)[keyof typeof LIVE_MIC_CLOSE_CODES];
 
@@ -40,21 +50,60 @@ export function isTerminalLiveMicCloseCode(code: number): boolean {
   return (
     code === LIVE_MIC_CLOSE_CODES.unauthorized ||
     code === LIVE_MIC_CLOSE_CODES.sessionEnded ||
-    code === LIVE_MIC_CLOSE_CODES.replaced
+    code === LIVE_MIC_CLOSE_CODES.replaced ||
+    code === LIVE_MIC_CLOSE_CODES.badStream
   );
 }
 
-// --- timing (shared by both ends) ---
+// --- formats ---
 
-/** Duration of one audio frame; a frame holds `micFrameSamples(sampleRate)` samples. */
-export const LIVE_MIC_FRAME_MS = 20;
+/** Container/codec of the binary chunks, announced in `hello.format`. Opus only; there is no PCM fallback. */
+export const LiveMicFormatSchema = z.enum(["opus-webm", "opus-ogg"]);
+export type LiveMicFormat = z.infer<typeof LiveMicFormatSchema>;
+
+/**
+ * MediaRecorder mime type per format, in the client's preference order (LiveSport's order without mp3): the client
+ * picks the first entry whose `mimeType` passes `MediaRecorder.isTypeSupported`. A browser with none of them is
+ * unsupported.
+ */
+export const LIVE_MIC_FORMATS: readonly { readonly format: LiveMicFormat; readonly mimeType: string }[] = [
+  { format: "opus-webm", mimeType: "audio/webm;codecs=opus" },
+  { format: "opus-ogg", mimeType: "audio/ogg;codecs=opus" },
+];
+
+/** MediaRecorder mime type of a format (the inverse lookup of LIVE_MIC_FORMATS). */
+export function liveMicMimeType(format: LiveMicFormat): string {
+  return LIVE_MIC_FORMATS.find((f) => f.format === format)!.mimeType;
+}
+
+/** EBML magic (WebM/Matroska header) and Ogg capture pattern "OggS". */
+const WEBM_MAGIC = [0x1a, 0x45, 0xdf, 0xa3] as const;
+const OGG_MAGIC = [0x4f, 0x67, 0x67, 0x53] as const;
+
+/**
+ * Whether the first binary message of a connection starts with the container magic of `format` (EBML
+ * `1a 45 df a3` for opus-webm, `OggS` for opus-ogg). The server closes with `badStream` when it does not. Takes
+ * any Uint8Array, so a Node Buffer can be passed as-is.
+ */
+export function firstChunkMatchesFormat(format: LiveMicFormat, bytes: Uint8Array): boolean {
+  const magic = format === "opus-webm" ? WEBM_MAGIC : OGG_MAGIC;
+  if (bytes.length < magic.length) return false;
+  return magic.every((b, i) => bytes[i] === b);
+}
+
+// --- timing and sizes (shared by both ends) ---
+
+/** MediaRecorder timeslice: one binary message carries about this much audio. */
+export const LIVE_MIC_TIMESLICE_MS = 2_000;
+/** MediaRecorder `audioBitsPerSecond` (Opus, radio voice). */
+export const LIVE_MIC_OPUS_BITRATE = 96_000;
 /** Server closes with 4001 when no valid hello arrives within this time after the socket opens. */
 export const LIVE_MIC_HELLO_TIMEOUT_MS = 5_000;
 /** After a dropped connection the session stays `reconnecting` this long before it ends. */
 export const LIVE_MIC_RECONNECT_GRACE_MS = 20_000;
 /** Server-side websocket ping interval; a socket that misses a pong is terminated. */
 export const LIVE_MIC_PING_INTERVAL_MS = 5_000;
-/** A connected socket that delivers no audio frame for this long is treated as dropped. */
+/** A connected socket that delivers no audio chunk for this long is treated as dropped (> 2 x timeslice). */
 export const LIVE_MIC_NO_AUDIO_TIMEOUT_MS = 5_000;
 /** Interval of server -> client `stats` messages. */
 export const LIVE_MIC_STATS_INTERVAL_MS = 500;
@@ -65,20 +114,28 @@ export const LIVE_MIC_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 
 /**
  * Client reconnect backoff: the first retry after a drop is immediate, then MIN, doubling per attempt, capped at MAX
- * (gives up after the grace period). Audio captured while reconnecting is queued (up to
- * LIVE_MIC_CLIENT_MAX_BUFFERED_MS) and sent after the next `ready`.
+ * (gives up after the grace period). Each reconnect starts a fresh MediaRecorder after the next `ready`; audio
+ * captured while disconnected is not queued.
  */
 export const LIVE_MIC_RECONNECT_BACKOFF_MIN_MS = 250;
 export const LIVE_MIC_RECONNECT_BACKOFF_MAX_MS = 2_000;
 /** After sending `bye` the client waits at most this long for the server to close the socket. */
 export const LIVE_MIC_BYE_CLOSE_TIMEOUT_MS = 2_000;
 /**
- * Client drops a captured frame (seq still increments) while socket.bufferedAmount exceeds this much audio; also the
- * most audio the client queues while (re)connecting. Note: Chrome hands websocket data to its network process at
- * once, so bufferedAmount stays ~0 even while TCP is stalled -- the encoder's jitter buffer handles that backlog.
+ * When `socket.bufferedAmount` exceeds this, the client does not drop a mid-stream chunk (that would corrupt the
+ * container stream): it closes the socket and reconnects with a fresh recorder.
  */
-export const LIVE_MIC_CLIENT_MAX_BUFFERED_MS = 1_000;
-/** Client clears its "weak connection" flag after this long without a dropped frame. */
+export const LIVE_MIC_CLIENT_WATERMARK_BYTES = 64 * 1024;
+/** Largest binary message the server accepts (websocket `maxPayload`). */
+export const LIVE_MIC_MAX_MESSAGE_BYTES = 512 * 1024;
+/**
+ * Encoder playout buffer hold: playback starts this long after the first decoded samples arrive (also after an
+ * underrun).
+ */
+export const LIVE_MIC_PLAYOUT_HOLD_MS = 600;
+/** On stop, the client waits at most this long for the recorder's final chunk before sending `bye`. */
+export const LIVE_MIC_FLUSH_STOP_TIMEOUT_MS = 1_500;
+/** Client clears its "weak connection" flag after this long without a backpressure reconnect. */
 export const LIVE_MIC_WEAK_CONNECTION_CLEAR_MS = 3_000;
 
 /** Station default for the music level under the mic (linear gain 0..1), used until a value is stored. */
@@ -86,23 +143,6 @@ export const LIVE_MIC_DEFAULT_MUSIC_VOLUME = 0.3;
 
 /** Floor for reported levels (`stats.levelDb`): silence is reported as this value, never -Infinity. */
 export const LIVE_MIC_LEVEL_FLOOR_DB = -100;
-
-// --- sample rate ---
-
-/** Accepted range for `hello.sampleRate` (the browser's default AudioContext rate, never forced). */
-export const LIVE_MIC_MIN_SAMPLE_RATE = 8_000;
-export const LIVE_MIC_MAX_SAMPLE_RATE = 192_000;
-
-export const LiveMicSampleRateSchema = z
-  .number()
-  .int()
-  .min(LIVE_MIC_MIN_SAMPLE_RATE)
-  .max(LIVE_MIC_MAX_SAMPLE_RATE);
-
-/** Number of samples in one LIVE_MIC_FRAME_MS frame at the given rate (e.g. 960 at 48 kHz, 882 at 44.1 kHz). */
-export function micFrameSamples(sampleRate: number): number {
-  return Math.round((sampleRate * LIVE_MIC_FRAME_MS) / 1000);
-}
 
 // --- session state ---
 
@@ -122,7 +162,7 @@ export const LiveMicHelloMessageSchema = z.object({
   type: z.literal("hello"),
   v: z.literal(LIVE_MIC_PROTOCOL_VERSION),
   token: z.string().min(1),
-  sampleRate: LiveMicSampleRateSchema,
+  format: LiveMicFormatSchema,
 });
 export type LiveMicHelloMessage = z.infer<typeof LiveMicHelloMessageSchema>;
 
@@ -147,9 +187,9 @@ export type LiveMicReadyMessage = z.infer<typeof LiveMicReadyMessageSchema>;
 export const LiveMicStatsMessageSchema = z.object({
   type: z.literal("stats"),
   state: LiveSessionStateSchema,
-  /** Audio currently buffered in the encoder's jitter buffer. */
+  /** Audio currently queued in the encoder's playout buffer (grows in timeslice steps). */
   bufferMs: z.number().nonnegative(),
-  /** Jitter buffer target depth. */
+  /** Playout hold (LIVE_MIC_PLAYOUT_HOLD_MS). */
   targetMs: z.number().nonnegative(),
   /** Peak input level since the previous stats message, dBFS, floored at LIVE_MIC_LEVEL_FLOOR_DB. */
   levelDb: z.number(),
@@ -206,49 +246,4 @@ export function parseLiveMicClientMessage(text: string): LiveMicClientMessage | 
 /** Parses a text frame received by the client; null when it is not valid JSON or not a known server message. */
 export function parseLiveMicServerMessage(text: string): LiveMicServerMessage | null {
   return parseJsonMessage(LiveMicServerMessageSchema, text);
-}
-
-// --- binary audio frame ---
-
-/** Size of the `seq` header in front of the PCM payload. */
-export const LIVE_MIC_FRAME_HEADER_BYTES = 4;
-
-export interface DecodedMicFrame {
-  /** Frame sequence number (uint32, wraps at 2^32). */
-  seq: number;
-  /** Mono samples, owned by the caller (copied out of the message buffer). */
-  pcm: Int16Array;
-}
-
-/**
- * Builds one binary websocket message: uint32 LE `seq` followed by `pcm` as s16le. `seq` is reduced modulo 2^32.
- * Works in browsers and Node (no Buffer).
- */
-export function encodeMicFrame(seq: number, pcm: Int16Array): ArrayBuffer {
-  const out = new ArrayBuffer(LIVE_MIC_FRAME_HEADER_BYTES + pcm.length * 2);
-  const view = new DataView(out);
-  view.setUint32(0, seq >>> 0, true);
-  for (let i = 0; i < pcm.length; i++) {
-    view.setInt16(LIVE_MIC_FRAME_HEADER_BYTES + i * 2, pcm[i]!, true);
-  }
-  return out;
-}
-
-/**
- * Parses one binary websocket message. Accepts an ArrayBuffer or any view over one (a Node Buffer is a
- * Uint8Array, so it can be passed as-is, whatever its byteOffset). Returns null when the message is shorter
- * than the header or the payload is not a whole number of 16-bit samples. An empty payload is valid.
- */
-export function decodeMicFrame(data: ArrayBuffer | ArrayBufferView): DecodedMicFrame | null {
-  const view = ArrayBuffer.isView(data)
-    ? new DataView(data.buffer, data.byteOffset, data.byteLength)
-    : new DataView(data);
-  const payloadBytes = view.byteLength - LIVE_MIC_FRAME_HEADER_BYTES;
-  if (payloadBytes < 0 || payloadBytes % 2 !== 0) return null;
-  const seq = view.getUint32(0, true);
-  const pcm = new Int16Array(payloadBytes / 2);
-  for (let i = 0; i < pcm.length; i++) {
-    pcm[i] = view.getInt16(LIVE_MIC_FRAME_HEADER_BYTES + i * 2, true);
-  }
-  return { seq, pcm };
 }

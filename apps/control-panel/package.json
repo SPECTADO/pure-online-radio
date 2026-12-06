@@ -1,7 +1,7 @@
 {
   "name": "@spectado/control-panel",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
@@ -17,6 +17,7 @@
     "@nats-io/nats-core": "^3.5.0",
     "@spectado/shared-types": "workspace:*",
     "@tanstack/react-query": "^5.108.4",
+    "hls.js": "^1.7.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.7",
