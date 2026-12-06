@@ -74,6 +74,7 @@ Wheels, and encoder/stream configuration.
 - [NATS subject contract](#nats-subject-contract)
 - [Implementation status](#implementation-status)
 - [Troubleshooting](#troubleshooting)
+- [License](#license)
 
 ## How it works
 
@@ -422,7 +423,7 @@ apps/
   encoder/          ffmpeg orchestrator (see apps/encoder/src/{core,sources,process,controllers})
   control-panel/    Manager UI (Vite + React + Tailwind)
   player/           Public listener page (Vite + React + Tailwind)
-  webserver/        Caddyfile (bind-mounted, edit + `docker compose restart webserver`, no rebuild) + Dockerfile
+  webserver/        Caddyfile (bind-mounted in dev: edit + `docker compose restart webserver`; baked into the release image) + Dockerfile
 packages/
   shared-types/     DTOs + NATS subject/payload contracts (zod), used by api/control-panel/encoder
   database/         Prisma schema, migrations, seed script
@@ -432,6 +433,9 @@ infra/docker/garage/ Garage config (garage.toml) + the idempotent garage-init bo
 docker-compose.yml           Base stack definition
 docker-compose.override.yml  Auto-merged for local dev (hot reload, host ports for DB/Garage/NATS)
 docker-compose.prod.yml      Explicit -f only: restart policies, no dev conveniences
+deploy/docker-compose.yml    Self-contained deployment stack: published images only, no bind mounts (see Deployment)
+deploy/install.sh            Deployment helper: generates secrets, writes docker-compose.yml + .env
+.github/workflows/           docker-publish.yml: builds all images and pushes them to GitHub Packages (GHCR)
 .env.example                 Every env var, documented, safe to commit
 ```
 
@@ -541,30 +545,131 @@ docker compose --profile dev-hmr up -d control-panel-dev player-dev
 
 ## Deployment
 
+Every push to `main` and every `vX.Y.Z` tag builds the whole stack from source and publishes it to GitHub Packages
+(see [Image publishing](#image-publishing-github-packages)). A deployment therefore needs **one file** —
+[`deploy/docker-compose.yml`](deploy/docker-compose.yml) — plus its environment variables: no source checkout, no
+build, no bind-mounted config files (the Caddyfile, both SPAs, the NATS config and `garage.toml` are baked into the
+images). That makes it usable as-is from `docker compose`, Portainer, Dockge, Komodo and similar tools.
+
+Requirements: Docker with the Compose plugin (Compose ≥ 2.20), `linux/amd64` or `linux/arm64`, and for automatic HTTPS
+a domain whose DNS points at the host with ports 80/443 reachable from the internet.
+
+### Quick install (script)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SPECTADO/pure-online-radio/main/deploy/install.sh | sh
+```
+
+[`deploy/install.sh`](deploy/install.sh) asks a few questions (install directory, domain or plain-HTTP address, ports,
+admin login, image tag), **generates every secret**, and writes two files into the install directory:
+
+- `docker-compose.yml` — the stack (a copy of `deploy/docker-compose.yml`)
+- `.env` — your answers + the generated secrets (`chmod 600`). **Back it up**: the secrets are applied to the data
+  volumes on first start and cannot simply be regenerated.
+
+Then `cd <dir> && docker compose up -d` (or answer "y" to "Start the stack now?"). The first start runs the DB
+migrations, creates the admin user and bootstraps the object storage on its own — there is no manual seed step. Open
+`<your address>/manage/` and log in with the admin credentials the script printed.
+
+Non-interactive use (all options: `sh install.sh --help`):
+
+```bash
+sh install.sh --yes --dir /opt/radio --domain radio.example.com --email you@example.com --start
+sh install.sh --yes --dir /opt/radio --domain "" --public-url http://192.168.1.10:8080 --http-port 8080 --https-port 8443
+```
+
+| Situation                              | What to answer                                                                                              |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Public server, own domain              | `--domain radio.example.com` → Caddy gets and renews a Let's Encrypt certificate, HTTP redirects to HTTPS    |
+| LAN / test machine                     | no domain; public URL = how users reach it, e.g. `http://192.168.1.10` (plain HTTP)                         |
+| Behind your own TLS proxy (Traefik, …) | no domain; public URL = the external `https://…` origin; point the proxy at the HTTP port (WebSockets on)   |
+
+### Portainer (and other "paste a compose file" tools)
+
+Two equivalent ways — pick one:
+
+1. **Compose + variables.** Stacks → Add stack → Web editor: paste `docker-compose.yml`. Under _Environment variables_
+   use **Load variables from .env file** and pick the `.env` the script generated (or type the variables in by hand —
+   the header of the compose file lists every required one with the command that generates it).
+2. **One self-contained file.** Run the script with `--single-file`: every value is written _into_
+   `docker-compose.yml`, so that one file is everything you paste — no variables to load. It now contains secrets, so
+   treat it like a password file. (`.env` is still written next to it; it is only the record the script reuses on the
+   next run.)
+
+You can also skip the script entirely: download `deploy/docker-compose.yml`, set the required variables listed at its
+top (note the fixed formats of the Garage S3 key) and deploy.
+
+### Upgrading
+
+```bash
+cd <dir> && docker compose pull && docker compose up -d
+```
+
+`IMAGE_TAG` in `.env` selects what you run: `latest` (newest release, the default), a pinned release such as `0.1.0` or
+`0.1`, or `edge` (newest `main` build). Database migrations are applied automatically on start. To also pick up a
+changed compose file, re-run `install.sh` in the same directory first — it refreshes `docker-compose.yml` and **keeps**
+every value already in `.env` (including any variables you added yourself). In Portainer: update the stack with
+"Re-pull image and redeploy".
+
+### Things to know
+
+- **Volumes hold everything**: `pg_data` (database), `garage_meta`/`garage_data` (media library), `caddy_data`
+  (certificates). Back those up; never `docker compose down -v`.
+- **Secrets are fixed at first start.** Changing `POSTGRES_PASSWORD`, the S3 key or the Garage secrets afterwards does
+  not update an initialized volume — see the "Rotated a password…" entry under [Troubleshooting](#troubleshooting).
+  Postgres/Redis passwords are embedded in connection URLs, so keep them URL-safe (the generated hex ones are).
+- **Admin password.** `SEED_ADMIN_PASSWORD` only applies when the admin user is first created. Lost it? Set
+  `SEED_ADMIN_RESET_PASSWORD=true` (and the password you want) for one start, then remove it again.
+- **Ports.** Only the `webserver` (Caddy) publishes ports: `WEBSERVER_HOST_PORT` (80) and `WEBSERVER_HTTPS_PORT` (443,
+  always bound — change it if taken, even without a domain). Everything else stays on internal networks.
+- **`PUBLIC_BASE_URL`** must be the origin users actually open: it drives the `ws(s)://` NATS URL handed to the control
+  panel, and its scheme decides the auth cookies' `Secure` flag (`https://…` = Secure; override with
+  `COOKIE_SECURE=true|false`).
+- **External S3.** Garage can be swapped for any S3-compatible provider by setting `S3_ENDPOINT`, `S3_REGION` and the
+  credentials — the API uses the AWS SDK v3 with `forcePathStyle`, not a Garage-specific client (then drop
+  `garage`/`garage-init` from your copy of the compose file; `api` depends on `garage-init`).
+- **Customising Caddy.** The Caddyfile is baked into the `webserver` image. For a one-off change, mount your own over
+  `/etc/caddy/Caddyfile`; for a lasting one, change `apps/webserver/Caddyfile` and build your own images (fork +
+  `IMAGE_REGISTRY`).
+
+### Image publishing (GitHub Packages)
+
+[`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml) builds six images for `linux/amd64` and
+`linux/arm64` (each on its native runner, no emulation) and pushes them to
+`ghcr.io/spectado/pure-online-radio/<name>`:
+
+| Image         | Built from                              | Contents                                                              |
+| ------------- | --------------------------------------- | --------------------------------------------------------------------- |
+| `api`         | `apps/api/Dockerfile`                   | Express API; also runs the migrations + seed (`api-migrate` service)  |
+| `encoder`     | `apps/encoder/Dockerfile`               | ffmpeg/GPAC HLS encoder                                               |
+| `webserver`   | `apps/webserver/Dockerfile`             | Caddy + Caddyfile + the built player and control panel                |
+| `nats`        | `infra/docker/nats/Dockerfile`          | NATS with the auth/websocket config template                          |
+| `garage`      | `infra/docker/garage/Dockerfile.server` | upstream `dxflrs/garage` + this stack's `garage.toml`                 |
+| `garage-init` | `infra/docker/garage/Dockerfile`        | one-shot storage bootstrap                                            |
+
+| Trigger            | Tags                                   |
+| ------------------ | -------------------------------------- |
+| push to `main`     | `edge`, `sha-<short sha>`              |
+| tag `vX.Y.Z`       | `X.Y.Z`, `X.Y`, `latest`               |
+| pull request       | build only, nothing pushed             |
+
+Cutting a release: `git tag v0.1.0 && git push origin v0.1.0`. **`latest` does not exist until the first `v*` tag is
+pushed** — until then deploy with `IMAGE_TAG=edge`. After the very first workflow run, check each package's visibility
+on GitHub (organization → Packages → package → Package settings → Change visibility → Public); a package that stays
+private cannot be pulled anonymously. Forks publish under their own `ghcr.io/<owner>/<repo>/…` — point a deployment at
+them with `IMAGE_REGISTRY`.
+
+### Building from source instead
+
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-`docker-compose.prod.yml` is never auto-merged — it only adds `restart: unless-stopped` policies and disables dev
-conveniences. Before deploying anywhere real:
-
-- Rotate every secret in `.env` (`.env.example` ships `change-me` placeholders and leaves the Garage keys empty
-  for you to generate with the commands next to them) — Postgres/Redis
-  passwords, the Garage S3 key + `GARAGE_RPC_SECRET`/`GARAGE_ADMIN_TOKEN` (see the caveat below: rotating those needs extra steps on an initialized volume), the three NATS user passwords, `JWT_SECRET`, `ENCODER_CALLBACK_TOKEN`.
-- Set `PUBLIC_BASE_URL` to your real public origin (used to generate the `ws(s)://` NATS URL handed to the control
-  panel, and its scheme decides the auth cookies' `Secure` flag: `https://…` = Secure; override with
-  `COOKIE_SECURE=true|false`). `docker-compose.prod.yml` sets `NODE_ENV=production` for the api (info-level logs);
-  that no longer affects cookies, so it's safe on a plain-HTTP LAN deploy too.
-- TLS is optional and handled by `webserver` (Caddy) itself — no external load balancer/Certbot sidecar needed. Set
-  `SITE_ADDRESS` in `.env` to your real public domain name (DNS pointed at this host, ports 80/443 reachable from the
-  internet) and Caddy automatically provisions and renews a free Let's Encrypt certificate, redirecting HTTP to
-  HTTPS. Leave `SITE_ADDRESS` unset for local/LAN deployments — plain HTTP only, same as before. See
-  `apps/webserver/Caddyfile`'s top comments for the mechanics.
-- Run the migration + seed steps from [Getting started](#getting-started-local-development) once against the
-  production database (the seed script is idempotent — safe to re-run).
-- Garage can be swapped for any S3-compatible provider by changing `S3_ENDPOINT`, `S3_REGION` and the credentials
-  only — the API uses the AWS SDK v3 with `forcePathStyle`, not a Garage-specific client (then drop `garage`/`garage-init`
-  from your stack; `api` depends on `garage-init`).
+For running a checkout without the published images. `docker-compose.prod.yml` is never auto-merged — it adds
+`restart: unless-stopped` policies and `NODE_ENV=production` on top of the development base file. This path keeps the
+development layout: it needs the full `.env` from `.env.example` (rotate every `change-me`, generate the Garage keys),
+bind-mounts `apps/webserver/Caddyfile` and `infra/docker/garage/garage.toml`, and needs the seed step from
+[Getting started](#getting-started-local-development) run once by hand. The notes under "Things to know" apply here too.
 
 ### Object storage (Garage)
 
@@ -1266,3 +1371,12 @@ tokens minted before that are rejected. Log in again.
 **A weekly/interval rule or clock-wheel slot fires at the "wrong" hour.** Those times are UTC wall-clock (labeled
 "UTC" in the editors); a ONE_TIME date/time, by contrast, is entered in your browser's local time. There's no station
 timezone setting yet — enter UTC.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE) — free to use, modify and redistribute, including
+commercially; keep the license and the [NOTICE](NOTICE) file with any copy.
+
+The published Docker images additionally bundle third-party software under its own licenses — notably ffmpeg and
+GPAC (GPL/LGPL) in the `encoder` image, plus Caddy, NATS, Garage, PostgreSQL and Redis. Those licenses apply to the
+respective components, not to this project's source code.

@@ -202,8 +202,13 @@ services:
     restart: "no"
 
   webserver:
+    # Root context + `base` target: Caddy with the Caddyfile/entrypoint only. The default (last)
+    # stage of that Dockerfile additionally bakes both SPA builds in -- that is the published
+    # release image (deploy/docker-compose.yml); here the one-shots above fill static_assets instead.
     build:
-      context: ./apps/webserver
+      context: .
+      dockerfile: apps/webserver/Dockerfile
+      target: base
     depends_on:
       control-panel-build:
         condition: service_completed_successfully

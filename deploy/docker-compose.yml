@@ -1,0 +1,240 @@
+# SPECTADO Pure Online Radio -- self-contained deployment stack.
+#
+# Everything runs from published images (ghcr.io/spectado/pure-online-radio/*): no source checkout,
+# no bind mounts, no config files next to this one. All configuration is environment variables, so
+# this single file works with `docker compose`, Portainer stacks, Dockge, Komodo, ...
+#
+# Easiest way to get the variables: deploy/install.sh (generates every secret, see README "Deployment").
+#
+# REQUIRED variables (the stack refuses to start without them):
+#   POSTGRES_PASSWORD, REDIS_PASSWORD         openssl rand -hex 24   (URL-safe characters only: they are
+#                                             embedded in connection URLs)
+#   S3_ACCESS_KEY_ID                          echo "GK$(openssl rand -hex 12)"   (Garage's fixed format)
+#   S3_SECRET_ACCESS_KEY                      openssl rand -hex 32               (Garage's fixed format)
+#   GARAGE_RPC_SECRET, GARAGE_ADMIN_TOKEN     openssl rand -hex 32   (each)
+#   API_NATS_PASSWORD, ENCODER_NATS_PASSWORD, CONTROL_PANEL_NATS_PASSWORD
+#                                             openssl rand -hex 24   (each)
+#   JWT_SECRET                                openssl rand -hex 48
+#   ENCODER_CALLBACK_TOKEN                    openssl rand -hex 32
+#   SEED_ADMIN_PASSWORD                       first admin's password (control panel login)
+#   PUBLIC_BASE_URL                           the origin users open, e.g. https://radio.example.com
+#                                             or http://192.168.1.10:8080
+#
+# OPTIONAL variables (defaults in parentheses):
+#   SITE_ADDRESS (unset)        a real public domain = automatic Let's Encrypt HTTPS by Caddy.
+#                               Unset = plain HTTP (LAN, or behind your own TLS reverse proxy).
+#   ACME_EMAIL (unset)          Let's Encrypt contact email, only with SITE_ADDRESS
+#   WEBSERVER_HOST_PORT (80), WEBSERVER_HTTPS_PORT (443)     host ports
+#   IMAGE_TAG (latest)          pin a release, e.g. 0.1.0; `edge` = newest main build
+#   IMAGE_REGISTRY (ghcr.io/spectado/pure-online-radio)      for forks / mirrors
+#   SEED_ADMIN_USERNAME (admin), SEED_ADMIN_RESET_PASSWORD (false; `true` = set the admin's password
+#                               back to SEED_ADMIN_PASSWORD on the next start -- lost-password recovery)
+#   POSTGRES_USER (radio), POSTGRES_DB (radio), S3_BUCKET (spectado-media), COOKIE_SECURE,
+#   JWT_ACCESS_TTL (15m), JWT_REFRESH_TTL (7d), MUSICBRAINZ_USER_AGENT
+#
+# Secrets are applied to the data volumes on FIRST start. Changing POSTGRES_PASSWORD, the S3 key or
+# the Garage secrets later does not update an initialized volume -- see the README troubleshooting
+# entry "Rotated a password...". Never `docker compose down -v`: the volumes hold the library and DB.
+
+name: spectado-radio
+
+networks:
+  data:
+    driver: bridge
+  edge:
+    driver: bridge
+
+volumes:
+  pg_data:
+  redis_data:
+  garage_meta:
+  garage_data:
+  hls_output:
+  caddy_data:
+  caddy_config:
+
+services:
+  postgres:
+    image: postgres:16.16-alpine3.24
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-radio}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-radio}
+    volumes:
+      - "pg_data:/var/lib/postgresql/data"
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-radio}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7.2.17-alpine3.22
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD}", "--appendonly", "yes"]
+    volumes:
+      - "redis_data:/data"
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # S3-compatible object storage (single node). Upstream dxflrs/garage + this stack's garage.toml baked in.
+  garage:
+    image: ${IMAGE_REGISTRY:-ghcr.io/spectado/pure-online-radio}/garage:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?set GARAGE_RPC_SECRET}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:?set GARAGE_ADMIN_TOKEN}
+    volumes:
+      - "garage_meta:/var/lib/garage/meta"
+      - "garage_data:/var/lib/garage/data"
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  # Idempotent one-shot: single-node layout, S3 key import, bucket + grant. Runs on every start.
+  garage-init:
+    image: ${IMAGE_REGISTRY:-ghcr.io/spectado/pure-online-radio}/garage-init:${IMAGE_TAG:-latest}
+    restart: "no"
+    depends_on:
+      garage:
+        condition: service_healthy
+    environment:
+      GARAGE_ADMIN_URL: http://garage:3903
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY}
+      S3_BUCKET: ${S3_BUCKET:-spectado-media}
+    networks: [data]
+
+  nats:
+    image: ${IMAGE_REGISTRY:-ghcr.io/spectado/pure-online-radio}/nats:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      API_NATS_PASSWORD: ${API_NATS_PASSWORD:?set API_NATS_PASSWORD}
+      ENCODER_NATS_PASSWORD: ${ENCODER_NATS_PASSWORD:?set ENCODER_NATS_PASSWORD}
+      CONTROL_PANEL_NATS_PASSWORD: ${CONTROL_PANEL_NATS_PASSWORD:?set CONTROL_PANEL_NATS_PASSWORD}
+    networks: [data, edge]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # One-shot on every start: applies pending DB migrations, then the idempotent seed (first admin
+  # user + baseline rows). An existing admin's password is left alone unless SEED_ADMIN_RESET_PASSWORD=true.
+  api-migrate:
+    image: ${IMAGE_REGISTRY:-ghcr.io/spectado/pure-online-radio}/api:${IMAGE_TAG:-latest}
+    restart: "no"
+    working_dir: /workspace/packages/database
+    command: ["sh", "-c", "node_modules/.bin/prisma migrate deploy && node_modules/.bin/tsx prisma/seed.ts"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-radio}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-radio}?schema=public
+      SEED_ADMIN_USERNAME: ${SEED_ADMIN_USERNAME:-admin}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?set SEED_ADMIN_PASSWORD}
+      SEED_ADMIN_RESET_PASSWORD: ${SEED_ADMIN_RESET_PASSWORD:-false}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [data]
+
+  api:
+    image: ${IMAGE_REGISTRY:-ghcr.io/spectado/pure-online-radio}/api:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-radio}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-radio}?schema=public
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://garage:3900}
+      S3_BUCKET: ${S3_BUCKET:-spectado-media}
+      S3_REGION: ${S3_REGION:-garage}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
+      MUSICBRAINZ_USER_AGENT: ${MUSICBRAINZ_USER_AGENT:-SpectadoRadio/0.1 ( https://github.com/SPECTADO/pure-online-radio )}
+      NATS_URL: nats://nats:4222
+      NATS_USER: api
+      API_NATS_PASSWORD: ${API_NATS_PASSWORD}
+      CONTROL_PANEL_NATS_PASSWORD: ${CONTROL_PANEL_NATS_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
+      JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-7d}
+      ENCODER_CALLBACK_TOKEN: ${ENCODER_CALLBACK_TOKEN:?set ENCODER_CALLBACK_TOKEN}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+    depends_on:
+      api-migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      garage-init:
+        condition: service_completed_successfully
+      nats:
+        condition: service_healthy
+    networks: [data, edge]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  encoder:
+    image: ${IMAGE_REGISTRY:-ghcr.io/spectado/pure-online-radio}/encoder:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      NATS_URL: nats://nats:4222
+      NATS_USER: encoder
+      NATS_PASSWORD: ${ENCODER_NATS_PASSWORD}
+      API_CALLBACK_URL: http://api:3000/internal
+      API_CALLBACK_TOKEN: ${ENCODER_CALLBACK_TOKEN}
+      HLS_OUTPUT_DIR: /data/hls
+    volumes:
+      - "hls_output:/data/hls"
+    depends_on:
+      nats:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    networks: [data, edge]
+    # Informational (Docker does not restart an unhealthy container): flags a hung ffmpeg/gpac
+    # pipeline -- the low-bitrate playlist must have been rewritten within the last minute.
+    healthcheck:
+      test: ["CMD-SHELL", "find /data/hls/low/playlist.m3u8 -mmin -1 | grep -q ."]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 60s
+
+  # The only published service: Caddy with the Caddyfile and both SPAs (player + control panel) baked in.
+  webserver:
+    image: ${IMAGE_REGISTRY:-ghcr.io/spectado/pure-online-radio}/webserver:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      encoder:
+        condition: service_started
+    volumes:
+      - "hls_output:/var/www/hls:ro"
+      - "caddy_data:/data"
+      - "caddy_config:/config"
+    environment:
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}
+      SITE_ADDRESS: ${SITE_ADDRESS:-http://:80}
+      ACME_EMAIL: ${ACME_EMAIL:-admin@example.invalid}
+    networks: [edge]
+    ports:
+      - "${WEBSERVER_HOST_PORT:-80}:80"
+      - "${WEBSERVER_HTTPS_PORT:-443}:443"

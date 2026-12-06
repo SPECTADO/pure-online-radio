@@ -58,6 +58,11 @@ whenever the status of a feature changes.
 ## Where things live
 
 - `docs/PLAN.md` — the original pre-code architecture plan (historical, see note at top of this file).
+- `deploy/` — what end users deploy: `docker-compose.yml` (published GHCR images only, **no bind mounts, no
+  `build:`** — keep it that way so it works pasted into Portainer) and `install.sh` (generates secrets + `.env`).
+  A new env var or service in `docker-compose.yml` must be mirrored there (and in `install.sh` if it is a secret).
+  Images are built by `.github/workflows/docker-publish.yml`; the `webserver` release image is the default stage of
+  `apps/webserver/Dockerfile` (SPAs baked in), while the dev stack uses its `base` target.
 - `packages/shared-types` — the wire contract (DTOs + NATS subjects/Zod schemas) shared by api/control-panel/encoder.
   Change here first when adding an endpoint or message shape; don't redefine types locally in an app.
 - `packages/database/prisma/schema.prisma` — the full data model; migrations are real and committed under
