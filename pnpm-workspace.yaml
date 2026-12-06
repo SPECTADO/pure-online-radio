@@ -26,5 +26,5 @@ overrides:
   effect: ^3.22.1
   source-map-js: ^1.2.2
   body-parser: ^2.4.0
-# TODO: cross-spawn <7.1.1 (Windows-only command injection, via prisma > @prisma/dev > foreground-child) -- the fixed
-# 7.1.x releases are younger than minimumReleaseAge on 2026-12-05; add `cross-spawn: ^7.1.1` above once 7.1.1 matures.
+  # Windows-only command/argument injection in <7.1.1 (via prisma > @prisma/dev > foreground-child).
+  cross-spawn: ^7.1.1
