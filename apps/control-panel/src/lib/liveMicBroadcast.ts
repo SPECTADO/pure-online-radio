@@ -1,41 +1,68 @@
 /**
- * Browser side of the live-mic transport.
+ * Browser side of the live-mic transport (protocol v3, ported from LiveSport's useAudioStream; ADR-0007).
  *
- *  - `MicCapture` owns the microphone and the Web Audio graph:
- *      getUserMedia -> MediaStreamSource -> [highpass -> compressor] -> mic gain -> AudioWorklet "mic-capture"
- *    and hands out 20 ms mono PCM frames plus a per-frame peak (for the level meter). It has no idea about the
- *    network, so the same capture serves both "Test microphone" and a real broadcast.
- *  - `LiveMicLink` owns the websocket to the encoder (apps/encoder LiveMicServer): hello/ready handshake, one binary
- *    message per frame, backpressure, stats/ending messages, a graceful `bye`, and automatic reconnects with the
- *    same session id and token (audio captured while reconnecting is queued and sent after the next `ready`).
+ *  - The microphone and the Web Audio graph belong to the shared BroadcastAudioEngine (audio/broadcastAudioEngine.ts):
+ *    one capture for the mic test, the broadcast and the header monitor.
+ *  - `LiveMicLink` owns the websocket to the encoder (apps/encoder LiveMicServer): hello/ready handshake, then a
+ *    MediaRecorder on a fresh engine ingest tap, created only after `ready` so its first chunk -- the one carrying
+ *    the container header -- reaches the encoder's fresh decoder. One binary message per recorder chunk
+ *    (LIVE_MIC_TIMESLICE_MS of Opus). Every connection gets its own recorder: chunks after the first carry no
+ *    header, so nothing recorded for one socket is ever sent on another. Stats/ending messages, a graceful `bye`
+ *    that flushes the recorder's last chunk first, and automatic reconnects with the same session id and token.
  *
  * Both are driven by the module-level store in liveMicStore.ts; nothing here touches React.
  */
 import {
   LIVE_MIC_BYE_CLOSE_TIMEOUT_MS,
-  LIVE_MIC_CLIENT_MAX_BUFFERED_MS,
+  LIVE_MIC_CLIENT_WATERMARK_BYTES,
   LIVE_MIC_CLOSE_CODES,
-  LIVE_MIC_FRAME_MS,
+  LIVE_MIC_FLUSH_STOP_TIMEOUT_MS,
+  LIVE_MIC_FORMATS,
+  LIVE_MIC_LEVEL_FLOOR_DB,
+  LIVE_MIC_OPUS_BITRATE,
   LIVE_MIC_PROTOCOL_VERSION,
   LIVE_MIC_RECONNECT_BACKOFF_MAX_MS,
   LIVE_MIC_RECONNECT_BACKOFF_MIN_MS,
   LIVE_MIC_RECONNECT_GRACE_MS,
-  encodeMicFrame,
+  LIVE_MIC_TIMESLICE_MS,
   isTerminalLiveMicCloseCode,
-  micFrameSamples,
+  liveMicMimeType,
   parseLiveMicServerMessage,
   type LiveMicEndingMessage,
+  type LiveMicFormat,
   type LiveMicStatsMessage,
 } from "@spectado/shared-types";
-// `?url` serves/emits the file as-is (no worker wrapper: the dev server would prepend `importScripts`, which
-// AudioWorkletGlobalScope lacks); `no-inline` keeps it a real file under the `/manage/` base instead of a data:
-// URL, which `audioWorklet.addModule()` does not load reliably in every browser.
-import workletUrl from "./micCaptureWorklet.js?url&no-inline";
+import type { IngestTap } from "./audio/broadcastAudioEngine";
+
+export { MIC_GAIN_MAX } from "./audio/micPreferences";
 
 type AudioContextCtor = typeof AudioContext;
 
 function audioContextCtor(): AudioContextCtor | undefined {
   return window.AudioContext ?? (window as unknown as { webkitAudioContext?: AudioContextCtor }).webkitAudioContext;
+}
+
+/**
+ * The first live-mic format (in LIVE_MIC_FORMATS' preference order: WebM Opus, then Ogg Opus) this browser's
+ * MediaRecorder can record, or null when it can record none of them.
+ */
+export function pickLiveMicFormat(
+  isTypeSupported: (mimeType: string) => boolean = (mimeType) =>
+    typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(mimeType),
+): { format: LiveMicFormat; mimeType: string } | null {
+  for (const entry of LIVE_MIC_FORMATS) {
+    try {
+      if (isTypeSupported(entry.mimeType)) return { format: entry.format, mimeType: entry.mimeType };
+    } catch {
+      // Some browsers throw for unknown types instead of answering false.
+    }
+  }
+  return null;
+}
+
+/** Short label for the UI ("Opus (WebM)"). */
+export function describeLiveMicFormat(format: LiveMicFormat): string {
+  return format === "opus-webm" ? "Opus (WebM)" : "Opus (Ogg)";
 }
 
 /**
@@ -52,6 +79,9 @@ export function liveMicUnsupportedReason(): string | null {
   if (!Ctor) return "This browser doesn't support the Web Audio API.";
   if (typeof AudioWorkletNode === "undefined" || !("audioWorklet" in Ctor.prototype)) {
     return "This browser doesn't support AudioWorklet, which live mic capture needs.";
+  }
+  if (!pickLiveMicFormat()) {
+    return "This browser can't record Opus audio (MediaRecorder with WebM or Ogg), which live mic needs. Use a current Chrome, Edge or Firefox.";
   }
   return null;
 }
@@ -82,201 +112,6 @@ export function describeCaptureError(err: unknown): string {
   return err instanceof Error ? err.message : "Couldn't access the microphone.";
 }
 
-// --- capture -----------------------------------------------------------------------------------------------------
-
-/** Highpass corner that removes rumble/handling noise before the compressor. */
-const HIGHPASS_HZ = 80;
-/** Time constant (seconds) for gain changes: ~20 ms is click-free and still feels instant. */
-const GAIN_TIME_CONSTANT_S = 0.02;
-/** Highest mic gain (linear): 4 = +12 dB. */
-export const MIC_GAIN_MAX = 4;
-
-export interface MicCaptureOptions {
-  /** Preferred input device; falls back to the system default when it has vanished. */
-  deviceId?: string;
-  voiceProcessing: boolean;
-  /** Linear gain (0..4). */
-  gain: number;
-  /** One 20 ms mono frame (Int16 samples in `pcm`) and its pre-clamp float peak. */
-  onFrame: (pcm: ArrayBuffer, peak: number) => void;
-  /** The input track ended (device unplugged, permission revoked). */
-  onTrackEnded: () => void;
-  /** The input track was muted/unmuted by the browser or the OS. */
-  onMuteChange: (muted: boolean) => void;
-  /** The AudioContext left or re-entered "running" (e.g. the tab was suspended). */
-  onContextStateChange: (state: AudioContextState) => void;
-}
-
-export class MicCapture {
-  /** True when the requested device was gone and the system default was opened instead. */
-  deviceFellBack = false;
-
-  private closed = false;
-
-  private constructor(
-    readonly sampleRate: number,
-    private readonly stream: MediaStream,
-    private readonly context: AudioContext,
-    private readonly source: MediaStreamAudioSourceNode,
-    /** Output level of the highpass + compressor path (1 when voice processing is on, else 0). */
-    private readonly wet: GainNode,
-    /** Output level of the unprocessed path (the complement of `wet`). */
-    private readonly dry: GainNode,
-    private readonly gainNode: GainNode,
-    private readonly worklet: AudioWorkletNode,
-    private readonly sink: GainNode,
-  ) {}
-
-  /**
-   * Opens the mic and builds the graph. Rejects (releasing everything it opened) on any failure. Call it straight
-   * from a click handler: the AudioContext is created synchronously, inside the click's user activation, so
-   * autoplay policies let it start; `resume()` is still awaited in case the browser created it suspended.
-   */
-  static async open(options: MicCaptureOptions): Promise<MicCapture> {
-    const Ctor = audioContextCtor();
-    if (!Ctor) throw new Error("This browser doesn't support the Web Audio API.");
-    // Default sample rate on purpose: forcing one makes some browsers resample the mic in software.
-    const context = new Ctor({ latencyHint: "interactive" });
-    const resumed = context.resume().catch(() => {});
-    let stream: MediaStream | null = null;
-    try {
-      const acquired = await acquireStream(options.deviceId);
-      stream = acquired.stream;
-      await resumed;
-      await context.audioWorklet.addModule(workletUrl);
-
-      const source = context.createMediaStreamSource(stream);
-
-      const highpass = context.createBiquadFilter();
-      highpass.type = "highpass";
-      highpass.frequency.value = HIGHPASS_HZ;
-
-      const compressor = context.createDynamicsCompressor();
-      compressor.threshold.value = -24;
-      compressor.knee.value = 12;
-      compressor.ratio.value = 3;
-      compressor.attack.value = 0.005;
-      compressor.release.value = 0.2;
-
-      // Both paths run all the time and are crossfaded, so toggling voice processing on air never clicks.
-      const wet = context.createGain();
-      const dry = context.createGain();
-      wet.gain.value = options.voiceProcessing ? 1 : 0;
-      dry.gain.value = options.voiceProcessing ? 0 : 1;
-
-      const gainNode = context.createGain();
-      gainNode.gain.value = clampGain(options.gain);
-
-      const worklet = new AudioWorkletNode(context, "mic-capture", {
-        numberOfInputs: 1,
-        numberOfOutputs: 1,
-        channelCount: 1,
-        channelCountMode: "explicit",
-        outputChannelCount: [1],
-        processorOptions: { frameSamples: micFrameSamples(context.sampleRate) },
-      });
-      worklet.port.onmessage = (event: MessageEvent<{ pcm: ArrayBuffer; peak: number }>) =>
-        options.onFrame(event.data.pcm, event.data.peak);
-
-      // The worklet writes no output; routing it through a muted gain to the destination just keeps the node
-      // "pulled" by the audio graph in every browser.
-      const sink = context.createGain();
-      sink.gain.value = 0;
-
-      source.connect(highpass).connect(compressor).connect(wet).connect(gainNode);
-      source.connect(dry).connect(gainNode);
-      gainNode.connect(worklet).connect(sink).connect(context.destination);
-
-      const capture = new MicCapture(context.sampleRate, stream, context, source, wet, dry, gainNode, worklet, sink);
-      capture.deviceFellBack = acquired.fellBack;
-
-      const track = stream.getAudioTracks()[0];
-      if (track) {
-        track.onended = () => options.onTrackEnded();
-        track.onmute = () => options.onMuteChange(true);
-        track.onunmute = () => options.onMuteChange(false);
-        if (track.muted) options.onMuteChange(true);
-      }
-      context.onstatechange = () => {
-        options.onContextStateChange(context.state);
-        // Browsers suspend/interrupt contexts (OS audio session taken by a call, device change); try to continue.
-        if (context.state !== "running" && context.state !== "closed") void context.resume().catch(() => {});
-      };
-      return capture;
-    } catch (err) {
-      stream?.getTracks().forEach((t) => t.stop());
-      void context.close().catch(() => {});
-      throw err;
-    }
-  }
-
-  /** Mic volume: linear gain 0..4, ramped over ~20 ms. */
-  setGain(gain: number): void {
-    if (!this.closed) rampTo(this.gainNode.gain, clampGain(gain), this.context.currentTime);
-  }
-
-  /** Crossfades (~20 ms) between the highpass + compressor chain and the unprocessed signal. */
-  setVoiceProcessing(enabled: boolean): void {
-    if (this.closed) return;
-    rampTo(this.wet.gain, enabled ? 1 : 0, this.context.currentTime);
-    rampTo(this.dry.gain, enabled ? 0 : 1, this.context.currentTime);
-  }
-
-  /** Releases the microphone and tears the graph down. Idempotent. */
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    for (const track of this.stream.getAudioTracks()) {
-      track.onended = null;
-      track.onmute = null;
-      track.onunmute = null;
-    }
-    this.stream.getTracks().forEach((t) => t.stop());
-    this.worklet.port.onmessage = null;
-    this.context.onstatechange = null;
-    this.source.disconnect();
-    this.worklet.disconnect();
-    this.sink.disconnect();
-    void this.context.close().catch(() => {});
-  }
-}
-
-/** Mic gain is linear 0..MIC_GAIN_MAX; anything else (NaN from a corrupt preference, negatives) is clamped. */
-function clampGain(gain: number): number {
-  return Number.isFinite(gain) ? Math.min(MIC_GAIN_MAX, Math.max(0, gain)) : 1;
-}
-
-/** Glides `param` to `target` over ~GAIN_TIME_CONSTANT_S, starting from wherever a previous glide has got to. */
-function rampTo(param: AudioParam, target: number, now: number): void {
-  param.cancelScheduledValues(now);
-  param.setValueAtTime(param.value, now);
-  param.setTargetAtTime(target, now, GAIN_TIME_CONSTANT_S);
-}
-
-async function acquireStream(deviceId: string | undefined): Promise<{ stream: MediaStream; fellBack: boolean }> {
-  const base: MediaTrackConstraints = {
-    // Broadcast mic, not a video call: the browser's WebRTC voice processing treats anything steady as noise and
-    // pulls it down to near-silence, and AGC "pumps" against the ducked music bed. Level control is the
-    // mic-volume slider's and the optional voice-processing chain's job.
-    echoCancellation: false,
-    noiseSuppression: false,
-    autoGainControl: false,
-    channelCount: { ideal: 1 },
-  };
-  if (deviceId) {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { ...base, deviceId: { exact: deviceId } } });
-      return { stream, fellBack: false };
-    } catch (err) {
-      // A remembered device that has been unplugged since: use the default input instead of failing.
-      if (!(err instanceof DOMException) || (err.name !== "OverconstrainedError" && err.name !== "NotFoundError")) {
-        throw err;
-      }
-    }
-    return { stream: await navigator.mediaDevices.getUserMedia({ audio: base }), fellBack: true };
-  }
-  return { stream: await navigator.mediaDevices.getUserMedia({ audio: base }), fellBack: false };
-}
 
 // --- websocket link ----------------------------------------------------------------------------------------------
 
@@ -286,27 +121,47 @@ async function acquireStream(deviceId: string | undefined): Promise<{ stream: Me
  * LIVE_MIC_STATS_INTERVAL_MS, so several seconds of silence means the path is dead even if the browser hasn't noticed.
  */
 export const LIVE_MIC_LINK_SILENCE_TIMEOUT_MS = 6_000;
+/** After the recorder's final chunk was sent, `bye` waits at most this long for the socket's send buffer to drain. */
+const BYE_DRAIN_TIMEOUT_MS = 1_000;
+const BYE_DRAIN_POLL_MS = 50;
 
 /** The subset of the browser WebSocket the link uses; injectable for tests. */
 export type LiveMicSocketFactory = (url: string) => WebSocket;
 
+/** The subset of MediaRecorder the link uses; injectable for tests. */
+export interface LiveMicRecorder {
+  readonly state: "inactive" | "recording" | "paused";
+  ondataavailable: ((event: { data: Blob }) => void) | null;
+  onstop: (() => void) | null;
+  onerror: ((event: unknown) => void) | null;
+  start(timeslice?: number): void;
+  stop(): void;
+}
+export type LiveMicRecorderFactory = (stream: MediaStream, options: MediaRecorderOptions) => LiveMicRecorder;
+
 export interface LiveMicLinkOptions {
   url: string;
   token: string;
-  sampleRate: number;
-  /** The server accepted the hello (first connect and every reconnect). */
+  /** Container announced in `hello` and recorded by every connection's MediaRecorder. */
+  format: LiveMicFormat;
+  /** A fresh post-limiter stream for one recorder (BroadcastAudioEngine.createIngestTap). */
+  createTap: () => IngestTap;
+  /** The server accepted the hello (first connect and every reconnect); the recorder is running. */
   onReady: () => void;
   /** The connection dropped after having been ready; the link is retrying. */
   onReconnecting: () => void;
   onStats: (stats: LiveMicStatsMessage) => void;
   onEnding: (message: LiveMicEndingMessage) => void;
-  /** A frame was dropped because the socket's send buffer was over its limit. */
+  /** The uplink fell behind (send buffer over LIVE_MIC_CLIENT_WATERMARK_BYTES); the link reconnects. */
   onBackpressure: () => void;
-  /** The link gave up (terminal close code, or no connection within the reconnect grace). `code` is null for the
-   * latter. Never called after `bye()`/`byeNow()`/`close()`. */
-  onTerminal: (code: number | null) => void;
+  /** The link gave up: terminal close code, no working connection within the reconnect grace (`code` null -- or
+   * 4500 when the encoder's decoder kept failing for this browser's audio), or the recorder could not be started
+   * (`code` null, `error` set). Never called after `bye()`/`byeNow()`/`close()`. */
+  onTerminal: (code: number | null, error?: Error) => void;
   /** Defaults to `new WebSocket(url)`. */
   createSocket?: LiveMicSocketFactory;
+  /** Defaults to `new MediaRecorder(stream, options)`. */
+  createRecorder?: LiveMicRecorderFactory;
 }
 
 const SOCKET_OPEN = 1;
@@ -315,22 +170,38 @@ export class LiveMicLink {
   private socket: WebSocket | null = null;
   private ready = false;
   private closing = false;
-  private seq = 0;
+  /** `bye()` is waiting for the recorder's final chunk: it is still sent although the link is closing. */
+  private flushing = false;
   private attempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
-  /** When the connection was lost (or the first attempt began); the reconnect grace counts from here. */
+  /**
+   * When the link last stopped carrying audio (the first attempt began, or a working connection was lost); the
+   * reconnect grace counts from here. Cleared only once the encoder reports audio from this link (`stats`), not by
+   * `ready`: a connection that is accepted again and again but never gets audio through (its decoder keeps dying,
+   * close code 4500) must still run out of grace.
+   */
   private unreachableSince: number | null = null;
-  private readonly maxBufferedBytes: number;
-  /** Frames captured while not ready, sent after the next `ready` (see pushFrame). */
-  private pending: ArrayBuffer[] = [];
-  private readonly maxPendingFrames = Math.ceil(LIVE_MIC_CLIENT_MAX_BUFFERED_MS / LIVE_MIC_FRAME_MS);
+  /** The last drop was the encoder's decoder failing (4500). */
+  private lastDropEncoderError = false;
+  /** The current connection's recorder and the tap it records (both belong to `socket`). */
+  private recorder: LiveMicRecorder | null = null;
+  private tap: IngestTap | null = null;
+  /** Chunks are converted (Blob -> ArrayBuffer) and sent strictly in recording order. */
+  private sendChain: Promise<void> = Promise.resolve();
+  private readonly mimeType: string;
   private readonly createSocket: LiveMicSocketFactory;
+  private readonly createRecorder: LiveMicRecorderFactory;
+  /** Binary chunks sent over the link's lifetime (for diagnostics/tests). */
+  chunksSent = 0;
 
   constructor(private readonly options: LiveMicLinkOptions) {
-    // Payload is 16-bit mono: sampleRate * 2 bytes per second of audio.
-    this.maxBufferedBytes = Math.round((options.sampleRate * 2 * LIVE_MIC_CLIENT_MAX_BUFFERED_MS) / 1000);
+    this.mimeType = liveMicMimeType(options.format);
     this.createSocket = options.createSocket ?? ((url) => new WebSocket(url));
+    this.createRecorder =
+      options.createRecorder ??
+      // MediaRecorder's handlers take a full BlobEvent; the link only reads `data`.
+      ((stream, recorderOptions) => new MediaRecorder(stream, recorderOptions) as unknown as LiveMicRecorder);
   }
 
   get isReady(): boolean {
@@ -344,53 +215,38 @@ export class LiveMicLink {
   }
 
   /**
-   * Sends one captured frame. The sequence number advances for every frame -- including ones dropped here -- so
-   * the server can see gaps. Frames captured while the link is not ready (the first handshake, or a reconnect
-   * after a network blip) are queued, up to LIVE_MIC_CLIENT_MAX_BUFFERED_MS of audio (oldest dropped first), and
-   * sent in order right after the next `ready`: a short blip then loses no audio -- the encoder's jitter buffer
-   * absorbs the catch-up burst -- instead of the words spoken while reconnecting.
+   * Graceful stop: stops the recorder, waits for its final chunk (at most LIVE_MIC_FLUSH_STOP_TIMEOUT_MS) and for the
+   * socket to send it, then sends `bye` and waits up to LIVE_MIC_BYE_CLOSE_TIMEOUT_MS for the server to close. So the
+   * words spoken up to the click are on air. Resolves true if the server closed in time; either way the link is
+   * closed afterwards and never reconnects. Keep the capture open until this resolves.
    */
-  pushFrame(pcm: Int16Array): void {
-    const seq = this.seq;
-    this.seq = (this.seq + 1) >>> 0;
-    if (this.closing) return;
-    const socket = this.socket;
-    if (!this.ready || !socket || socket.readyState !== SOCKET_OPEN) {
-      this.pending.push(encodeMicFrame(seq, pcm));
-      if (this.pending.length > this.maxPendingFrames) this.pending.shift();
-      return;
-    }
-    if (socket.bufferedAmount > this.maxBufferedBytes) {
-      this.options.onBackpressure();
-      return;
-    }
-    socket.send(encodeMicFrame(seq, pcm));
-  }
-
-  /**
-   * Graceful stop: sends `bye` (callers must have pushed their last frame already) and waits up to
-   * LIVE_MIC_BYE_CLOSE_TIMEOUT_MS for the server to close. Resolves true if the server closed in time; either way
-   * the link is closed afterwards and never reconnects.
-   */
-  bye(): Promise<boolean> {
-    if (this.closing) return Promise.resolve(false);
+  async bye(): Promise<boolean> {
+    if (this.closing) return false;
     this.closing = true;
     this.clearTimers();
     const socket = this.socket;
     if (!socket || socket.readyState !== SOCKET_OPEN || !this.ready) {
       this.close();
-      return Promise.resolve(false);
+      return false;
     }
     this.ready = false;
+    await this.flushRecorder(socket);
+    if (this.socket !== socket || socket.readyState !== SOCKET_OPEN) {
+      this.close();
+      return false;
+    }
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.close();
         resolve(false);
       }, LIVE_MIC_BYE_CLOSE_TIMEOUT_MS);
-      socket.onclose = () => {
+      socket.onclose = (event: CloseEvent) => {
         clearTimeout(timer);
         if (this.socket === socket) this.socket = null;
-        resolve(true);
+        // Only the encoder's own close proves it got the `bye` (1000) or had ended the session already (4008). Any
+        // other close (1006: the connection broke first) leaves the session in its reconnect grace, so the caller
+        // must end it through the api.
+        resolve(event.code === LIVE_MIC_CLOSE_CODES.normal || event.code === LIVE_MIC_CLOSE_CODES.sessionEnded);
       };
       try {
         socket.send(JSON.stringify({ type: "bye" }));
@@ -403,9 +259,9 @@ export class LiveMicLink {
   }
 
   /**
-   * Page-unload variant of `bye()`: queues `bye` and a normal close without waiting for anything. Returns true if
-   * the `bye` was queued on a ready socket (the encoder will end the session itself); false means the caller has to
-   * end the session another way.
+   * Page-unload variant of `bye()`: queues `bye` and a normal close without waiting for anything (the recorder's
+   * unsent last chunk is lost). Returns true if the `bye` was queued on a ready socket (the encoder will end the
+   * session itself); false means the caller has to end the session another way.
    */
   byeNow(): boolean {
     if (this.closing) return false;
@@ -427,8 +283,9 @@ export class LiveMicLink {
   /** Drops the connection immediately, without `bye` and without retrying. Idempotent. */
   close(code?: number): void {
     this.closing = true;
-    this.pending = [];
+    this.flushing = false;
     this.clearTimers();
+    this.stopRecorder();
     const socket = this.socket;
     this.socket = null;
     this.ready = false;
@@ -456,7 +313,7 @@ export class LiveMicLink {
           type: "hello",
           v: LIVE_MIC_PROTOCOL_VERSION,
           token: this.options.token,
-          sampleRate: this.options.sampleRate,
+          format: this.options.format,
         }),
       );
     };
@@ -468,18 +325,28 @@ export class LiveMicLink {
       if (!message) return;
       switch (message.type) {
         case "ready": {
-          if (this.ready) return;
+          if (this.ready || this.closing) return;
+          // The recorder starts only now: its first chunk carries the container header the encoder's fresh decoder
+          // needs (LiveSport lost it when the recorder started before the socket was ready).
+          try {
+            this.startRecorder(socket);
+          } catch (err) {
+            this.close();
+            this.options.onTerminal(null, err instanceof Error ? err : new Error("Couldn't start recording the microphone."));
+            return;
+          }
+          // `attempt` and `unreachableSince` are not reset here but when audio is confirmed (see "stats").
           this.ready = true;
-          this.attempt = 0;
-          this.unreachableSince = null;
-          // Audio captured while (re)connecting first, in capture order.
-          const queued = this.pending;
-          this.pending = [];
-          for (const message of queued) socket.send(message);
           this.options.onReady();
           break;
         }
         case "stats":
+          // The encoder has decoded audio of this session buffered or arriving: the link works. Only this resets the
+          // backoff and the grace -- being accepted (`ready`) is not enough.
+          if (this.ready && (message.bufferMs > 0 || message.levelDb > LIVE_MIC_LEVEL_FLOOR_DB)) {
+            this.attempt = 0;
+            this.unreachableSince = null;
+          }
           this.options.onStats(message);
           break;
         case "ending":
@@ -496,15 +363,122 @@ export class LiveMicLink {
     };
   }
 
+  private startRecorder(socket: WebSocket): void {
+    this.stopRecorder();
+    const tap = this.options.createTap();
+    let recorder: LiveMicRecorder;
+    try {
+      recorder = this.createRecorder(tap.stream, { mimeType: this.mimeType, audioBitsPerSecond: LIVE_MIC_OPUS_BITRATE });
+    } catch (err) {
+      tap.release();
+      throw err;
+    }
+    this.tap = tap;
+    this.recorder = recorder;
+    recorder.ondataavailable = (event) => this.queueChunk(recorder, socket, event.data);
+    recorder.onerror = () => {
+      // The recorder died (e.g. the tap's track ended): replace the connection, which starts a fresh recorder.
+      if (this.recorder === recorder && this.socket === socket && !this.closing) this.abandonSocket(socket);
+    };
+    try {
+      recorder.start(LIVE_MIC_TIMESLICE_MS);
+    } catch {
+      // Some platforms reject a timeslice; one chunk per requestData/stop is still better than nothing.
+      recorder.start();
+    }
+  }
+
+  private queueChunk(recorder: LiveMicRecorder, socket: WebSocket, data: Blob): void {
+    if (!data || data.size === 0) return;
+    this.sendChain = this.sendChain
+      .then(async () => {
+        const bytes = await data.arrayBuffer();
+        // A chunk of an older connection's recorder must never reach another socket (it has no container header).
+        if (this.recorder !== recorder || this.socket !== socket || socket.readyState !== SOCKET_OPEN) return;
+        if (!this.flushing && socket.bufferedAmount > LIVE_MIC_CLIENT_WATERMARK_BYTES) {
+          // The uplink fell behind. Dropping a mid-stream chunk would corrupt the container stream, and queueing
+          // more turns into ever-growing delay: start over on a fresh connection and recorder instead.
+          this.options.onBackpressure();
+          this.abandonSocket(socket);
+          return;
+        }
+        socket.send(bytes);
+        this.chunksSent++;
+      })
+      .catch(() => {
+        // A failed conversion/send loses this chunk only; a broken socket surfaces through its close event.
+      });
+  }
+
+  /** Stops the current recorder (its pending chunks are discarded) and releases its tap. Idempotent. */
+  private stopRecorder(): void {
+    const recorder = this.recorder;
+    const tap = this.tap;
+    this.recorder = null;
+    this.tap = null;
+    if (recorder) {
+      recorder.ondataavailable = null;
+      recorder.onerror = null;
+      recorder.onstop = null;
+      if (recorder.state !== "inactive") {
+        try {
+          recorder.stop();
+        } catch {
+          // Already stopped.
+        }
+      }
+    }
+    tap?.release();
+  }
+
+  /** Stops the recorder so it emits its final chunk, sends that chunk and lets the socket drain (all bounded). */
+  private async flushRecorder(socket: WebSocket): Promise<void> {
+    const recorder = this.recorder;
+    if (recorder && recorder.state !== "inactive") {
+      this.flushing = true;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, LIVE_MIC_FLUSH_STOP_TIMEOUT_MS);
+        recorder.onstop = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        try {
+          recorder.stop();
+        } catch {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      // `dataavailable` (the final chunk) fires before `stop`, so the chain already holds it.
+      await this.sendChain;
+      const started = Date.now();
+      while (
+        this.socket === socket &&
+        socket.readyState === SOCKET_OPEN &&
+        socket.bufferedAmount > 0 &&
+        Date.now() - started < BYE_DRAIN_TIMEOUT_MS
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, BYE_DRAIN_POLL_MS));
+      }
+      this.flushing = false;
+    }
+    this.stopRecorder();
+  }
+
+  /** Gives up on `socket` (its own close event is ignored) and retries like any other drop. */
+  private abandonSocket(socket: WebSocket): void {
+    if (this.socket !== socket) return;
+    this.socket = null;
+    detachAndClose(socket);
+    this.handleDrop(null);
+  }
+
   private armSilenceTimer(socket: WebSocket): void {
     if (this.silenceTimer) clearTimeout(this.silenceTimer);
     this.silenceTimer = setTimeout(() => {
       this.silenceTimer = null;
-      if (this.socket !== socket) return;
-      // Dead path: abandon this socket (its own close event is ignored) and retry like any other drop.
-      this.socket = null;
-      detachAndClose(socket);
-      this.handleDrop(null);
+      // Dead path: replace it.
+      this.abandonSocket(socket);
     }, LIVE_MIC_LINK_SILENCE_TIMEOUT_MS);
   }
 
@@ -514,20 +488,26 @@ export class LiveMicLink {
     if (this.silenceTimer) clearTimeout(this.silenceTimer);
     this.silenceTimer = null;
     if (this.closing) return;
+    // The next connection records with a fresh recorder (and so a fresh container stream).
+    this.stopRecorder();
     if (code !== null && isTerminalLiveMicCloseCode(code)) {
       this.closing = true;
       this.options.onTerminal(code);
       return;
     }
+    if (code !== null) this.lastDropEncoderError = code === LIVE_MIC_CLOSE_CODES.encoderError;
     if (this.unreachableSince === null) this.unreachableSince = Date.now();
     if (Date.now() - this.unreachableSince >= LIVE_MIC_RECONNECT_GRACE_MS) {
       this.closing = true;
-      this.options.onTerminal(null);
+      // Accepted every time but never any audio through, and the decoder failed last: say so, not "unreachable".
+      this.options.onTerminal(this.lastDropEncoderError ? LIVE_MIC_CLOSE_CODES.encoderError : null);
       return;
     }
     if (wasReady) this.options.onReconnecting();
-    // The first retry is immediate (a dropped TCP connection or a restarted proxy is usually reachable again at
-    // once, and every 20 ms of delay is a frame to catch up); then MIN, 2 x MIN, ... capped at MAX.
+    // The first retry after a working connection is immediate (a dropped TCP connection, a restarted proxy or a
+    // crashed decoder is usually ready again at once); then MIN, 2 x MIN, ... capped at MAX. A connection that never
+    // carried audio does not reset the backoff -- also not when it ended with 4500: a decoder that dies on every
+    // attempt would otherwise be respawned in a zero-delay loop.
     const delay =
       this.attempt === 0
         ? 0

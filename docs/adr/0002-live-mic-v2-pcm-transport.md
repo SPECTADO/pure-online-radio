@@ -4,10 +4,19 @@ spoor_id: ca48dc5b-6063-445a-84fa-4c36b08cb3fa
 # ADR-0002: Live mic v2 — raw PCM transport, encoder-owned sessions
 
 - **Date:** 2026-12-05
-- **Status:** Accepted (pending owner review)
+- **Status:** Accepted (pending owner review); superseded in part by [ADR-0007](0007-live-mic-v3-opus-chunks-per-connection-decoder.md) (see below)
 - **Deciders:** Claude (agent, multi-agent implement/review workflow), requested by Ladislav Soukup, who granted a
   free hand to replace the transport and asked for no v1 backward compatibility
 - **Supersedes:** ADR-0001 decision 1 entirely, and the `wsUrl` / `live.ended` parts of decision 3
+
+> **Superseded in part by ADR-0007 (2026-12-06).** Replaced: decision 1 (raw PCM, no codec, no ffmpeg), the frame header
+> and `sampleRate` in decision 2's hello (now `v:3` with `format`), decision 3 (adaptive jitter buffer, Hermite
+> resampler, drift compensation, backlog shedding; now a fixed playout buffer), and amendments 1-3 as far as they
+> concern that buffer: the replay queue (3), the jitter estimate (2) and the draining-tail rule (1, now a splice
+> between decoders). The "Uplink is ~768 kbit/s", "Latency ~220 ms" and "resampler has no anti-alias filter"
+> consequences no longer apply. Still in force: the URL without a token, hello/ready, close codes 4001/4008/4009,
+> decisions 4-8 (limiter and duck, encoder-owned session state, persisted music volume, panel store, browser
+> processing off) and amendments 4 (peak limiter, now in `micLimiterWorklet.js`), 5 and 6.
 
 ## Context
 

@@ -1,6 +1,7 @@
 import type { RelayCancelCommand, RelayStartCommand, RelayStopCommand } from "@spectado/shared-types";
 import type { Mixer } from "../core/mixer.js";
 import type { StatusPublisher } from "../nats/statusPublisher.js";
+import type { MonitorStateTracker } from "../nats/monitorState.js";
 import type { Logger } from "../util/logger.js";
 import type { QueueController } from "./queueController.js";
 import { RelaySource } from "../sources/relaySource.js";
@@ -25,6 +26,7 @@ export class RelayController {
     private readonly mixer: Mixer,
     private readonly queueController: QueueController,
     private readonly statusPublisher: StatusPublisher,
+    private readonly monitor: MonitorStateTracker,
     private readonly logger: Logger,
   ) {}
 
@@ -46,9 +48,11 @@ export class RelayController {
 
     this.current = { relayId: command.relayId, source };
     this.mixer.setPrimarySource(source, "relay");
+    const mountedAt = new Date();
+    this.monitor.setRelay(command.relayId, command.name, mountedAt);
     this.logger.info({ relayId: command.relayId, url: command.url }, "relay mounted as primary source");
 
-    const ts = new Date().toISOString();
+    const ts = mountedAt.toISOString();
     this.statusPublisher.publishNowPlaying({
       ts,
       trackId: null,
@@ -80,6 +84,9 @@ export class RelayController {
   private finishRelay(relayId: string, reason: "stopped" | "failed"): void {
     if (this.current?.relayId !== relayId) return;
     this.teardownCurrent();
+    // The relay is gone from the bus; whatever the queue mounts next (asynchronously, after a fetch) is reported
+    // by QueueController.
+    this.monitor.setSilence();
     this.logger.info({ relayId, reason }, "relay ended; resuming queue");
     this.queueController.resumeAfterRelay();
     this.statusPublisher.publishRelayEnded({ ts: new Date().toISOString(), relayId, reason });

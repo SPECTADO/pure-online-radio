@@ -1,5 +1,7 @@
 import { useLiveMicStore, isBroadcastingPhase, MIC_GAIN_MAX, type LiveMicPhase } from "../lib/liveMicStore";
 import { useAudioInputDevices } from "../lib/useAudioInputDevices";
+import { LIVE_MIC_TIMESLICE_MS } from "@spectado/shared-types";
+import { describeLiveMicFormat } from "../lib/liveMicBroadcast";
 import { useTimeFormat } from "../lib/useTimeFormat";
 import { formatTimeOfDay } from "../lib/format";
 import { LevelMeter } from "./LevelMeter";
@@ -92,6 +94,7 @@ export function LiveMicControls() {
   const micGain = useLiveMicStore((s) => s.micGain);
   const voiceProcessing = useLiveMicStore((s) => s.voiceProcessing);
   const musicVolume = useLiveMicStore((s) => s.musicVolume);
+  const format = useLiveMicStore((s) => s.format);
   const { goLive, stopAny, startTest, stopTest, setDeviceId, setMicGain, setVoiceProcessing, setMusicVolume } =
     useLiveMicStore.getState();
 
@@ -101,13 +104,9 @@ export function LiveMicControls() {
   const deviceLocked = broadcasting || phase === "stopping";
   const canTest = phase === "idle" || phase === "error" || testing;
 
+  // An open mic (a running test, or the header monitor's "hear my mic") follows the new selection at once.
   function handleDeviceChange(next: string): void {
     setDeviceId(next || undefined);
-    // A running mic test follows the new selection.
-    if (testing) {
-      stopTest();
-      void startTest();
-    }
   }
 
   return (
@@ -237,13 +236,25 @@ export function LiveMicControls() {
       )}
       {weakConnection && (
         <div className="rounded-md bg-yellow-50 px-3 py-2 text-sm text-yellow-800">
-          Weak connection: your audio isn't reaching the encoder steadily, so listeners may hear gaps.
+          Weak connection: your audio isn't reaching the encoder steadily, so listeners may hear short gaps while it
+          reconnects.
         </div>
       )}
-      {broadcasting && stats && (
+      {broadcasting && (format || stats) && (
         <p className="text-xs tabular-nums text-slate-400">
-          Encoder buffer {Math.round(stats.bufferMs)} ms (target {Math.round(stats.targetMs)} ms) · underruns{" "}
-          {stats.underruns}
+          {format && (
+            <>
+              Sending {describeLiveMicFormat(format)} in {LIVE_MIC_TIMESLICE_MS / 1000} s chunks -- your voice reaches the
+              mix about 3 s later, plus the stream delay for listeners
+            </>
+          )}
+          {format && stats && " · "}
+          {stats && (
+            <>
+              Encoder buffer {Math.round(stats.bufferMs)} ms (hold {Math.round(stats.targetMs)} ms) · underruns{" "}
+              {stats.underruns}
+            </>
+          )}
         </p>
       )}
     </div>

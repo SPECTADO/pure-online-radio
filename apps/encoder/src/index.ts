@@ -10,6 +10,7 @@ import { LowLatencyEncoder } from "./process/llHlsEncoder.js";
 import { NatsClient } from "./nats/natsClient.js";
 import { startCommandRouter } from "./nats/commandRouter.js";
 import { StatusPublisher } from "./nats/statusPublisher.js";
+import { MonitorStateTracker, monitorMicFromLiveState } from "./nats/monitorState.js";
 import { HealthMonitor } from "./health/healthMonitor.js";
 import { ApiClient, DEFAULT_STREAM_SETTINGS } from "./api/apiClient.js";
 import { QueueController } from "./controllers/queueController.js";
@@ -77,23 +78,34 @@ async function main(): Promise<void> {
   // the controller ends sockets through the server and publishes live.state through statusPublisher. ---
   const liveMicServer = new LiveMicServer({ port: config.liveMicWsPort, logger });
   let liveMicController: LiveMicController | null = null;
-  const statusPublisher = new StatusPublisher(natsClient, healthMonitor, mixer, logger, config.hlsOutputDir, () =>
-    liveMicController ? liveMicController.snapshot() : { session: null, musicVolume: mixer.musicVolume },
-  );
+  const getLiveState = () =>
+    liveMicController ? liveMicController.snapshot() : { session: null, musicVolume: mixer.musicVolume };
+  const statusPublisher = new StatusPublisher(natsClient, healthMonitor, mixer, logger, config.hlsOutputDir, getLiveState);
+  // --- realtime monitor: the resolved mix state for the control panel (status.monitor), re-sent on every
+  // heartbeat tick, on every live-mic change and whenever the mixer's mic duck engages or releases ---
+  const monitorState = new MonitorStateTracker({
+    publish: (state) => statusPublisher.publishMonitor(state),
+    readMic: () => monitorMicFromLiveState(getLiveState(), mixer.micDuckEngaged),
+    logger,
+  });
+  mixer.onMicDuckChange = () => monitorState.republish();
   liveMicController = new LiveMicController({
     mixer,
     server: liveMicServer,
-    publishState: (snapshot) => statusPublisher.publishLiveState(snapshot),
+    publishState: (snapshot) => {
+      statusPublisher.publishLiveState(snapshot);
+      monitorState.republish();
+    },
     logger,
   });
   liveMicServer.setHandler(liveMicController);
-  const heartbeatTimer = statusPublisher.startHeartbeatLoop(config.heartbeatIntervalMs);
+  const heartbeatTimer = statusPublisher.startHeartbeatLoop(config.heartbeatIntervalMs, () => monitorState.republish());
 
   // --- playback queue: real ffmpeg-decoded audio, one queue item after
   // another, falling back to silence when the queue empties ---
-  const queueController = new QueueController(mixer, apiClient, statusPublisher, logger);
-  const jingleController = new JingleController(mixer, statusPublisher, logger);
-  const relayController = new RelayController(mixer, queueController, statusPublisher, logger);
+  const queueController = new QueueController(mixer, apiClient, statusPublisher, monitorState, logger);
+  const jingleController = new JingleController(mixer, statusPublisher, monitorState, logger);
+  const relayController = new RelayController(mixer, queueController, statusPublisher, monitorState, logger);
 
   startCommandRouter(natsClient, logger, { queueController, jingleController, relayController, liveMicController });
   queueController.start();

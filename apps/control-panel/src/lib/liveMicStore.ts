@@ -12,8 +12,13 @@
  *    and `error`.
  *
  * Go-live order: microphone and audio graph first (permission/device errors surface before any server state exists),
- * then POST /live-mic/session, then the websocket hello/ready. Every await in that chain is followed by a
- * cancellation check, so a stop issued mid-start can never leave a capture, socket or server session behind.
+ * then POST /live-mic/session, then the websocket hello/ready (the link starts its MediaRecorder only after `ready`).
+ * Every await in that chain is followed by a cancellation check, so a stop issued mid-start can never leave a
+ * capture hold, socket or server session behind.
+ *
+ * The microphone itself belongs to the shared BroadcastAudioEngine (audio/broadcastAudioEngine.ts). This store holds
+ * it under the MIC_HOLDER name while testing or broadcasting; the header monitor may hold the same capture at the
+ * same time, so releasing ours never closes a microphone the monitor still uses (and vice versa).
  */
 import { create } from "zustand";
 import {
@@ -26,6 +31,7 @@ import {
   LiveMicConflictSchema,
   LiveStateStatusSchema,
   NATS_SUBJECTS,
+  type LiveMicFormat,
   type LiveMicSessionDTO,
   type LiveMicStateDTO,
   type LiveMicStatsMessage,
@@ -33,13 +39,20 @@ import {
 import { ApiError, apiClient, apiUrl } from "./apiClient";
 import { natsClient } from "./natsClient";
 import { notifyAudioPermissionGranted } from "./useAudioInputDevices";
+import { getBroadcastEngine, type BroadcastAudioEngine } from "./audio/broadcastAudioEngine";
+import {
+  MIC_GAIN_MAX,
+  loadMicPreferences,
+  saveMicDeviceId,
+  saveMicGain,
+  saveVoiceProcessing,
+} from "./audio/micPreferences";
 import {
   LiveMicLink,
-  MIC_GAIN_MAX,
-  MicCapture,
   describeCaptureError,
   liveMicSocketUrl,
   liveMicUnsupportedReason,
+  pickLiveMicFormat,
 } from "./liveMicBroadcast";
 
 export type LiveMicPhase =
@@ -75,12 +88,14 @@ interface LiveMicStoreState {
   levelDb: number;
   /** True for ~1.5 s after the input clipped. */
   clipping: boolean;
-  /** The uplink recently failed to keep up: frames dropped client-side, or the encoder ran out of our audio. */
+  /** The uplink recently failed to keep up: a backpressure reconnect, or the encoder ran out of our audio. */
   weakConnection: boolean;
   /** The browser/OS muted the input track. */
   inputMuted: boolean;
   /** The AudioContext is not running (tab suspended/interrupted) so no audio is being captured. */
   captureSuspended: boolean;
+  /** Container/codec the local broadcast records (set while connecting/broadcasting). */
+  format: LiveMicFormat | null;
   /** Persisted preferences. */
   deviceId: string | undefined;
   /** Linear mic gain, 0..MIC_GAIN_MAX. */
@@ -105,41 +120,14 @@ interface LiveMicStoreState {
 
 export { MIC_GAIN_MAX };
 
-const STORAGE_KEYS = {
-  deviceId: "spectado.liveMic.deviceId",
-  micGain: "spectado.liveMic.micGain",
-  voiceProcessing: "spectado.liveMic.voiceProcessing",
-} as const;
+/** Name of this store's hold on the shared engine's capture (see BroadcastAudioEngine.acquireInput). */
+export const MIC_HOLDER = "live-mic";
 
 const MUSIC_VOLUME_DEBOUNCE_MS = 300;
 const MUSIC_VOLUME_ERROR = "Couldn't update the music volume.";
-const LEVEL_COMMIT_INTERVAL_MS = 66;
 const CLIP_HOLD_MS = 1500;
-/** Pause between closing the capture graph and sending `bye`, so frames already in flight from the worklet are sent. */
-const LAST_FRAME_FLUSH_MS = 60;
-
-function readStorage(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function writeStorage(key: string, value: string | undefined): void {
-  try {
-    if (value === undefined) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
-  } catch {
-    // Preferences just won't persist (private mode / storage disabled).
-  }
-}
-
-function loadMicGain(): number {
-  const stored = readStorage(STORAGE_KEYS.micGain);
-  const raw = stored === null || stored === "" ? NaN : Number(stored);
-  return Number.isFinite(raw) && raw >= 0 && raw <= MIC_GAIN_MAX ? raw : 1;
-}
+const AUDIO_SUSPENDED_ERROR =
+  "The browser has paused audio for this page, so nothing would be sent. Click anywhere on the page and go on air again.";
 
 function peakToDb(peak: number): number {
   return peak <= 0 ? LIVE_MIC_LEVEL_FLOOR_DB : Math.max(LIVE_MIC_LEVEL_FLOOR_DB, 20 * Math.log10(peak));
@@ -147,15 +135,14 @@ function peakToDb(peak: number): number {
 
 // --- module state (not reactive) ---------------------------------------------------------------------------------
 
-let capture: MicCapture | null = null;
 let link: LiveMicLink | null = null;
+/** The engine's events are wired to this store once, on first use. */
+let engineWired = false;
 /** Bumped by every start/stop; an async start that finds it changed has been cancelled. */
 let runId = 0;
 /** The most recent `ending.reason` the encoder sent for the local session. */
 let endingReason: string | null = null;
 
-let meterPeak = 0;
-let meterLastCommit = 0;
 let clipTimer: ReturnType<typeof setTimeout> | null = null;
 let weakTimer: ReturnType<typeof setTimeout> | null = null;
 let musicTimer: ReturnType<typeof setTimeout> | null = null;
@@ -171,24 +158,18 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
   // --- meter ---
 
   function resetMeter(): void {
-    meterPeak = 0;
     if (clipTimer) clearTimeout(clipTimer);
     if (weakTimer) clearTimeout(weakTimer);
     clipTimer = weakTimer = null;
     set({ levelDb: LIVE_MIC_LEVEL_FLOOR_DB, clipping: false, weakConnection: false, inputMuted: false, captureSuspended: false });
   }
 
-  function handleFrame(pcm: ArrayBuffer, peak: number): void {
-    link?.pushFrame(new Int16Array(pcm));
-
-    if (peak > meterPeak) meterPeak = peak;
-    const now = performance.now();
-    if (now - meterLastCommit < LEVEL_COMMIT_INTERVAL_MS) return;
-    meterLastCommit = now;
-    const clipped = meterPeak >= 0.999;
-    set({ levelDb: peakToDb(meterPeak) });
-    meterPeak = 0;
-    if (clipped) {
+  /** The limiter worklet's pre-limit peak, ~15 times per second (it already does the meter's peak-hold). */
+  function handleLevel(peak: number): void {
+    const phase = get().phase;
+    if (phase !== "testing" && !isBroadcastingPhase(phase)) return;
+    set({ levelDb: peakToDb(peak) });
+    if (peak >= 0.999) {
       set({ clipping: true });
       if (clipTimer) clearTimeout(clipTimer);
       clipTimer = setTimeout(() => set({ clipping: false }), CLIP_HOLD_MS);
@@ -203,29 +184,60 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
 
   // --- capture ---
 
-  async function openCapture(): Promise<MicCapture> {
-    const { deviceId, voiceProcessing, micGain } = get();
-    const opened = await MicCapture.open({
-      deviceId,
-      voiceProcessing,
-      gain: micGain,
-      onFrame: handleFrame,
-      onTrackEnded: () => handleCaptureLost("The microphone stopped delivering audio (disconnected?)."),
-      onMuteChange: (muted) => set({ inputMuted: muted }),
-      // MicCapture itself keeps trying to resume a suspended/interrupted context; this only drives the warning.
-      onContextStateChange: (state) => set({ captureSuspended: state !== "running" }),
+  function wireEngine(engine: BroadcastAudioEngine): void {
+    if (engineWired) return;
+    engineWired = true;
+    engine.on("level", ({ peak }) => {
+      if (engine.hasHold(MIC_HOLDER)) handleLevel(peak);
     });
-    notifyAudioPermissionGranted();
-    if (opened.deviceFellBack) {
-      writeStorage(STORAGE_KEYS.deviceId, undefined);
-      set({ deviceId: undefined });
-    }
-    return opened;
+    engine.on("input", (detail) => {
+      if (!engine.hasHold(MIC_HOLDER)) return;
+      set({ inputMuted: detail.muted });
+      if (detail.error?.name === "TrackEndedError") {
+        handleCaptureLost("The microphone stopped delivering audio (disconnected?).");
+      } else if (detail.error && detail.active && get().phase === "testing") {
+        // A device switch failed; the previous microphone is still live.
+        set({ error: describeCaptureError(detail.error) });
+      }
+    });
+    engine.on("state", ({ state }) => {
+      if (!engine.hasHold(MIC_HOLDER)) return;
+      set({ captureSuspended: state !== "running" && state !== "closed" });
+      // Browsers suspend/interrupt contexts (OS audio session taken by a call, device change); try to continue.
+      if (state !== "running" && state !== "closed") void engine.resume();
+    });
   }
 
+  /**
+   * Takes this store's hold on the shared capture (opening the microphone unless the monitor already has it open)
+   * and waits for the limiter insert. Throws the capture error; the caller's cancellation check decides whether it
+   * still matters.
+   */
+  async function openCapture(): Promise<void> {
+    const engine = getBroadcastEngine();
+    wireEngine(engine);
+    // An open capture (the header monitor's) is joined as it is: the device picker switches it live, so it already is
+    // the selected device -- or the system default the engine fell back to, which must not trigger a re-open.
+    const ok = await engine.acquireInput(MIC_HOLDER, engine.hasInput ? engine.deviceId : (get().deviceId ?? ""));
+    if (!ok) throw engine.inputError ?? new Error("Couldn't open the microphone.");
+    notifyAudioPermissionGranted();
+    if (engine.deviceFellBack && get().deviceId !== undefined) {
+      saveMicDeviceId(undefined);
+      set({ deviceId: undefined });
+    }
+    if (!(await engine.ensureInsertReady())) {
+      throw engine.insertError ?? new Error("Couldn't set up the microphone's audio processing.");
+    }
+    set({ inputMuted: engine.inputMuted, captureSuspended: engine.contextState !== "running" });
+    // Best effort for a mic test (the click's user activation usually still holds); going live insists on it.
+    void engine.resume().then((state) => {
+      if (engine.hasHold(MIC_HOLDER)) set({ captureSuspended: state !== "running" });
+    });
+  }
+
+  /** Drops this store's hold; the engine closes the microphone unless the header monitor still holds it. */
   function releaseCapture(): void {
-    capture?.close();
-    capture = null;
+    getBroadcastEngine().releaseHold(MIC_HOLDER);
   }
 
   /** The input vanished underneath an active capture/broadcast: end it and say why. */
@@ -281,7 +293,13 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     link?.close();
     link = null;
     resetMeter();
-    set({ phase: options.error ? "error" : "idle", error: options.error, localSessionId: null, stats: null });
+    set({
+      phase: options.error ? "error" : "idle",
+      error: options.error,
+      localSessionId: null,
+      stats: null,
+      format: null,
+    });
     const server = get().server;
     if (options.forgetServerSession && sessionId && server?.session?.sessionId === sessionId) {
       set({ server: { ...server, session: null } });
@@ -298,7 +316,10 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     }
   }
 
-  function describeTerminal(code: number | null): { message: string | null; notifyServer: boolean } {
+  function describeTerminal(code: number | null, error?: Error): { message: string | null; notifyServer: boolean } {
+    if (error) {
+      return { message: `Couldn't start recording the microphone: ${error.message}`, notifyServer: true };
+    }
     if (code === null) {
       return { message: "Lost the connection to the encoder; the broadcast was ended.", notifyServer: true };
     }
@@ -311,6 +332,13 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     }
     if (code === 4009) {
       return { message: "The live-mic connection was replaced by a newer one.", notifyServer: false };
+    }
+    if (code === 4400 || code === 4500) {
+      // 4400: not a container the encoder accepts. 4500 here: its decoder kept failing until the link gave up.
+      return {
+        message: "The encoder couldn't decode the audio this browser recorded. Try going on air again, or use another browser.",
+        notifyServer: true,
+      };
     }
     switch (endingReason) {
       case LIVE_MIC_ENDING_REASONS.takenOver:
@@ -338,14 +366,11 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     try {
       const unsupported = liveMicUnsupportedReason();
       if (unsupported) throw new Error(unsupported);
-      const opened = await openCapture();
-      if (run !== runId) {
-        opened.close();
-        return;
-      }
-      capture = opened;
+      // A stop (or a go-live that takes this capture over) meanwhile bumped runId; whoever did that owns the hold.
+      await openCapture();
     } catch (err) {
       if (run !== runId) return;
+      releaseCapture();
       set({ phase: "error", error: describeCaptureError(err) });
     }
   }
@@ -371,18 +396,22 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
       const unsupported = liveMicUnsupportedReason();
       if (unsupported) throw new Error(unsupported);
 
-      // Reuse the capture of a running mic test; otherwise open the mic now (before any server state exists).
-      if (!capture) {
-        const opened = await openCapture();
-        if (cancelled()) {
-          opened.close();
-          return;
-        }
-        capture = opened;
-      }
-      const sampleRate = Math.round(capture.sampleRate);
+      const picked = pickLiveMicFormat();
+      if (!picked) throw new Error("This browser can't record Opus audio, which live mic needs.");
 
-      set({ phase: "connecting" });
+      // Reuses the capture of a running mic test or of the header monitor; otherwise opens the mic now (before any
+      // server state exists).
+      await openCapture();
+      if (cancelled()) return;
+      // A suspended context would record silence while the panel shows ON AIR.
+      const engine = getBroadcastEngine();
+      if (!(await engine.ensureRunning())) {
+        if (cancelled()) return;
+        throw new Error(AUDIO_SUSPENDED_ERROR);
+      }
+      if (cancelled()) return;
+
+      set({ phase: "connecting", format: picked.format });
       session = await apiClient.post<LiveMicSessionDTO>(
         "/live-mic/session",
         options?.takeOver ? { takeOver: true } : {},
@@ -396,7 +425,8 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
       const newLink = new LiveMicLink({
         url: liveMicSocketUrl(session.wsPath),
         token: session.token,
-        sampleRate,
+        format: picked.format,
+        createTap: () => engine.createIngestTap(),
         onReady: () => {
           if (link === newLink && isBroadcastingPhase(get().phase)) set({ phase: "live" });
         },
@@ -405,7 +435,7 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
         },
         onStats: (stats) => {
           if (link !== newLink) return;
-          // Chrome keeps bufferedAmount ~0 even while TCP is stalled, so client-side drops rarely flag a weak
+          // Chrome keeps bufferedAmount ~0 even while TCP is stalled, so backpressure reconnects rarely flag a weak
           // uplink; the encoder running out of our audio (a new underrun) is the reliable signal.
           const prev = get().stats;
           if (prev && stats.underruns > prev.underruns) markWeakConnection();
@@ -415,9 +445,9 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
           if (link === newLink) endingReason = message.reason;
         },
         onBackpressure: markWeakConnection,
-        onTerminal: (code) => {
+        onTerminal: (code, error) => {
           if (link !== newLink) return;
-          const { message, notifyServer } = describeTerminal(code);
+          const { message, notifyServer } = describeTerminal(code, error);
           // Gave up after the reconnect grace: the encoder's own grace (the same length) has ended or is ending
           // the session, but while offline this tab hears no update -- don't keep showing it as on air.
           void endLocalBroadcast({ error: message, notifyServer, forgetServerSession: code === null });
@@ -434,7 +464,7 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
       link?.close();
       link = null;
       resetMeter();
-      set({ phase: "error", error: describeStartError(err), localSessionId: null });
+      set({ phase: "error", error: describeStartError(err), localSessionId: null, format: null });
       // A 409 means our picture of who is on air was stale: fetch it so the banner offers Stop/Take over now.
       if (err instanceof ApiError && err.status === 409) void refreshServerState();
       if (session) await stopSessionQuietly(session.sessionId);
@@ -472,14 +502,10 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     runId++; // cancels a start that is still awaiting the mic or the session POST
     set({ phase: "stopping", error: null });
 
-    // Keep capturing a moment longer so the words spoken up to the click (and the frame the worklet is filling)
-    // reach the socket, then release the mic and say goodbye after the last frame.
+    // `bye` first flushes the recorder's last chunk (the words spoken up to the click), so the capture stays open
+    // until it resolves.
     let closedCleanly = false;
-    if (activeLink?.isReady) {
-      await new Promise((resolve) => setTimeout(resolve, LAST_FRAME_FLUSH_MS));
-      releaseCapture();
-      closedCleanly = await activeLink.bye();
-    }
+    if (activeLink?.isReady) closedCleanly = await activeLink.bye();
     releaseCapture();
     activeLink?.close();
     if (link === activeLink) link = null;
@@ -488,7 +514,7 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     if (sessionId && !closedCleanly) await stopSessionQuietly(sessionId);
 
     resetMeter();
-    set({ phase: "idle", localSessionId: null, stats: null });
+    set({ phase: "idle", localSessionId: null, stats: null, format: null });
     void refreshServerState();
   }
 
@@ -519,9 +545,8 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     weakConnection: false,
     inputMuted: false,
     captureSuspended: false,
-    deviceId: readStorage(STORAGE_KEYS.deviceId) || undefined,
-    micGain: loadMicGain(),
-    voiceProcessing: readStorage(STORAGE_KEYS.voiceProcessing) !== "false",
+    format: null,
+    ...loadMicPreferences(),
     musicVolume: LIVE_MIC_DEFAULT_MUSIC_VOLUME,
 
     init: () => {
@@ -602,17 +627,32 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     stopAny,
 
     setDeviceId: (deviceId) => {
-      writeStorage(STORAGE_KEYS.deviceId, deviceId);
-      set({ deviceId });
+      saveMicDeviceId(deviceId);
+      set({ deviceId, error: null });
+      const engine = getBroadcastEngine();
+      // An open capture (mic test or header monitor) follows the selection at once, crossfaded; otherwise the next
+      // open uses it. The controls don't offer a change while broadcasting.
+      if (engine.hasInput) {
+        void engine.setInputDevice(deviceId ?? "").then((ok) => {
+          // A failed switch keeps the previous microphone live, and the engine's selection went back to it: the
+          // picker and the saved choice follow, so they show the microphone that is actually open (and the next
+          // go-live or "hear my mic" joins it instead of retrying the device that could not be opened).
+          if (ok || !engine.hasInput || get().deviceId !== deviceId) return;
+          const live = engine.deviceId || undefined;
+          if (live === deviceId) return;
+          saveMicDeviceId(live);
+          set({ deviceId: live, error: engine.inputError ? describeCaptureError(engine.inputError) : get().error });
+        });
+      } else engine.deviceId = deviceId ?? "";
     },
     setMicGain: (gain) => {
-      writeStorage(STORAGE_KEYS.micGain, String(gain));
-      capture?.setGain(gain);
+      saveMicGain(gain);
+      getBroadcastEngine().setMicVolume(gain);
       set({ micGain: gain });
     },
     setVoiceProcessing: (enabled) => {
-      writeStorage(STORAGE_KEYS.voiceProcessing, String(enabled));
-      capture?.setVoiceProcessing(enabled);
+      saveVoiceProcessing(enabled);
+      getBroadcastEngine().setVoiceProcessing(enabled);
       set({ voiceProcessing: enabled });
     },
     setMusicVolume: (volume) => {

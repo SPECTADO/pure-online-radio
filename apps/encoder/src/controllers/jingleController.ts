@@ -1,6 +1,7 @@
 import type { JinglePlayCommand, JingleStopCommand } from "@spectado/shared-types";
 import type { Mixer } from "../core/mixer.js";
 import type { StatusPublisher } from "../nats/statusPublisher.js";
+import type { MonitorStateTracker } from "../nats/monitorState.js";
 import type { Logger } from "../util/logger.js";
 import { JingleSource } from "../sources/jingleSource.js";
 
@@ -21,6 +22,7 @@ export class JingleController {
   constructor(
     private readonly mixer: Mixer,
     private readonly statusPublisher: StatusPublisher,
+    private readonly monitor: MonitorStateTracker,
     private readonly logger: Logger,
   ) {}
 
@@ -32,6 +34,7 @@ export class JingleController {
       if (this.current?.source !== source) return;
       this.teardownCurrent();
       this.mixer.clearJingleSource();
+      this.monitor.setJingle(null);
       this.statusPublisher.publishJingleEnded({ ts: new Date().toISOString(), jingleId: command.jingleId });
     };
     source.once("ended", finish);
@@ -43,10 +46,12 @@ export class JingleController {
 
     this.current = { source, jingleId: command.jingleId, backstop };
     this.mixer.setJingleSource(source, source.buildGainEnvelope(), command.duckDb);
+    const mountedAt = new Date();
+    this.monitor.setJingle(command, mountedAt);
     this.logger.info({ jingleId: command.jingleId }, "jingle overlay mounted");
 
     this.statusPublisher.publishJingleStarted({
-      ts: new Date().toISOString(),
+      ts: mountedAt.toISOString(),
       jingleId: command.jingleId,
       title: command.title,
       durationMs: command.durationMs,
@@ -58,6 +63,7 @@ export class JingleController {
     const { jingleId } = this.current;
     this.teardownCurrent();
     this.mixer.clearJingleSource();
+    this.monitor.setJingle(null);
     this.statusPublisher.publishJingleEnded({ ts: new Date().toISOString(), jingleId });
   }
 

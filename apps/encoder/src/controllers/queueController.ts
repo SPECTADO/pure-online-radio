@@ -10,6 +10,7 @@ import type { Source } from "../core/types.js";
 import { EqualPowerFadeInEnvelope, EqualPowerFadeOutEnvelope } from "../core/crossfadeEnvelope.js";
 import type { ApiClient } from "../api/apiClient.js";
 import type { StatusPublisher } from "../nats/statusPublisher.js";
+import type { MonitorStateTracker } from "../nats/monitorState.js";
 import type { Logger } from "../util/logger.js";
 import { QueueSource } from "../sources/queueSource.js";
 import { SilenceSource } from "../sources/silenceSource.js";
@@ -98,6 +99,7 @@ export class QueueController {
     private readonly mixer: Mixer,
     private readonly apiClient: ApiClient,
     private readonly statusPublisher: StatusPublisher,
+    private readonly monitor: MonitorStateTracker,
     private readonly logger: Logger,
   ) {}
 
@@ -125,6 +127,8 @@ export class QueueController {
   suspendForRelay(): void {
     this.suspendedForRelay = true;
     this.teardownActivePlayback();
+    // No monitor update here: RelayController reports the relay mount right after, and a "silence" in
+    // between would only make the panel tear its decks down for a moment.
   }
 
   /**
@@ -283,7 +287,9 @@ export class QueueController {
     const startOffsetMs = isSongDirective(directive) ? directive.mixInPointMs : 0;
     const source = new QueueSource(directive, this.logger, startOffsetMs);
     this.mixer.setPrimarySource(source, "track");
-    this.activateTrack(source, directive, previousTrackId, reason);
+    const mountedAt = new Date();
+    this.monitor.setTrack(directive, mountedAt, { startOffsetMs, fadeInMs: 0, outgoing: null });
+    this.activateTrack(source, directive, previousTrackId, reason, mountedAt);
   }
 
   /** What's actually audible on the primary slot right now, detached from the
@@ -319,6 +325,17 @@ export class QueueController {
       new EqualPowerFadeInEnvelope(incomingDirective.mixInDurationMs),
     );
     this.mixer.setPrimarySource(transitionSource, "track");
+    const mountedAt = new Date();
+    // Only the newest outgoing is reported: on a second skip mid-fade, the still-fading blend is faded out
+    // as a whole under the previous incoming song's mix-out, so that song is the one the panel fades out.
+    const fadingOut = this.monitor.currentTrack;
+    this.monitor.setTrack(incomingDirective, mountedAt, {
+      startOffsetMs: incomingDirective.mixInPointMs,
+      fadeInMs: incomingDirective.mixInDurationMs,
+      outgoing: fadingOut
+        ? { track: fadingOut, fadeStartedAt: mountedAt.toISOString(), fadeOutMs: outgoingDirective.mixOutDurationMs }
+        : null,
+    });
 
     const transitionDurationMs = Math.max(outgoingDirective.mixOutDurationMs, incomingDirective.mixInDurationMs);
     const completeTimer = setTimeout(
@@ -329,7 +346,7 @@ export class QueueController {
 
     // The incoming song is "now playing" from the moment it starts fading
     // in, same as any other mount -- no separate "crossfading" status.
-    this.activateTrack(incomingSource, incomingDirective, previousTrackId, reason);
+    this.activateTrack(incomingSource, incomingDirective, previousTrackId, reason, mountedAt);
   }
 
   /** Fires once a crossfade's transition window elapses: swap the mixer
@@ -344,6 +361,7 @@ export class QueueController {
     this.pendingTransition = null;
     this.mixer.setPrimarySource(incomingSource, "track");
     outgoingToDestroy.destroy?.();
+    this.monitor.clearOutgoing();
   }
 
   /** Marks `source`/`directive` as the active track, publishes now-playing,
@@ -354,6 +372,8 @@ export class QueueController {
     directive: TrackDirectiveDTO,
     previousTrackId: string | null,
     reason: AdvanceReason,
+    /** When `source` was mounted on the mixer -- now-playing's startedAt, the same instant the monitor reports. */
+    mountedAt: Date,
   ): void {
     this.activeSource = source;
     this.activeDirective = directive;
@@ -386,7 +406,7 @@ export class QueueController {
     // real time on air -- consumers compute "ends at" as startedAt + durationMs
     // (dashboard countdown, the api's ASAP external-stream dueSoon check).
     const onAirMs = isSongDirective(directive) ? directive.mixOutPointMs - directive.mixInPointMs : 0;
-    const ts = new Date().toISOString();
+    const ts = mountedAt.toISOString();
     this.publishStatus({
       ts,
       trackId: directive.mediaId,
@@ -429,6 +449,7 @@ export class QueueController {
     this.activeSource = null;
     this.activeDirective = null;
     this.mixer.setPrimarySource(new SilenceSource(), "none");
+    this.monitor.setSilence();
 
     this.publishStatus({
       ts: new Date().toISOString(),

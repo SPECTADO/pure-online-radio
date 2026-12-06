@@ -3,6 +3,7 @@ import {
   CommandAckStatusSchema,
   HeartbeatStatusSchema,
   LiveStateStatusSchema,
+  MonitorStateSchema,
   NATS_SUBJECTS,
   NATS_WILDCARDS,
   NowPlayingStatusSchema,
@@ -11,6 +12,7 @@ import {
 import { logger } from "../logger.js";
 import { setNowPlaying } from "../modules/nowPlaying/nowPlayingCache.js";
 import { setLatestHeartbeat } from "../modules/status/heartbeatCache.js";
+import { setMonitorState } from "../modules/status/monitorCache.js";
 import { applyCommandAck, applyLiveSnapshot } from "../modules/liveMic/liveMicSessionState.js";
 import { reconcileEncoderMusicVolume } from "../modules/liveMic/musicVolumeSync.js";
 import { subscribeRaw } from "./client.js";
@@ -28,7 +30,9 @@ import { subscribeRaw } from "./client.js";
  * drive musicVolumeSync, which re-sends the saved music volume to an
  * encoder that restarted and forgot it). commandAck
  * is passed to the live-mic mirror (a refused live.start fails POST
- * /live-mic/session at once) and logged. The remaining status subjects
+ * /live-mic/session at once) and logged. monitor (the resolved mix state
+ * for the control panel's Realtime monitor) is cached in Redis for GET
+ * /status/monitor. The remaining status subjects
  * (jingle started|ended, error) are only logged for now.
  */
 export function startEncoderStatusSubscriber(): void {
@@ -40,6 +44,16 @@ export function startEncoderStatusSubscriber(): void {
         return;
       }
       await setNowPlaying(parsed.data);
+      return;
+    }
+
+    if (subject === NATS_SUBJECTS.encoderStatus.monitor) {
+      const parsed = MonitorStateSchema.safeParse(data);
+      if (!parsed.success) {
+        logger.warn({ subject, issues: parsed.error.issues }, "[nats] invalid monitor status payload");
+        return;
+      }
+      await setMonitorState(parsed.data);
       return;
     }
 

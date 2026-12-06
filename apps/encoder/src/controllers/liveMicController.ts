@@ -6,6 +6,8 @@ import {
   LIVE_MIC_ENDING_REASONS,
   LIVE_MIC_RECONNECT_GRACE_MS,
   LIVE_MIC_START_ALREADY_ACTIVE_ERROR,
+  LIVE_MIC_TIMESLICE_MS,
+  type LiveMicFormat,
   type LiveMicStatsMessage,
   type LiveMusicVolumeCommand,
   type LiveSessionInfo,
@@ -29,6 +31,8 @@ export interface MicMixer {
 /** The websocket surface this controller drives. */
 export interface MicSocketServer {
   endSession(sessionId: string, reason: string, code?: number): void;
+  /** Closes the session's current socket with `code` without ending the session (no `dropped` callback). */
+  closeSessionSocket(sessionId: string, code: number, reason: string): void;
 }
 
 export interface LiveMicControllerOptions {
@@ -40,7 +44,10 @@ export interface LiveMicControllerOptions {
   initialMusicVolume?: number;
   connectTimeoutMs?: number;
   reconnectGraceMs?: number;
-  /** Extra time allowed beyond the buffered audio for a drain to finish before it is forced. */
+  /**
+   * Extra time allowed beyond the buffered audio (plus one chunk still being decoded) for a drain to finish before
+   * it is forced.
+   */
   drainMarginMs?: number;
   /**
    * A new session waits for a previous session's tail to play out when that tail is at most this long;
@@ -71,8 +78,11 @@ interface Session {
 /** Longest delay setTimeout accepts (~24.8 days). */
 const MAX_TIMER_MS = 2_147_483_647;
 const RECENTLY_ENDED_LIMIT = 32;
-/** See LiveMicControllerOptions.maxTailWaitMs: above the jitter buffer's normal depth, below a stall backlog. */
-const DEFAULT_MAX_TAIL_WAIT_MS = 1_000;
+/**
+ * See LiveMicControllerOptions.maxTailWaitMs: above the playout buffer's normal depth (one 2 s chunk on top of the
+ * 0.6 s hold, so a normal tail is up to about 2.6 s), below a stall backlog.
+ */
+const DEFAULT_MAX_TAIL_WAIT_MS = 3_500;
 
 function digest(token: string): Buffer {
   return createHash("sha256").update(token, "utf8").digest();
@@ -83,12 +93,14 @@ function digest(token: string): Buffer {
  *
  *   connecting   live.start accepted, no socket yet. The source is mounted but silent, so the music is not
  *                ducked. Ends ("connect timeout") after LIVE_MIC_CONNECT_TIMEOUT_MS without a socket.
- *   live         a socket completed its hello. Audio flows into the MicSource.
- *   reconnecting the socket dropped (close, missed pong, no audio). Ends ("reconnect timeout") unless audio
+ *   live         a socket is attached (see LiveMicServer: at its hello, or at its first chunk when it replaced an
+ *                incumbent). Its MediaRecorder chunks flow into the MicSource, which runs one decoder per socket.
+ *   reconnecting the socket dropped (close, missed pong, no audio, or its decoder died: the socket is then closed
+ *                with 4500 and the client reconnects at once). Ends ("reconnect timeout") unless audio
  *                flows again within LIVE_MIC_RECONNECT_GRACE_MS of the drop. A new socket's hello makes the
- *                session `live` again but does not cancel that deadline -- only an audio frame does -- so a
- *                client that reconnects without ever sending audio cannot hold the slot. The duck holds
- *                briefly, then releases.
+ *                session `live` again but does not cancel that deadline -- only audio decoded from the new
+ *                socket's chunks does -- so a client that reconnects without ever sending audio, or whose
+ *                audio the decoder cannot decode, cannot hold the slot. The duck holds briefly, then releases.
  *   ending       stopped / taken over / expired / timed out: the client gets `ending`, input stops, buffered
  *                audio drains, then the source is unmounted and the session disappears.
  *
@@ -181,8 +193,8 @@ export class LiveMicController implements LiveMicSessionHandler {
       this.endSession(active, LIVE_MIC_ENDING_REASONS.takenOver);
     }
 
-    // A session still draining (stopped or taken over a moment ago) plays its tail out -- normally the jitter
-    // buffer's ~250 ms -- and the new session starts playing only after it, so the last words are never cut and
+    // A session still draining (stopped or taken over a moment ago) plays its tail out -- normally up to the
+    // playout buffer's ~2.6 s -- and the new session starts playing only after it, so the last words are never cut and
     // the two never overlap. Only an unusually long backlog (after an uplink stall) is faded out within one
     // frame instead, so the new presenter is not held back by it.
     if (this.current) this.retireCurrent();
@@ -195,7 +207,7 @@ export class LiveMicController implements LiveMicSessionHandler {
     this.musicVolume = command.musicVolume;
     this.mixer.setMusicVolume(command.musicVolume);
 
-    const source = new MicSource({ ...this.micSourceOptions, sessionId: command.sessionId, logger: this.logger });
+    const source = new MicSource({ now: this.now, ...this.micSourceOptions, sessionId: command.sessionId, logger: this.logger });
     source.playAfter(tails);
     const session: Session = {
       sessionId: command.sessionId,
@@ -221,6 +233,8 @@ export class LiveMicController implements LiveMicSessionHandler {
     }, this.connectTimeoutMs);
     this.armExpiryTimer(session);
 
+    source.onDecoderFailed = () => this.decoderFailed(session);
+    source.onLineAudio = () => this.lineAudio(session);
     this.current = session;
     this.mixer.addMicSource(source);
     this.logger.info(
@@ -262,29 +276,28 @@ export class LiveMicController implements LiveMicSessionHandler {
     return "ok";
   }
 
-  attach(sessionId: string, sampleRate: number): void {
+  attach(sessionId: string, format: LiveMicFormat): void {
     const s = this.activeSession(sessionId);
     if (!s) return;
     this.clearTimer(s, "connectTimer");
-    // The reconnect grace is deliberately NOT cleared here: only audio proves the uplink works again. A socket
-    // that keeps saying hello but never sends a frame (e.g. a suspended AudioContext) is dropped for "no audio"
-    // every few seconds; clearing the grace on hello would let that loop keep the session on air forever.
-    s.source.beginStream(sampleRate);
+    // The reconnect grace is deliberately NOT cleared here: only decoded audio proves the connection works again
+    // (lineAudio). A socket that keeps saying hello but never sends a chunk (e.g. a suspended AudioContext) is
+    // dropped for "no audio" every few seconds, and one whose chunks ffmpeg cannot decode is closed with 4500 each
+    // time; clearing the grace on hello -- or on a received chunk -- would let either loop keep the session on air
+    // forever.
+    s.source.beginStream(format);
     if (s.state !== "live") {
-      this.logger.info({ sessionId, sampleRate, from: s.state }, "live mic session live");
+      this.logger.info({ sessionId, format, from: s.state }, "live mic session live");
       s.state = "live";
       this.publish();
     }
   }
 
-  audio(sessionId: string, seq: number, pcm: Int16Array): void {
+  audio(sessionId: string, chunk: Buffer): void {
     const s = this.current;
     if (!s || s.sessionId !== sessionId || s.state !== "live") return;
-    if (s.graceTimer) {
-      this.clearTimer(s, "graceTimer");
-      this.logger.info({ sessionId }, "live mic audio resumed after reconnect");
-    }
-    s.source.pushFrame(seq, pcm);
+    // A received chunk does not cancel the reconnect grace: only audio decoded from it does (see lineAudio).
+    s.source.pushChunk(chunk);
   }
 
   bye(sessionId: string): void {
@@ -297,6 +310,8 @@ export class LiveMicController implements LiveMicSessionHandler {
   dropped(sessionId: string, reason: string): void {
     const s = this.activeSession(sessionId);
     if (!s || s.state !== "live") return;
+    // What the dropped socket already delivered still decodes and plays out.
+    s.source.endStream();
     s.state = "reconnecting";
     this.logger.warn({ sessionId, reason, graceMs: this.reconnectGraceMs }, "live mic connection dropped; waiting for reconnect");
     // The grace runs from the first drop since audio last flowed; a drop of a reconnected socket that never
@@ -332,6 +347,24 @@ export class LiveMicController implements LiveMicSessionHandler {
 
   // --- internals ---
 
+  /** The current socket's decoder died: close that socket with 4500 (the client reconnects at once) and treat it as a drop. */
+  private decoderFailed(s: Session): void {
+    if (this.current !== s || s.state !== "live") return;
+    this.server.closeSessionSocket(s.sessionId, LIVE_MIC_CLOSE_CODES.encoderError, "encoder error");
+    this.dropped(s.sessionId, "decoder failed");
+  }
+
+  /**
+   * The attached socket's decoder delivered its first samples: audio is flowing again, which is what cancels the
+   * reconnect grace. Counting received chunks instead would let a stream ffmpeg cannot decode (it passes the
+   * container magic, the decoder dies, 4500, the client reconnects, repeat) hold the session until its expiry.
+   */
+  private lineAudio(s: Session): void {
+    if (this.current !== s || s.state !== "live" || !s.graceTimer) return;
+    this.clearTimer(s, "graceTimer");
+    this.logger.info({ sessionId: s.sessionId }, "live mic audio resumed after reconnect");
+  }
+
   private activeSession(sessionId: string): Session | null {
     const s = this.current;
     return s && s.sessionId === sessionId && s.state !== "ending" ? s : null;
@@ -355,7 +388,7 @@ export class LiveMicController implements LiveMicSessionHandler {
       s.drainTimer = null;
       this.logger.warn({ sessionId: s.sessionId }, "live mic drain did not finish in time; forcing it");
       this.finishDrain(s);
-    }, Math.ceil(s.source.bufferedMs) + this.drainMarginMs);
+    }, Math.ceil(s.source.bufferedMs) + (s.source.decoding ? LIVE_MIC_TIMESLICE_MS : 0) + this.drainMarginMs);
     s.source.drain(() => this.finishDrain(s));
     this.publish();
   }

@@ -1,7 +1,7 @@
 {
   "name": "@spectado/shared-types",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -9,13 +9,15 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
     "zod": "catalog:"
   },
   "devDependencies": {
     "typescript": "catalog:",
-    "@types/node": "^24.19.4"
+    "@types/node": "^24.19.4",
+    "vitest": "catalog:"
   }
 }

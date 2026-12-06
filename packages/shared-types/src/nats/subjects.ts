@@ -33,6 +33,8 @@ export const NATS_SUBJECTS = {
     relayEnded: "radio.encoder.status.relay.ended",
     error: "radio.encoder.status.error",
     commandAck: "radio.encoder.status.commandAck",
+    // Full mix state for the control panel's Realtime monitor (nats/monitor.ts); also re-sent on every heartbeat.
+    monitor: "radio.encoder.status.monitor",
   },
   control: {
     mode: "radio.control.mode",

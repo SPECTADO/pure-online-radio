@@ -6,9 +6,12 @@ import type { Logger } from "../util/logger.js";
 /**
  * Generic child-process wrapper around ffmpeg (or any other binary, really).
  * Used by masterEncoder.ts / llHlsEncoder.ts for the persistent HLS-encode
- * processes and by the decode sources (queueSource/jingleSource/relaySource/
- * micSource), which spawn ffmpeg to produce f32le PCM on stdout and frame it
- * via pcmFraming.ts.
+ * processes, by the decode sources (queueSource/jingleSource/relaySource),
+ * which spawn ffmpeg to produce f32le PCM on stdout and frame it via
+ * pcmFraming.ts, and by the live mic's per-connection decoder
+ * (sources/mic/micDecoder.ts), which writes the browser's Opus chunks to
+ * `stdin` and reads mono f32le from stdout. A writer to `stdin` must attach
+ * its own "error" listener to it (EPIPE when ffmpeg has exited).
  *
  * Emits:
  *   - "stdout" (chunk: Buffer)       raw stdout bytes (PCM for decode sources)
@@ -63,7 +66,7 @@ export class FfmpegProcess extends EventEmitter {
     });
   }
 
-  /** Standard input stream, for decode sources that feed ffmpeg over stdin instead of a URL. */
+  /** Standard input stream, for decoders that feed ffmpeg over stdin instead of a URL (the live mic). */
   get stdin(): Writable | null {
     return this.child?.stdin ?? null;
   }

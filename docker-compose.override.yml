@@ -89,6 +89,11 @@ services:
       # Same reasoning, for the live-mic websocket proxy (vite.config.ts) -- the encoder
       # joins the edge network too.
       - VITE_DEV_LIVE_MIC_PROXY_TARGET=http://encoder:8080
+      # And for the header Monitor's Stream mode (/master.m3u8, /high/, /low/):
+      # vite.config.ts's default (localhost:8000) assumes host-side `pnpm dev`
+      # too -- reach the HLS output via the `edge` network's Docker DNS
+      # (webserver joins it and listens on 80 internally), as player-dev does.
+      - VITE_DEV_HLS_PROXY_TARGET=http://webserver:80
     volumes:
       - "./apps/control-panel:/app/apps/control-panel"
       - "./packages:/app/packages"

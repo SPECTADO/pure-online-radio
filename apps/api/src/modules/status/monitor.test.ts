@@ -1,0 +1,104 @@
+import express from "express";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { MonitorSnapshotResponseSchema, type MonitorState } from "@spectado/shared-types";
+
+/** In-memory stand-in for the two Redis calls the cache makes. */
+const store = vi.hoisted(() => new Map<string, string>());
+vi.mock("../../redis/client.js", () => ({
+  redis: {
+    get: async (key: string) => store.get(key) ?? null,
+    set: async (key: string, value: string) => {
+      store.set(key, value);
+      return "OK";
+    },
+  },
+  getRedisUptimeSec: async () => null,
+}));
+vi.mock("../../logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
+vi.mock("../../middleware/auth.js", () => ({
+  requireAuth: (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
+  requireRole: () => (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
+}));
+vi.mock("@spectado/database", () => ({ prisma: {} }));
+vi.mock("../../lib/storage.js", () => ({ getStorageStats: vi.fn(), isStorageHealthy: vi.fn() }));
+vi.mock("../../nats/client.js", () => ({ getNatsUptimeSec: vi.fn(), isNatsConnected: vi.fn() }));
+
+const { statusRoutes } = await import("./status.routes.js");
+const { getMonitorState, setMonitorState } = await import("./monitorCache.js");
+
+const state: MonitorState = {
+  ts: "2026-12-06T10:00:05.000Z",
+  seq: 7,
+  primary: {
+    kind: "track",
+    track: {
+      mediaKind: "SONG",
+      mediaId: "song-1",
+      title: "Song",
+      startedAt: "2026-12-06T10:00:00.000Z",
+      startOffsetMs: 1_000,
+      fileDurationMs: 180_000,
+      fadeInMs: 0,
+    },
+    outgoing: null,
+  },
+  jingle: null,
+  mic: { active: false, ducked: false, musicVolume: 0.3 },
+};
+
+const app = express();
+app.use("/status", statusRoutes);
+
+let server: Server;
+let base = "";
+beforeAll(async () => {
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, "127.0.0.1", () => resolve());
+  });
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+afterAll(() => new Promise<void>((resolve) => {
+  server.close(() => resolve());
+}));
+beforeEach(() => store.clear());
+
+describe("monitorCache", () => {
+  it("round-trips the state with its receive time", async () => {
+    await setMonitorState(state, new Date("2026-12-06T10:00:05.010Z"));
+    expect(await getMonitorState()).toEqual({ state, receivedAt: "2026-12-06T10:00:05.010Z" });
+  });
+
+  it("returns null when empty or malformed", async () => {
+    expect(await getMonitorState()).toBeNull();
+    store.set("monitor:current", "not json");
+    expect(await getMonitorState()).toBeNull();
+    store.set("monitor:current", JSON.stringify({ state: { ...state, seq: -1 }, receivedAt: "2026-12-06T10:00:05.010Z" }));
+    expect(await getMonitorState()).toBeNull();
+    store.set("monitor:current", JSON.stringify({ state }));
+    expect(await getMonitorState()).toBeNull();
+  });
+});
+
+describe("GET /status/monitor", () => {
+  it("returns serverTime and nulls before the first message, uncached", async () => {
+    const before = Date.now();
+    const r = await fetch(`${base}/status/monitor`);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    const body = MonitorSnapshotResponseSchema.parse(await r.json());
+    expect(body.state).toBeNull();
+    expect(body.receivedAt).toBeNull();
+    const serverMs = Date.parse(body.serverTime);
+    expect(serverMs).toBeGreaterThanOrEqual(before);
+    expect(serverMs).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("returns the cached state", async () => {
+    await setMonitorState(state, new Date("2026-12-06T10:00:05.010Z"));
+    const body = MonitorSnapshotResponseSchema.parse(await (await fetch(`${base}/status/monitor`)).json());
+    expect(body.state).toEqual(state);
+    expect(body.receivedAt).toBe("2026-12-06T10:00:05.010Z");
+  });
+});

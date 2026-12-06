@@ -1,20 +1,32 @@
-import { micFrameSamples } from "@spectado/shared-types";
+import type { LiveMicFormat } from "@spectado/shared-types";
 import type { Source } from "../core/types.js";
 import { SAMPLES_PER_CHANNEL_PER_FRAME, FRAME_SAMPLES } from "../core/types.js";
 import type { Logger } from "../util/logger.js";
-import { MicJitterBuffer, type JitterBufferConfig } from "./mic/jitterBuffer.js";
+import { MicDecoder, type MicDecoderOptions, type MicDecoderStats } from "./mic/micDecoder.js";
+import { MicPlayoutBuffer, type PlayoutBufferConfig } from "./mic/playoutBuffer.js";
 import { PeakMeter } from "./mic/levelMeter.js";
 
-/** Largest accepted audio message, in 20 ms frames (clients send exactly one). */
-const MAX_FRAMES_PER_MESSAGE = 2;
+/** What MicSource needs from a decoder (MicDecoder; tests inject a fake that needs no ffmpeg). */
+export interface MicDecoderLike {
+  write(chunk: Buffer): boolean;
+  end(): void;
+  abort(): void;
+  readonly stats: MicDecoderStats;
+}
+
+export type MicDecoderFactory = (
+  options: Pick<MicDecoderOptions, "format" | "sessionId" | "line" | "logger" | "onPcm" | "onClosed">,
+) => MicDecoderLike;
 
 export interface MicSourceOptions {
   sessionId: string;
   logger: Logger;
-  /** Wall clock for arrival timing (ms). Injected by tests. */
+  /** Wall clock (ms) for the playout hold and latency bound. Injected by tests. */
   now?: () => number;
-  /** Overrides for the jitter buffer tuning (tests). */
-  jitterConfig?: Partial<Omit<JitterBufferConfig, "inputRate">>;
+  /** Overrides for the playout buffer tuning (tests). */
+  playoutConfig?: Partial<PlayoutBufferConfig>;
+  /** Creates one connection's decoder; defaults to a real ffmpeg MicDecoder. */
+  createDecoder?: MicDecoderFactory;
 }
 
 export interface MicSourceStats {
@@ -23,32 +35,52 @@ export interface MicSourceStats {
   underruns: number;
 }
 
+const defaultCreateDecoder: MicDecoderFactory = (options) => new MicDecoder(options);
+
 /**
- * The live-mic overlay source. Fed in-process with s16le mono frames from the browser (ws/liveMicServer.ts),
- * it converts them to float, runs them through the adaptive jitter buffer / Hermite resampler
- * (sources/mic/jitterBuffer.ts) to 48 kHz, and hands the mixer stereo frames (the same signal on both
- * channels, unity gain). The mic level is set in the browser; nothing here scales it.
+ * The live-mic overlay source. Each websocket connection of the session gets its own disposable decoder
+ * (sources/mic/micDecoder.ts: MediaRecorder Opus chunks in, mono f32 48 kHz out); all of them feed one playout
+ * buffer (sources/mic/playoutBuffer.ts) that the mixer reads, duplicated to stereo at unity gain. The mic level is
+ * set in the browser; nothing here scales it.
  *
- * `getFrame()` returns null whenever no mic audio is being delivered (before the first playback, during an
- * underrun, after the end) -- the mixer keys its music duck on non-null frames. The returned array is owned
- * by this source and reused: it is valid until the next `getFrame()` call.
+ * `getFrame()` returns null whenever no mic audio is being delivered (before the first playback, during a hold or
+ * an underrun, after the end) -- the mixer keys its music duck on non-null frames. The returned array is owned by
+ * this source and reused: it is valid until the next `getFrame()` call.
  *
- * Each websocket (re)connection calls `beginStream(sampleRate)`. A changed sample rate (different capture
- * device after a reconnect) cannot share a buffer with the old audio, so the old buffer is faded out within
- * one frame and a fresh one takes over.
+ * Lines: `beginStream(format)` starts a new decoder for a newly attached socket; the previous one (if any) has its
+ * input closed and its remaining output is still played until the new decoder delivers its first samples, which
+ * are spliced in (old tail faded out, new audio faded in). `endStream()` closes the current decoder's input when its
+ * socket dropped, so the audio already received still plays out.
+ *
+ * An unexpected exit of the current decoder calls `onDecoderFailed` (the controller closes the socket with 4500 and
+ * the client reconnects with a fresh recorder).
  */
 export class MicSource implements Source {
   readonly sessionId: string;
+  /** Set by the owner: the current connection's decoder died on its own (crash, corrupt stream, spawn failure). */
+  onDecoderFailed: (() => void) | null = null;
+  /**
+   * Set by the owner: the current line (the attached socket's decoder, input still open) delivered its first decoded
+   * samples. This -- not a received chunk -- is the proof that the connection carries audio the encoder can play.
+   */
+  onLineAudio: (() => void) | null = null;
   private readonly logger: Logger;
   private readonly now: () => number;
-  private readonly jitterConfig: Partial<Omit<JitterBufferConfig, "inputRate">>;
-  private buffer: MicJitterBuffer | null = null;
-  /** A buffer being faded out after a sample-rate change; played before `buffer`. */
-  private retiring: MicJitterBuffer | null = null;
+  private readonly createDecoder: MicDecoderFactory;
+  private readonly buffer: MicPlayoutBuffer;
+  /** The current line's decoder; null before the first socket and after its input was closed. */
+  private decoder: MicDecoderLike | null = null;
+  /** The most recently started decoder, whether or not its input is still open. */
+  private newest: MicDecoderLike | null = null;
+  /** Whether `newest` delivered samples yet (until then, older decoders' output is still played). */
+  private newestDelivered = false;
+  /** Earlier lines' decoders whose input is closed but whose output may still arrive. */
+  private readonly retiring = new Set<MicDecoderLike>();
+  /** Decoders whose output is still accepted into the playout buffer. */
+  private readonly feeding = new Set<MicDecoderLike>();
   private readonly meter = new PeakMeter();
   private readonly mono = new Float32Array(SAMPLES_PER_CHANNEL_PER_FRAME);
   private readonly stereo = new Float32Array(FRAME_SAMPLES);
-  private scratch = new Float32Array(SAMPLES_PER_CHANNEL_PER_FRAME);
   private draining = false;
   /** Sources whose tail must finish before this one starts playing (see `playAfter`). */
   private waitFor: MicSource[] = [];
@@ -57,72 +89,61 @@ export class MicSource implements Source {
   private destroyed = false;
   private readonly startedAtMs: number;
   private firstAudioAtMs: number | null = null;
-  private readonly totals = {
-    framesIn: 0,
-    rejectedFrames: 0,
-    missingFrames: 0,
-    duplicateFrames: 0,
-    framesOut: 0,
-    underruns: 0,
-    shedFrames: 0,
-    hardTrims: 0,
-    hardTrimmedMs: 0,
-    maxDepthMs: 0,
-    streams: 0,
-  };
+  private lines = 0;
+  private readonly totals = { chunksIn: 0, bytesIn: 0, droppedChunks: 0, ignoredChunks: 0, decoderFailures: 0, decoderStalls: 0, maxPendingBytes: 0 };
 
   constructor(options: MicSourceOptions) {
     this.sessionId = options.sessionId;
     this.logger = options.logger;
     this.now = options.now ?? Date.now;
-    this.jitterConfig = options.jitterConfig ?? {};
+    this.createDecoder = options.createDecoder ?? defaultCreateDecoder;
+    this.buffer = new MicPlayoutBuffer(options.playoutConfig, this.now);
     this.startedAtMs = this.now();
   }
 
-  /** Starts a new input stream (a websocket said hello) at `sampleRate`. */
-  beginStream(sampleRate: number): void {
+  /** Starts a new line (a socket attached) whose chunks are in `format`. */
+  beginStream(format: LiveMicFormat): void {
     if (this.destroyed || this.draining) return;
-    this.totals.streams += 1;
-    if (this.buffer && this.buffer.inputRate === sampleRate) {
-      this.buffer.beginStream();
-      return;
-    }
-    if (this.buffer) {
-      this.logger.info(
-        { sessionId: this.sessionId, from: this.buffer.inputRate, to: sampleRate },
-        "mic source: input sample rate changed; fading out the old stream",
-      );
-      this.accumulate(this.buffer);
-      this.retiring?.abort();
-      this.retiring = this.buffer;
-      this.retiring.abort();
-    }
-    this.buffer = new MicJitterBuffer({ ...this.jitterConfig, inputRate: sampleRate }, (info) =>
-      this.logger.warn({ sessionId: this.sessionId, ...info }, "mic source: backlog far over target; hard-trimmed"),
-    );
-    this.buffer.beginStream();
+    this.endStream();
+    this.lines += 1;
+    const line = this.lines;
+    let decoder: MicDecoderLike | null = null;
+    decoder = this.createDecoder({
+      format,
+      sessionId: this.sessionId,
+      line,
+      logger: this.logger,
+      onPcm: (samples) => this.handlePcm(decoder!, samples),
+      onClosed: (expected) => this.handleDecoderClosed(decoder!, expected),
+    });
+    this.decoder = decoder;
+    this.newest = decoder;
+    this.newestDelivered = false;
+    this.feeding.add(decoder);
   }
 
-  /** Adds one received frame (`seq` + s16 mono PCM at the stream's sample rate). */
-  pushFrame(seq: number, pcm: Int16Array): void {
-    if (this.destroyed || this.draining || !this.buffer) return;
-    // The protocol sends one 20 ms frame per message. Anything empty or far larger is malformed; it is not
-    // allowed to inject seconds of audio (or confuse the arrival-jitter estimate) in one message.
-    if (pcm.length === 0 || pcm.length > MAX_FRAMES_PER_MESSAGE * micFrameSamples(this.buffer.inputRate)) {
-      this.totals.rejectedFrames += 1;
+  /** The current line ended (its socket dropped): close its decoder's input; what it already received still plays. */
+  endStream(): void {
+    const decoder = this.decoder;
+    if (!decoder) return;
+    this.decoder = null;
+    this.retiring.add(decoder);
+    decoder.end();
+  }
+
+  /** Adds one received MediaRecorder chunk of the current line. */
+  pushChunk(chunk: Buffer): void {
+    if (this.destroyed || this.draining || !this.decoder) {
+      this.totals.ignoredChunks += 1;
       return;
     }
-    this.meter.addInt16(pcm);
-    if (this.scratch.length !== pcm.length) this.scratch = new Float32Array(pcm.length);
-    const scratch = this.scratch;
-    for (let i = 0; i < pcm.length; i++) scratch[i] = pcm[i]! / 32768;
-    this.buffer.push(scratch, seq, this.now());
+    this.decoder.write(chunk);
   }
 
   /**
    * Holds this source's playback until every source in `previous` has finished (drained or been destroyed), so
-   * a new session never plays over the tail of the one before it. Input is still buffered meanwhile; the
-   * jitter buffer's drift compensation absorbs the extra depth afterwards.
+   * a new session never plays over the tail of the one before it. Input is still buffered meanwhile; the playout
+   * buffer's latency bound trims the extra depth afterwards if it is large.
    */
   playAfter(previous: readonly MicSource[]): void {
     this.waitFor = previous.filter((p) => !p.done);
@@ -130,7 +151,7 @@ export class MicSource implements Source {
 
   /** True once nothing more will ever be played (drained, faded out, or destroyed). */
   get done(): boolean {
-    return this.destroyed || (this.draining && this.isFinished());
+    return this.destroyed || (this.draining && this.buffer.finished);
   }
 
   getFrame(): Float32Array | null {
@@ -139,21 +160,14 @@ export class MicSource implements Source {
       this.waitFor = this.waitFor.filter((p) => !p.done);
       if (this.waitFor.length) return null;
     }
-    let delivered = false;
-    if (this.retiring) {
-      delivered = this.retiring.read(this.mono);
-      if (this.retiring.finished) this.retiring = null;
-    }
-    // While the old stream's last frame fades out, the new stream waits one tick.
-    if (!delivered && this.buffer) delivered = this.buffer.read(this.mono);
-
-    if (this.draining && this.isFinished()) this.notifyDrained();
+    const delivered = this.buffer.read(this.mono);
+    if (this.draining && this.buffer.finished) this.notifyDrained();
     if (!delivered) return null;
 
     if (this.firstAudioAtMs === null) {
       this.firstAudioAtMs = this.now();
       this.logger.info(
-        { sessionId: this.sessionId, msSinceStart: this.firstAudioAtMs - this.startedAtMs, targetMs: this.buffer?.targetMs },
+        { sessionId: this.sessionId, msSinceStart: this.firstAudioAtMs - this.startedAtMs, holdMs: this.buffer.config.holdMs },
         "mic source: first audio on air",
       );
     }
@@ -168,8 +182,8 @@ export class MicSource implements Source {
   }
 
   /**
-   * Stops accepting input and plays out what is buffered (the last frame faded), then calls `onDrained`
-   * (asynchronously, outside the mixer tick). Calls it right away when nothing is buffered.
+   * Stops accepting input, lets the current decoder finish what it received, plays out everything buffered (the
+   * last frame faded), then calls `onDrained` (asynchronously, outside the mixer tick).
    */
   drain(onDrained: () => void): void {
     if (this.destroyed) {
@@ -178,28 +192,38 @@ export class MicSource implements Source {
     }
     this.draining = true;
     this.onDrained = onDrained;
-    this.buffer?.endInput();
-    if (this.isFinished()) this.notifyDrained();
+    this.endStream();
+    // With decoders still running, endInput() follows when the last of them has closed (handleDecoderClosed).
+    if (this.feeding.size === 0) this.finishInput();
   }
 
   /** Fades out within one frame (<= 20 ms) instead of playing the buffer out; still ends via `onDrained`. */
   fadeOutNow(): void {
-    this.retiring?.abort();
-    this.buffer?.abort();
-    if (this.draining && this.isFinished()) this.notifyDrained();
+    this.buffer.abort();
+    for (const d of [...this.retiring]) this.abortDecoder(d);
+    if (this.decoder) {
+      const d = this.decoder;
+      this.decoder = null;
+      this.abortDecoder(d);
+    }
+    if (this.draining && this.buffer.finished) this.notifyDrained();
   }
 
-  /** Audio buffered right now, in ms (bounds how long a drain can take). */
+  /** Whether a decoder may still deliver audio (bounds how long a drain can take beyond `bufferedMs`). */
+  get decoding(): boolean {
+    return this.feeding.size > 0;
+  }
+
+  /** Audio buffered for playout right now, in ms. */
   get bufferedMs(): number {
-    return (this.buffer?.depthMs ?? 0) + (this.retiring?.depthMs ?? 0);
+    return this.buffer.depthMs;
   }
 
   stats(): MicSourceStats {
-    const b = this.buffer;
     return {
-      bufferMs: Math.round(b?.depthMs ?? 0),
-      targetMs: Math.round(b?.targetMs ?? 0),
-      underruns: this.totals.underruns + (b?.stats.underruns ?? 0),
+      bufferMs: Math.round(this.buffer.depthMs),
+      targetMs: this.buffer.config.holdMs,
+      underruns: this.buffer.stats.underruns,
     };
   }
 
@@ -212,35 +236,76 @@ export class MicSource implements Source {
     if (this.destroyed) return;
     this.destroyed = true;
     this.onDrained = null;
-    if (this.buffer) this.accumulate(this.buffer);
+    for (const d of [...this.retiring]) this.abortDecoder(d);
+    if (this.decoder) this.abortDecoder(this.decoder);
+    this.decoder = null;
     const t = this.totals;
+    const b = this.buffer.stats;
     this.logger.info(
       {
         sessionId: this.sessionId,
         durationSec: Math.round((this.now() - this.startedAtMs) / 100) / 10,
-        sampleRate: this.buffer?.inputRate ?? null,
-        streams: t.streams,
-        framesIn: t.framesIn,
-        rejectedFrames: t.rejectedFrames,
-        missingFrames: t.missingFrames,
-        duplicateFrames: t.duplicateFrames,
-        framesOut: t.framesOut,
-        underruns: t.underruns,
-        shedFrames: t.shedFrames,
-        hardTrims: t.hardTrims,
-        hardTrimmedMs: Math.round(t.hardTrimmedMs),
-        maxDepthMs: Math.round(t.maxDepthMs),
-        finalTargetMs: this.buffer ? Math.round(this.buffer.targetMs) : null,
+        lines: this.lines,
+        chunksIn: t.chunksIn,
+        bytesIn: t.bytesIn,
+        droppedChunks: t.droppedChunks,
+        ignoredChunks: t.ignoredChunks,
+        decoderFailures: t.decoderFailures,
+        decoderStalls: t.decoderStalls,
+        maxPendingBytes: t.maxPendingBytes,
+        underruns: b.underruns,
+        trims: b.trims,
+        trimmedMs: Math.round(b.trimmedMs),
+        overflowMs: Math.round(b.overflowMs),
+        splices: b.splices,
+        maxDepthMs: Math.round(b.maxDepthMs),
         peakDb: Math.round(this.meter.maxDb * 10) / 10,
       },
       "mic source session summary",
     );
-    this.buffer = null;
-    this.retiring = null;
   }
 
-  private isFinished(): boolean {
-    return (!this.buffer || this.buffer.finished) && !this.retiring;
+  private handlePcm(decoder: MicDecoderLike, samples: Float32Array): void {
+    if (this.destroyed || !this.feeding.has(decoder)) return;
+    if (decoder === this.newest && !this.newestDelivered) {
+      // The new line has audio: older lines' leftovers stop here and the two are spliced.
+      this.newestDelivered = true;
+      for (const old of [...this.feeding]) if (old !== decoder) this.abortDecoder(old);
+      this.buffer.markSplice();
+      this.meter.addFloat32(samples);
+      this.buffer.push(samples);
+      if (decoder === this.decoder) this.onLineAudio?.();
+      return;
+    }
+    this.meter.addFloat32(samples);
+    this.buffer.push(samples);
+  }
+
+  private handleDecoderClosed(decoder: MicDecoderLike, expected: boolean): void {
+    this.feeding.delete(decoder);
+    this.retiring.delete(decoder);
+    this.accumulate(decoder.stats);
+    if (this.destroyed) return;
+    if (decoder === this.decoder) {
+      this.decoder = null;
+      if (!expected) {
+        this.totals.decoderFailures += 1;
+        this.logger.warn({ sessionId: this.sessionId, line: this.lines }, "mic source: decoder failed");
+        this.onDecoderFailed?.();
+      }
+    }
+    if (this.draining && this.feeding.size === 0) this.finishInput();
+  }
+
+  private abortDecoder(decoder: MicDecoderLike): void {
+    this.feeding.delete(decoder);
+    this.retiring.add(decoder);
+    decoder.abort();
+  }
+
+  private finishInput(): void {
+    this.buffer.endInput();
+    if (this.buffer.finished) this.notifyDrained();
   }
 
   private notifyDrained(): void {
@@ -251,17 +316,12 @@ export class MicSource implements Source {
     queueMicrotask(callback);
   }
 
-  private accumulate(buffer: MicJitterBuffer): void {
-    const s = buffer.stats;
+  private accumulate(s: MicDecoderStats): void {
     const t = this.totals;
-    t.framesIn += s.framesIn;
-    t.missingFrames += s.missingFrames;
-    t.duplicateFrames += s.duplicateFrames;
-    t.framesOut += s.framesOut;
-    t.underruns += s.underruns;
-    t.shedFrames += s.shedFrames;
-    t.hardTrims += s.hardTrims;
-    t.hardTrimmedMs += s.hardTrimmedMs;
-    t.maxDepthMs = Math.max(t.maxDepthMs, s.maxDepthMs);
+    t.chunksIn += s.chunksIn;
+    t.bytesIn += s.bytesIn;
+    t.droppedChunks += s.droppedChunks;
+    t.decoderStalls += s.stalls;
+    t.maxPendingBytes = Math.max(t.maxPendingBytes, s.maxPendingBytes);
   }
 }
