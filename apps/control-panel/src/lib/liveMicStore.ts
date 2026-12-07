@@ -4,8 +4,9 @@
  * broadcast; components only render from it (see DashboardPage's LiveMicControls and NavSidebar's on-air strip).
  *
  * Two independent pieces of state:
- *  - `server`: what the encoder says (who is on air, since when, music volume). Loaded from GET /live-mic/state and
- *    kept current by the NATS `live.state` subject and the heartbeat's embedded snapshot.
+ *  - `server`: what the encoder says (every presenter on air -- several can be at once, v0.4.0 -- since when, music
+ *    volume). Loaded from GET /live-mic/state and kept current by the NATS `live.state` subject and the heartbeat's
+ *    embedded snapshot; `talking` (who is audibly talking) comes from the separate `live.levels` subject.
  *  - the local phase: whether *this tab* is capturing/broadcasting. Local phases are
  *    idle -> acquiring (mic + audio graph) -> connecting (session + websocket handshake) -> live <-> reconnecting
  *    -> stopping -> idle, plus `testing` (mic opening/open, meter only, no session -- never a broadcasting phase)
@@ -37,16 +38,22 @@ import {
   LIVE_MIC_ENDING_REASONS,
   LIVE_MIC_LEVEL_FLOOR_DB,
   LIVE_MIC_WEAK_CONNECTION_CLEAR_MS,
+  LiveLevelsStatusSchema,
   LiveMicConflictSchema,
+  LiveMicStateSchema,
   LiveStateStatusSchema,
   NATS_SUBJECTS,
+  type LiveMicConflictDTO,
   type LiveMicFormat,
   type LiveMicSessionDTO,
+  type LiveSessionInfo,
   type LiveMicStateDTO,
   type LiveMicStatsMessage,
+  type PresenceMicReady,
 } from "@spectado/shared-types";
 import { ApiError, apiClient, apiUrl } from "./apiClient";
 import { natsClient } from "./natsClient";
+import { reportMicReady } from "./presenceStore";
 import { notifyAudioPermissionGranted } from "./useAudioInputDevices";
 import { getBroadcastEngine, type BroadcastAudioEngine } from "./audio/broadcastAudioEngine";
 import { waitForCaptureWarmup } from "./audio/captureConstraints";
@@ -94,8 +101,12 @@ interface LiveMicStoreState {
   phase: LiveMicPhase;
   /** Message of the last failure; cleared by the next action. */
   error: string | null;
-  /** Encoder state as of the latest GET/NATS update; null until first loaded. */
-  server: LiveMicStateDTO | null;
+  /** Encoder state as of the latest GET/NATS update (`sessions`: every presenter, oldest first); null until loaded. */
+  server: LiveMicServerState | null;
+  /** sessionId -> currently talking (from `live.levels`; display only). */
+  talking: Record<string, boolean>;
+  /** The last 409 of a go-live (cap reached): who is on air, so the controls can offer to replace one. */
+  conflict: LiveMicConflictDTO | null;
   /** Session this tab is broadcasting, if any. */
   localSessionId: string | null;
   /** The last session this tab broadcast (kept after it ends, so its `ending` phase still reads "you"). */
@@ -131,11 +142,20 @@ interface LiveMicStoreState {
   init: () => () => void;
   startTest: () => Promise<void>;
   stopTest: () => void;
-  goLive: (options?: { takeOver?: boolean }) => Promise<void>;
+  /**
+   * Goes on air. Your own session in another tab is replaced by the encoder on its own (one session per user);
+   * `replaceSessionId` ends someone else's session to make room when the cap is reached (needs live.manageOthers).
+   */
+  goLive: (options?: { replaceSessionId?: string }) => Promise<void>;
   /** Ends this tab's own broadcast gracefully. */
   stopLocal: () => Promise<void>;
-  /** Ends whatever broadcast is on air: the local one, or another tab's/user's via POST /live-mic/stop. */
-  stopAny: () => Promise<void>;
+  /**
+   * "Stop mine" (brief amendment 6): this tab's broadcast if any, otherwise every session of `userId` on air (your
+   * other tabs/devices). Needs only live.broadcast.
+   */
+  stopMine: (userId: string | null | undefined) => Promise<void>;
+  /** "Stop others": ends one specific session (someone else's needs live.manageOthers; the api checks). */
+  stopSession: (sessionId: string) => Promise<void>;
   /** Opens the microphone and keeps it warm without going on air ("Mic ready"). */
   startMicReady: () => Promise<void>;
   /** Drops the Mic ready hold; the microphone closes unless a test, broadcast or the monitor still holds it. */
@@ -147,6 +167,30 @@ interface LiveMicStoreState {
 }
 
 export { MIC_GAIN_MAX };
+
+/** The message for a go-live 409 (cap reached, or the session to replace is gone). */
+export function describeConflict(body: unknown): string {
+  const conflict = LiveMicConflictSchema.safeParse(body);
+  if (!conflict.success) return "The live mic is busy. Try again in a moment.";
+  const c = conflict.data;
+  if (c.reason === "replaceGone") return "That presenter is no longer on air. Try ON AIR again.";
+  const names = (c.sessions ?? (c.active ? [c.active] : [])).map((s) => s.userName);
+  const max = c.max ?? names.length;
+  return names.length > 0
+    ? `The live mic is full: ${names.join(", ")} ${names.length === 1 ? "is" : "are"} on air (at most ${max} presenters at once). Someone has to stop first${max > 0 ? ", or replace one of them" : ""}.`
+    : "The live mic is full. Someone has to stop first.";
+}
+
+/** What the store keeps of the encoder state: the sessions and the music volume (no deprecated `session`). */
+export interface LiveMicServerState {
+  sessions: LiveSessionInfo[];
+  musicVolume: number;
+}
+
+/** Normalizes a GET /live-mic/state body, a `live.state` or a heartbeat's `live` into LiveMicServerState. */
+export function toServerState(state: Pick<LiveMicStateDTO, "sessions" | "musicVolume">): LiveMicServerState {
+  return { sessions: state.sessions, musicVolume: state.musicVolume };
+}
 
 /** Name of this store's hold on the shared engine's capture (see BroadcastAudioEngine.acquireInput). */
 export const MIC_HOLDER = "live-mic";
@@ -354,11 +398,18 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
 
   // --- server state ---
 
-  function applyServerState(next: LiveMicStateDTO): void {
+  function applyServerState(raw: Pick<LiveMicStateDTO, "sessions" | "musicVolume">): void {
     serverUpdatedAt = Date.now();
+    const next = toServerState(raw);
     const prev = get().server;
     if (prev && JSON.stringify(prev) === JSON.stringify(next)) return;
     set({ server: next });
+    // Talking flags of sessions that are gone are dropped (live.levels only re-sends on change).
+    const talking = get().talking;
+    const ids = new Set(next.sessions.map((s) => s.sessionId));
+    if (Object.keys(talking).some((id) => !ids.has(id))) {
+      set({ talking: Object.fromEntries(Object.entries(talking).filter(([id]) => ids.has(id))) });
+    }
     // The slider follows the server unless the user is mid-drag (a debounced write is pending).
     if (!musicTimer && (prev === null || prev.musicVolume !== next.musicVolume)) {
       set({ musicVolume: next.musicVolume });
@@ -368,8 +419,9 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
   async function refreshServerState(): Promise<void> {
     const revision = serverRevision;
     try {
-      const state = await apiClient.get<LiveMicStateDTO>("/live-mic/state");
-      if (revision === serverRevision) applyServerState(state);
+      // Parsed with the shared schema, which also upgrades a pre-0.4.0 api's single `session` to `sessions`.
+      const parsed = LiveMicStateSchema.safeParse(await apiClient.get<unknown>("/live-mic/state"));
+      if (parsed.success && revision === serverRevision) applyServerState(parsed.data);
     } catch {
       // Left as-is; the next NATS update or reconnect refresh fixes it.
     }
@@ -404,8 +456,8 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
       format: null,
     });
     const server = get().server;
-    if (options.forgetServerSession && sessionId && server?.session?.sessionId === sessionId) {
-      set({ server: { ...server, session: null } });
+    if (options.forgetServerSession && sessionId && server?.sessions.some((s) => s.sessionId === sessionId)) {
+      set({ server: { ...server, sessions: server.sessions.filter((s) => s.sessionId !== sessionId) } });
     }
     if (options.notifyServer && sessionId) await stopSessionQuietly(sessionId);
     if (options.forgetServerSession) void refreshServerState();
@@ -451,8 +503,11 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
       case LIVE_MIC_ENDING_REASONS.connectTimeout:
       case LIVE_MIC_ENDING_REASONS.reconnectTimeout:
         return { message: `The broadcast was ended by the encoder (${endingReason}).`, notifyServer: false };
+      case LIVE_MIC_ENDING_REASONS.replaced:
+        return { message: "Your broadcast continues in your other tab or device.", notifyServer: false };
       case LIVE_MIC_ENDING_REASONS.stopped:
-        return { message: "The broadcast was stopped by someone else.", notifyServer: false };
+        // Also what ending your own session from another tab or device produces.
+        return { message: "The broadcast was stopped elsewhere (another user, or your other tab or device).", notifyServer: false };
       default:
         return { message: "The broadcast was ended by the encoder.", notifyServer: false };
     }
@@ -486,7 +541,7 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     set({ phase: "idle" });
   }
 
-  async function goLive(options?: { takeOver?: boolean }): Promise<void> {
+  async function goLive(options?: { replaceSessionId?: string }): Promise<void> {
     const phase = get().phase;
     if (phase !== "idle" && phase !== "error" && phase !== "testing") return;
     const run = ++runId;
@@ -494,7 +549,7 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     let session: LiveMicSessionDTO | null = null;
     let captureOpen = false;
     endingReason = null;
-    set({ phase: "acquiring", error: null, stats: null, localSessionId: null });
+    set({ phase: "acquiring", error: null, stats: null, localSessionId: null, conflict: null });
 
     try {
       const unsupported = liveMicUnsupportedReason();
@@ -534,7 +589,7 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
       set({ phase: "connecting", format: picked.format });
       session = await apiClient.post<LiveMicSessionDTO>(
         "/live-mic/session",
-        options?.takeOver ? { takeOver: true } : {},
+        options?.replaceSessionId ? { replaceSessionId: options.replaceSessionId } : {},
       );
       if (cancelled()) {
         await stopSessionQuietly(session.sessionId);
@@ -586,8 +641,15 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
       link?.close();
       link = null;
       resetMeter();
-      set({ phase: "error", error: describeStartError(err), localSessionId: null, format: null });
-      // A 409 means our picture of who is on air was stale: fetch it so the banner offers Stop/Take over now.
+      const conflict = err instanceof ApiError && err.status === 409 ? LiveMicConflictSchema.safeParse(err.body) : null;
+      set({
+        phase: "error",
+        error: describeStartError(err),
+        localSessionId: null,
+        format: null,
+        conflict: conflict?.success ? conflict.data : null,
+      });
+      // A 409 means our picture of who is on air was stale: fetch it so the banner offers Stop/Replace now.
       if (err instanceof ApiError && err.status === 409) void refreshServerState();
       if (session) await stopSessionQuietly(session.sessionId);
     }
@@ -596,12 +658,7 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
   function describeStartError(err: unknown): string {
     if (err instanceof ApiError) {
       if (err.status === 409) {
-        const conflict = LiveMicConflictSchema.safeParse(err.body);
-        if (conflict.success) {
-          const { userName, startedAt } = conflict.data.active;
-          return `${userName} has been on air since ${new Date(startedAt).toLocaleTimeString()}. Use "Take over" to replace them.`;
-        }
-        return "Someone else is already on air. Use \"Take over\" to replace them.";
+        return describeConflict(err.body);
       }
       if (err.status === 503) {
         // 503 is either a timeout (encoder unreachable) or the encoder's own refusal, whose text is worth showing.
@@ -667,14 +724,22 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     if (phase !== "testing" && !isBroadcastingPhase(phase)) resetMeter();
   }
 
-  async function stopAny(): Promise<void> {
+  async function stopMine(userId: string | null | undefined): Promise<void> {
     const state = get();
     if (state.localSessionId || isBroadcastingPhase(state.phase)) return stopLocal();
-    set({ error: null });
+    const mine = (state.server?.sessions ?? []).filter(
+      (s) => s.state !== "ending" && ((userId && s.userId === userId) || s.sessionId === state.lastLocalSessionId),
+    );
+    for (const s of mine) await stopSession(s.sessionId);
+  }
+
+  async function stopSession(sessionId: string): Promise<void> {
+    if (sessionId === get().localSessionId) return stopLocal();
+    set({ error: null, conflict: null });
     try {
-      await apiClient.post("/live-mic/stop");
+      await apiClient.post(`/live-mic/session/${sessionId}/stop`);
     } catch (err) {
-      // 404: nothing is on air any more -- that is the outcome the manager wanted.
+      // 404: that session is not on air any more -- the outcome that was wanted.
       if (!(err instanceof ApiError && err.status === 404)) {
         set({ error: err instanceof Error ? err.message : "Couldn't stop the broadcast." });
       }
@@ -686,6 +751,8 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     phase: "idle",
     error: null,
     server: null,
+    talking: {},
+    conflict: null,
     localSessionId: null,
     lastLocalSessionId: null,
     stats: null,
@@ -708,7 +775,13 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
         const parsed = LiveStateStatusSchema.safeParse(data);
         if (!parsed.success) return;
         serverRevision++;
-        applyServerState({ session: parsed.data.session, musicVolume: parsed.data.musicVolume });
+        applyServerState(parsed.data);
+      });
+      const unsubLevels = natsClient.onMessage(NATS_SUBJECTS.encoderStatus.liveLevels, (data) => {
+        const parsed = LiveLevelsStatusSchema.safeParse(data);
+        if (!parsed.success) return;
+        const next = Object.fromEntries(parsed.data.sessions.map((l) => [l.sessionId, l.talking]));
+        if (JSON.stringify(next) !== JSON.stringify(get().talking)) set({ talking: next });
       });
       const unsubHeartbeat = natsClient.onMessage(NATS_SUBJECTS.encoderStatus.heartbeat, (data) => {
         const parsed = HeartbeatStatusSchema.safeParse(data);
@@ -754,7 +827,7 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
       // Ask the api, which reports no session once the encoder has been silent for HEARTBEAT_STALE_MS, so the
       // "ON AIR" banner can't stick forever after an encoder crash.
       const staleTimer = setInterval(() => {
-        if (get().server?.session && Date.now() - serverUpdatedAt > HEARTBEAT_STALE_MS) void refreshServerState();
+        if (get().server?.sessions.length && Date.now() - serverUpdatedAt > HEARTBEAT_STALE_MS) void refreshServerState();
       }, SERVER_STALE_CHECK_MS);
       window.addEventListener("beforeunload", onBeforeUnload);
       window.addEventListener("pagehide", onPageHide);
@@ -762,6 +835,7 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
 
       return () => {
         unsubState();
+        unsubLevels();
         unsubHeartbeat();
         unsubStatus();
         clearInterval(staleTimer);
@@ -779,7 +853,8 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     stopTest,
     goLive,
     stopLocal,
-    stopAny,
+    stopMine,
+    stopSession,
     startMicReady,
     releaseMicReady,
 
@@ -825,3 +900,14 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     },
   };
 });
+
+/** This tab's Mic ready hold as presence reports it (brief §4.4): opening, or open but still inside the browser's
+ * capture warm-up, is "warming"; open and warm is "ready". */
+export function presenceMicReadyOf(state: Pick<LiveMicStoreState, "micReady" | "warmupRemainingMs">): PresenceMicReady {
+  if (state.micReady === "opening") return "warming";
+  if (state.micReady === "on") return state.warmupRemainingMs > 0 ? "warming" : "ready";
+  return "off";
+}
+
+// Report Mic ready changes to presence (it heartbeats at once on a real change and ignores repeats).
+useLiveMicStore.subscribe((state) => reportMicReady(presenceMicReadyOf(state)));

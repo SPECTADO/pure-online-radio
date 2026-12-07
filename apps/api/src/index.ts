@@ -5,8 +5,9 @@ import { config } from "./config/env.js";
 import { logger } from "./logger.js";
 import { connectNats, disconnectNats } from "./nats/client.js";
 import { startEncoderStatusSubscriber } from "./nats/subscriber.js";
+import { startLiveMicRevocationGuard } from "./modules/users/liveMicRevocation.js";
 import { redis } from "./redis/client.js";
-import { startScheduler, stopScheduler } from "./scheduler/index.js";
+import { startPresenceSweeper, startScheduler, stopScheduler } from "./scheduler/index.js";
 
 async function main(): Promise<void> {
   // Prisma connects lazily on first query; referencing the singleton here just
@@ -14,8 +15,10 @@ async function main(): Promise<void> {
   void prisma;
 
   await connectNats();
+  startLiveMicRevocationGuard();
   startEncoderStatusSubscriber();
   const schedulerTimer = startScheduler();
+  const presenceTimer = startPresenceSweeper();
 
   const app = createApp();
   const server = createServer(app);
@@ -31,6 +34,7 @@ async function main(): Promise<void> {
     logger.info({ signal }, "shutting down");
 
     stopScheduler(schedulerTimer);
+    stopScheduler(presenceTimer);
     server.close();
 
     await Promise.allSettled([disconnectNats(), redis.quit(), prisma.$disconnect()]);

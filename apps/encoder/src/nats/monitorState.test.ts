@@ -184,7 +184,7 @@ describe("MonitorStateTracker", () => {
 });
 
 describe("monitorMicFromLiveState", () => {
-  const session = (state: "connecting" | "live" | "reconnecting" | "ending"): LiveStateSnapshot["session"] => ({
+  const session = (state: "connecting" | "live" | "reconnecting" | "ending"): LiveStateSnapshot["sessions"][number] => ({
     sessionId: "s1",
     userId: "u1",
     userName: "Alice",
@@ -194,20 +194,20 @@ describe("monitorMicFromLiveState", () => {
   });
 
   it("is active only while the session is live", () => {
-    expect(monitorMicFromLiveState({ session: null, musicVolume: 0.3 }, false)).toEqual({ active: false, ducked: false, musicVolume: 0.3 });
-    expect(monitorMicFromLiveState({ session: session("connecting"), musicVolume: 0.3 }, false).active).toBe(false);
-    expect(monitorMicFromLiveState({ session: session("live"), musicVolume: 0.4 }, true)).toEqual({ active: true, ducked: true, musicVolume: 0.4 });
-    expect(monitorMicFromLiveState({ session: session("reconnecting"), musicVolume: 0.3 }, true).active).toBe(false);
-    expect(monitorMicFromLiveState({ session: session("ending"), musicVolume: 0.3 }, true).active).toBe(false);
+    expect(monitorMicFromLiveState({ sessions: [], musicVolume: 0.3 }, false)).toEqual({ active: false, ducked: false, musicVolume: 0.3 });
+    expect(monitorMicFromLiveState({ sessions: [session("connecting")], musicVolume: 0.3 }, false).active).toBe(false);
+    expect(monitorMicFromLiveState({ sessions: [session("live")], musicVolume: 0.4 }, true)).toEqual({ active: true, ducked: true, musicVolume: 0.4 });
+    expect(monitorMicFromLiveState({ sessions: [session("reconnecting")], musicVolume: 0.3 }, true).active).toBe(false);
+    expect(monitorMicFromLiveState({ sessions: [session("ending")], musicVolume: 0.3 }, true).active).toBe(false);
   });
 
   it("takes `ducked` from the mixer, not from the session state", () => {
     // Live but nothing decoded yet: the mixer has not ducked.
-    expect(monitorMicFromLiveState({ session: session("live"), musicVolume: 0.3 }, false).ducked).toBe(false);
+    expect(monitorMicFromLiveState({ sessions: [session("live")], musicVolume: 0.3 }, false).ducked).toBe(false);
     // Ending / reconnecting: the buffered tail still plays (or the duck is holding), so the music is still down.
-    expect(monitorMicFromLiveState({ session: session("ending"), musicVolume: 0.3 }, true)).toEqual({ active: false, ducked: true, musicVolume: 0.3 });
-    expect(monitorMicFromLiveState({ session: session("reconnecting"), musicVolume: 0.3 }, true).ducked).toBe(true);
+    expect(monitorMicFromLiveState({ sessions: [session("ending")], musicVolume: 0.3 }, true)).toEqual({ active: false, ducked: true, musicVolume: 0.3 });
+    expect(monitorMicFromLiveState({ sessions: [session("reconnecting")], musicVolume: 0.3 }, true).ducked).toBe(true);
     // The session is gone but the duck flag is the mixer's: it is reported as it is.
-    expect(monitorMicFromLiveState({ session: null, musicVolume: 0.3 }, true).ducked).toBe(true);
+    expect(monitorMicFromLiveState({ sessions: [], musicVolume: 0.3 }, true).ducked).toBe(true);
   });
 });

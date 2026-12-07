@@ -445,6 +445,7 @@ describe("LiveMicServer + LiveMicController end to end", () => {
       userName: "Alice",
       musicVolume: 0.3,
       takeOver: false,
+      replaceSessionId: null,
     });
 
     const a = await connect(port, "/sess-e2e");

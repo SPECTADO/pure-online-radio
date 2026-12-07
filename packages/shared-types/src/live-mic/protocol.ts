@@ -31,9 +31,18 @@ export const LIVE_MIC_CLOSE_CODES = {
   normal: 1000,
   /** Bad/missing token, invalid or wrong-version hello, or no hello within LIVE_MIC_HELLO_TIMEOUT_MS. */
   unauthorized: 4001,
-  /** The session was stopped, taken over, timed out or reached its expiresAt. */
+  /**
+   * The session itself ended: stopped (by its presenter or by someone with live.manageOthers), replaced by the same
+   * user's newer session (another tab or device -- one session per user, ending reason `replaced`), kicked to make
+   * room under LIVE_MIC_MAX_SESSIONS (`taken over`), timed out or reached its expiresAt. Other presenters' sessions
+   * are not affected by any of these.
+   */
   sessionEnded: 4008,
-  /** A newer connection for the same session replaced this one (the newer socket wins). */
+  /**
+   * A newer CONNECTION for the same session replaced this one (the newer socket wins; e.g. a reconnect raced the old
+   * socket's close). This is about sockets, not sessions: a new session of the same user ends the old session with
+   * `sessionEnded` instead.
+   */
   replaced: 4009,
   /** The first audio message was not binary or failed the container magic check for `hello.format`. Terminal. */
   badStream: 4400,
@@ -215,7 +224,10 @@ export type LiveMicStatsMessage = z.infer<typeof LiveMicStatsMessageSchema>;
 /** Common `ending.reason` values; the field itself is free text shown to the user. */
 export const LIVE_MIC_ENDING_REASONS = {
   stopped: "stopped",
+  /** Someone with live.manageOthers ended this session to make room for theirs (cap reached). */
   takenOver: "taken over",
+  /** The same user started a new session (another tab or device): one session per user. */
+  replaced: "replaced by your new session",
   expired: "expired",
   connectTimeout: "connect timeout",
   reconnectTimeout: "reconnect timeout",
@@ -227,6 +239,28 @@ export const LIVE_MIC_ENDING_REASONS = {
  * the active session instead of a generic 503 even when its mirror had not heard of that session yet.
  */
 export const LIVE_MIC_START_ALREADY_ACTIVE_ERROR = "a live mic session is already active";
+
+/**
+ * Several presenters can be on air at once (v0.4.0, brief amendment 13): at most this many sessions that are not
+ * `ending`, one per user. A code constant on purpose -- not an env var or a stream setting. Every presenter is one
+ * small ffmpeg Opus decoder and ~96 kbit/s of uplink.
+ */
+export const LIVE_MIC_MAX_SESSIONS = 4;
+
+/**
+ * Prefix of the CommandAck `error` with which a multi-session encoder refuses a `live.start` because
+ * LIVE_MIC_MAX_SESSIONS sessions are already on air (none of them the caller's own, and no `replaceSessionId` was
+ * given). Like the legacy busy refusal, the encoder publishes its `live.state` right before the ack. (The legacy
+ * LIVE_MIC_START_ALREADY_ACTIVE_ERROR above is only sent by a pre-0.4.0 single-session encoder.)
+ */
+export const LIVE_MIC_START_CAP_REACHED_ERROR = "the live mic session limit is reached";
+
+/** `radio.encoder.status.live.levels` cadence: the encoder re-evaluates every presenter's talking flag this often. */
+export const LIVE_MIC_LEVELS_INTERVAL_MS = 500;
+/** A presenter counts as talking while the on-air (played-out) peak is at or above this level ... */
+export const LIVE_MIC_TALKING_THRESHOLD_DB = -40;
+/** ... and for this long after it last was, so pauses between words do not flicker the indicator. */
+export const LIVE_MIC_TALKING_HOLD_MS = 1_000;
 
 export const LiveMicEndingMessageSchema = z.object({
   type: z.literal("ending"),

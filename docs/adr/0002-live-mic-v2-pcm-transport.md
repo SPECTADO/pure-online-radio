@@ -4,7 +4,7 @@ spoor_id: ca48dc5b-6063-445a-84fa-4c36b08cb3fa
 # ADR-0002: Live mic v2 — raw PCM transport, encoder-owned sessions
 
 - **Date:** 2026-12-05
-- **Status:** Accepted (pending owner review); superseded in part by [ADR-0007](0007-live-mic-v3-opus-chunks-per-connection-decoder.md) (see below)
+- **Status:** Accepted (pending owner review); superseded in part by [ADR-0007](0007-live-mic-v3-opus-chunks-per-connection-decoder.md) and by [ADR-0018](0018-several-live-mic-sessions-at-once.md) (decision 5's single-session rule: several sessions, one per user, cap 4; see below)
 - **Deciders:** Claude (agent, multi-agent implement/review workflow), requested by Ladislav Soukup, who granted a
   free hand to replace the transport and asked for no v1 backward compatibility
 - **Supersedes:** ADR-0001 decision 1 entirely, and the `wsUrl` / `live.ended` parts of decision 3
@@ -15,8 +15,15 @@ spoor_id: ca48dc5b-6063-445a-84fa-4c36b08cb3fa
 > concern that buffer: the replay queue (3), the jitter estimate (2) and the draining-tail rule (1, now a splice
 > between decoders). The "Uplink is ~768 kbit/s", "Latency ~220 ms" and "resampler has no anti-alias filter"
 > consequences no longer apply. Still in force: the URL without a token, hello/ready, close codes 4001/4008/4009,
-> decisions 4-8 (limiter and duck, encoder-owned session state, persisted music volume, panel store, browser
-> processing off) and amendments 4 (peak limiter, now in `micLimiterWorklet.js`), 5 and 6.
+> decisions 4 and 6-8 (limiter and duck, persisted music volume, panel store, browser processing off), decision 5
+> except its single-session rule (see the ADR-0018 note below) and amendments 4 (peak limiter, now in
+> `micLimiterWorklet.js`), 5 and 6.
+>
+> **Superseded in part by ADR-0018 (2026-12-07).** Replaced: decision 5's "a second start is refused unless
+> `takeOver` is set". Several sessions may now be on air at once (at most 4, one per user); a user's new session
+> replaces their own older one, and `takeOver` is only a compatibility flag for a pre-0.4.0 encoder. The rest of
+> decision 5 (encoder-owned session state, the api mirror, the token digest) still applies, now as a list of
+> sessions.
 
 ## Context
 

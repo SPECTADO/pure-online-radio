@@ -8,16 +8,20 @@ async function main() {
   // deploy/docker-compose.yml runs this seed on EVERY `up` (so a fresh install needs no manual step)
   // and sets SEED_ADMIN_RESET_PASSWORD=false there: an existing admin then keeps whatever password
   // it has now. Unset/anything else = the original behaviour (resync to SEED_ADMIN_PASSWORD).
+  //
+  // A reset is also the documented lockout recovery (README Troubleshooting, ADR-0014): it sets the
+  // password, re-activates the account, restores role ADMIN and bumps sessionVersion, which logs that
+  // account out everywhere. Set SEED_ADMIN_RESET_PASSWORD back to false afterwards in a deploy --
+  // otherwise every `up` resets the password and logs the admin out again.
   const resetPassword = process.env.SEED_ADMIN_RESET_PASSWORD !== "false";
 
   const passwordHash = await bcrypt.hash(password, 12);
 
   await prisma.user.upsert({
     where: { username },
-    // Keeps the admin credential in sync with SEED_ADMIN_PASSWORD on every
-    // reseed (e.g. after rotating .env secrets) rather than silently keeping
-    // whatever was hashed the very first time this ran.
-    update: resetPassword ? { passwordHash, role: "ADMIN" } : {},
+    update: resetPassword
+      ? { passwordHash, role: "ADMIN", isActive: true, sessionVersion: { increment: 1 } }
+      : {},
     create: {
       username,
       passwordHash,

@@ -7,6 +7,7 @@ import { rowActionButton } from "../lib/buttonStyles";
 import { formatEpisodeDuration, podcastEpisodeAudioPath, useQueuedEpisodeIds } from "../lib/podcasts";
 import { useAddToQueue } from "../lib/useAddToQueue";
 import { PreviewButton } from "./PreviewButton";
+import { gateProps, useCan } from "../lib/permissions";
 
 const PAGE_SIZE = 25;
 const SEARCH_DEBOUNCE_MS = 300;
@@ -30,6 +31,7 @@ export function PodcastEpisodeList({
   queueDisabledReason?: string;
 }) {
   const addToQueue = useAddToQueue();
+  const canQueue = useCan("queue.manage");
   const queuedEpisodeIds = useQueuedEpisodeIds();
   const [page, setPage] = useState(1);
   const [searchInput, setSearchInput] = useState("");
@@ -144,8 +146,10 @@ export function PodcastEpisodeList({
                   <>
                     <button
                       type="button"
-                      disabled={addToQueue.isPending || queueDisabledReason !== undefined}
-                      title={queueDisabledReason}
+                      {...gateProps(canQueue, "queue.manage", {
+                        disabled: addToQueue.isPending || queueDisabledReason !== undefined,
+                        title: queueDisabledReason,
+                      })}
                       onClick={() =>
                         addToQueue.mutate({
                           mediaKind: "PODCAST",
@@ -160,8 +164,10 @@ export function PodcastEpisodeList({
                     </button>
                     <button
                       type="button"
-                      disabled={addToQueue.isPending || queueDisabledReason !== undefined}
-                      title={queueDisabledReason}
+                      {...gateProps(canQueue, "queue.manage", {
+                        disabled: addToQueue.isPending || queueDisabledReason !== undefined,
+                        title: queueDisabledReason,
+                      })}
                       onClick={() =>
                         addToQueue.mutate({
                           mediaKind: "PODCAST",

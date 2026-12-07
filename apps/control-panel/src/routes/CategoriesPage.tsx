@@ -6,6 +6,7 @@ import { showToast } from "../lib/toastStore";
 import { ComingSoon } from "../components/ComingSoon";
 import { Modal } from "../components/Modal";
 import { rowActionButton, rowActionButtonDanger } from "../lib/buttonStyles";
+import { gateProps, useCan } from "../lib/permissions";
 
 const CATEGORIES_KEY = ["library", "categories"];
 
@@ -14,6 +15,7 @@ const inputClass =
 
 export function CategoriesPage() {
   const queryClient = useQueryClient();
+  const canManage = useCan("library.categories.manage");
   const [newName, setNewName] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -99,22 +101,24 @@ export function CategoriesPage() {
         <h1 className="text-2xl font-semibold text-slate-900">Categories</h1>
       </div>
 
-      <form onSubmit={handleCreate} className="flex max-w-md gap-2">
-        <input
-          type="text"
-          value={newName}
-          onChange={(e) => setNewName(e.target.value)}
-          placeholder="New category name"
-          className={inputClass}
-        />
-        <button
-          type="submit"
-          disabled={!newName.trim() || createMutation.isPending}
-          className="shrink-0 rounded-md bg-slate-900 px-4 py-1 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          + Add
-        </button>
-      </form>
+      {canManage && (
+        <form onSubmit={handleCreate} className="flex max-w-md gap-2">
+          <input
+            type="text"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="New category name"
+            className={inputClass}
+          />
+          <button
+            type="submit"
+            disabled={!newName.trim() || createMutation.isPending}
+            className="shrink-0 rounded-md bg-slate-900 px-4 py-1 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            + Add
+          </button>
+        </form>
+      )}
       {createError && <p className="text-sm text-red-600">{createError}</p>}
 
       {query.isLoading && <p className="text-sm text-slate-500">Loading…</p>}
@@ -197,6 +201,7 @@ export function CategoriesPage() {
                             <>
                               <button
                                 type="button"
+                                {...gateProps(canManage, "library.categories.manage")}
                                 onClick={() => startEditing(category)}
                                 className={rowActionButton}
                               >
@@ -204,6 +209,7 @@ export function CategoriesPage() {
                               </button>
                               <button
                                 type="button"
+                                {...gateProps(canManage, "library.categories.manage")}
                                 onClick={() => setPendingDelete(category)}
                                 className={rowActionButtonDanger}
                               >

@@ -30,6 +30,8 @@ export const useToastStore = create<ToastState>((set) => ({
  * fire a toast too, and hooks can't be called from those.
  */
 export function showToast(type: ToastType, message: string): void {
+  // The same message already on screen (e.g. several "no permission" 403s from one click): don't stack it.
+  if (useToastStore.getState().toasts.some((t) => t.type === type && t.message === message)) return;
   const id = newId();
   useToastStore.setState((state) => ({ toasts: [...state.toasts, { id, type, message }] }));
   setTimeout(() => useToastStore.getState().dismiss(id), AUTO_DISMISS_MS[type]);

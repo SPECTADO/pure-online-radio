@@ -9,6 +9,13 @@ import { FRAME_MS, FRAME_SAMPLES, FRAME_BYTES, SAMPLES_PER_CHANNEL_PER_FRAME, CH
 const FRAME_MS_NS = BigInt(FRAME_MS) * 1_000_000n;
 const SILENCE_FRAME = Buffer.alloc(FRAME_BYTES); // all-zero f32le frame, written when a tick fails
 const TICK_ERROR_LOG_INTERVAL_MS = 10_000;
+/**
+ * Automatic mic-bus headroom while two or more presenters deliver audio at once (v0.4.0 multi-presenter): -3 dB on
+ * the summed mics, ramped across one frame, so two voices at full level do not drive the master limiter as hard.
+ * A single presenter stays at unity (bit-identical to before). The limiter still catches whatever peaks remain.
+ */
+export const MULTI_MIC_HEADROOM_DB = -3;
+const MULTI_MIC_HEADROOM_GAIN = dbToLinear(MULTI_MIC_HEADROOM_DB);
 
 /** Where finished frames go: the PCM FIFO in production (core/fifoWriter.ts), a collector in tests. */
 export interface FrameSink {
@@ -32,8 +39,9 @@ interface JingleSlot {
  * own gain and the music duck it requests (`1 - (1 - duckGain) * jingleGain`); both are interpolated
  * linearly across each frame, so there is no 20 ms zipper.
  *
- * Mic overlay: any number of mic sources (normally one; briefly two while a new session starts as the previous
- * one finishes fading), summed at unity -- the browser sets the mic level. The music duck for the mic
+ * Mic overlay: any number of mic sources (one per presenter on air -- up to LIVE_MIC_MAX_SESSIONS -- plus, briefly,
+ * a replaced session's tail), summed at unity -- the browser sets the mic level -- except that while two or more
+ * deliver at once the mic sum gets MULTI_MIC_HEADROOM_DB of headroom (ramped). The music duck for the mic
  * (core/duck.ts) is keyed to the mic *delivering* audio (a non-null frame), with hold and dB ramps; it never
  * engages merely because a source is mounted. The combined music gain is min(micDuck, jingleDuck).
  *
@@ -58,6 +66,8 @@ export class Mixer {
   private musicVolumeLinear: number;
   private lastMicDuckGain = 1;
   private lastMicDuckEngaged = false;
+  /** Gain applied to the mic sum at the end of the previous frame (1, or MULTI_MIC_HEADROOM_GAIN). */
+  private lastMicBusGain = 1;
   /**
    * Called when the mic duck engages (the mic started delivering) or releases (hold over, or the source was
    * unmounted). Runs inside the frame render: keep it cheap. The Realtime monitor's `mic.ducked` follows it.
@@ -179,6 +189,7 @@ export class Mixer {
     // --- mic(s): summed first so the duck knows whether any mic delivered this frame ---
     mix.fill(0);
     let micDelivering = false;
+    let micsDelivering = 0;
     for (const source of this.micSources) {
       let frame: Float32Array | null;
       try {
@@ -192,7 +203,20 @@ export class Mixer {
       }
       if (!frame) continue;
       micDelivering = true;
+      micsDelivering += 1;
       for (let i = 0; i < FRAME_SAMPLES; i++) mix[i]! += frame[i]!;
+    }
+    // Headroom for several presenters talking at once, ramped across the frame (no zipper on the switch).
+    const busStart = this.lastMicBusGain;
+    const busEnd = micsDelivering >= 2 ? MULTI_MIC_HEADROOM_GAIN : 1;
+    this.lastMicBusGain = busEnd;
+    if (busStart !== 1 || busEnd !== 1) {
+      for (let k = 0; k < n; k++) {
+        const g = busStart + (busEnd - busStart) * ((k + 1) / n);
+        const i = k * CHANNELS;
+        mix[i]! *= g;
+        mix[i + 1]! *= g;
+      }
     }
 
     // --- music gain: min(mic duck, jingle duck), both interpolated across the frame ---

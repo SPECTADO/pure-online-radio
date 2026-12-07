@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { PlaybackModeSchema } from "../dto/common.js";
 import { NowPlayingSchema } from "../dto/now-playing.js";
+import { PresenceSnapshotSchema } from "../dto/presence.js";
 import { LiveSessionStateSchema } from "../live-mic/protocol.js";
 
 /** Every command/status/control payload agreed on by api <-> encoder <-> control-panel. */
@@ -36,9 +37,16 @@ export const JingleStopCommandSchema = z.object({ commandId: z.string() });
 export type JingleStopCommand = z.infer<typeof JingleStopCommandSchema>;
 
 // Authorizes a mic session on the encoder (state `connecting` until the browser's websocket says hello).
-// The encoder rejects it (ack ok:false) while another session is active unless takeOver is true, in which
-// case the active session is ended with reason "taken over". `token` is a secret: never log it or store it
-// in an audit payload.
+// Several presenters may be on air at once (LIVE_MIC_MAX_SESSIONS, one session per user):
+//  - a session of the SAME userId that is still on air is always replaced (ended with reason "replaced by your
+//    new session") -- a new tab/device replaces your own;
+//  - `replaceSessionId`, when set, names another session to end ("taken over") to make room when the cap is
+//    reached -- the api only forwards it after checking ownership / live.manageOthers;
+//  - otherwise, with LIVE_MIC_MAX_SESSIONS other sessions on air, the encoder refuses (ack ok:false,
+//    LIVE_MIC_START_CAP_REACHED_ERROR).
+// `takeOver` is the pre-0.4.0 single-session flag ("end whoever is on air"); a multi-session encoder ignores it. The
+// api sets it (for a pre-0.4.0 encoder) only when everything on air is the caller's own session or the authorized
+// `replaceSessionId`, and false otherwise. `token` is a secret: never log it or store it in an audit payload.
 export const LiveStartCommandSchema = z.object({
   commandId: z.string(),
   sessionId: z.string(),
@@ -49,6 +57,7 @@ export const LiveStartCommandSchema = z.object({
   // Station music level under the mic (linear 0..1), applied for this session.
   musicVolume: z.number().min(0).max(1),
   takeOver: z.boolean().default(false),
+  replaceSessionId: z.string().nullable().default(null),
 });
 export type LiveStartCommand = z.infer<typeof LiveStartCommandSchema>;
 
@@ -95,7 +104,7 @@ export type RelayCancelCommand = z.infer<typeof RelayCancelCommandSchema>;
 // /status) can't drift apart on what "stale" means.
 export const HEARTBEAT_STALE_MS = 15_000;
 
-/** The encoder's current mic session, as published in `live.state` and embedded in the heartbeat. */
+/** One mic session on the encoder, as published in `live.state` and embedded in the heartbeat. */
 export const LiveSessionInfoSchema = z.object({
   sessionId: z.string(),
   userId: z.string().nullable(),
@@ -106,19 +115,63 @@ export const LiveSessionInfoSchema = z.object({
 });
 export type LiveSessionInfo = z.infer<typeof LiveSessionInfoSchema>;
 
-/** Live mic snapshot: the active session (null when off air) and the music level under the mic (linear 0..1). */
-export const LiveStateSnapshotSchema = z.object({
-  session: LiveSessionInfoSchema.nullable(),
+/**
+ * Compatibility for ONE release (v0.4.x, brief amendment 13): a pre-0.4.0 encoder publishes `session` (one session
+ * or null) instead of `sessions`. Such a payload is upgraded to `sessions: [session]` / `[]` before validation, so
+ * every consumer only ever reads `sessions`. Remove in 0.5.0.
+ */
+function upgradeLegacyLiveSnapshot(raw: unknown): unknown {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const o = raw as Record<string, unknown>;
+  if (Array.isArray(o.sessions) || !("session" in o)) return raw;
+  return { ...o, sessions: o.session ? [o.session] : [] };
+}
+
+const LiveStateSnapshotObject = z.object({
+  /** Every session the encoder holds, oldest first, including ones that are `ending` (draining their tail). */
+  sessions: z.array(LiveSessionInfoSchema),
+  /**
+   * Deprecated mirror of `sessions` for pre-0.4.0 consumers: the first session that is not `ending` (else the first,
+   * else null). Read `sessions`. Remove in 0.5.0.
+   */
+  session: LiveSessionInfoSchema.nullable().optional(),
   musicVolume: z.number().min(0).max(1),
 });
-export type LiveStateSnapshot = z.infer<typeof LiveStateSnapshotSchema>;
 
-// `radio.encoder.status.live.state` -- published on every change of the session or music volume. The encoder
+/** Live mic snapshot: every session on the encoder and the station music level under the mic (linear 0..1). */
+export const LiveStateSnapshotSchema = z.preprocess(upgradeLegacyLiveSnapshot, LiveStateSnapshotObject);
+export type LiveStateSnapshot = z.infer<typeof LiveStateSnapshotObject>;
+
+/** The value of the deprecated `session` field for a list of sessions (see LiveStateSnapshotObject). */
+export function legacyPrimaryLiveSession(sessions: readonly LiveSessionInfo[]): LiveSessionInfo | null {
+  return sessions.find((s) => s.state !== "ending") ?? sessions[0] ?? null;
+}
+
+// `radio.encoder.status.live.state` -- published on every change of a session or of the music volume. The encoder
 // is the source of truth; the api mirrors it and the control panel renders "on air" from it.
-export const LiveStateStatusSchema = LiveStateSnapshotSchema.extend({
-  ts: z.string().datetime(),
-});
+export const LiveStateStatusSchema = z.preprocess(
+  upgradeLegacyLiveSnapshot,
+  LiveStateSnapshotObject.extend({ ts: z.string().datetime() }),
+);
 export type LiveStateStatus = z.infer<typeof LiveStateStatusSchema>;
+
+/** One presenter in `live.levels`. */
+export const LiveSessionLevelSchema = z.object({
+  sessionId: z.string(),
+  userId: z.string().nullable(),
+  /** The on-air (played-out) peak reached LIVE_MIC_TALKING_THRESHOLD_DB within the last LIVE_MIC_TALKING_HOLD_MS. */
+  talking: z.boolean(),
+});
+export type LiveSessionLevel = z.infer<typeof LiveSessionLevelSchema>;
+
+// `radio.encoder.status.live.levels` -- who is talking right now, separate from `live.state` so its ~2 Hz cadence
+// never churns the session state. Evaluated every LIVE_MIC_LEVELS_INTERVAL_MS but published only when a session's
+// flag or the session list changes (and once with an empty list after the last session is gone). Display only.
+export const LiveLevelsStatusSchema = z.object({
+  ts: z.string().datetime(),
+  sessions: z.array(LiveSessionLevelSchema),
+});
+export type LiveLevelsStatus = z.infer<typeof LiveLevelsStatusSchema>;
 
 export const HeartbeatStatusSchema = z.object({
   ts: z.string().datetime(),
@@ -126,7 +179,10 @@ export const HeartbeatStatusSchema = z.object({
   activeSlots: z.object({
     primary: z.enum(["track", "filler", "relay", "none"]),
     jingle: z.boolean(),
+    // A mic source is mounted in the mixer: true while ANY presenter's session is on air (or still draining).
     mic: z.boolean(),
+    // How many mic sessions are on air (not `ending`); optional because a pre-0.4.0 encoder does not send it.
+    micSessions: z.number().int().nonnegative().optional(),
   }),
   mixerUnderruns: z.number().int().nonnegative(),
   hlsWriterHealthy: z.boolean(),
@@ -220,3 +276,8 @@ export const AlertBroadcastSchema = z.object({
   message: z.string(),
 });
 export type AlertBroadcast = z.infer<typeof AlertBroadcastSchema>;
+
+// `radio.control.presence` -- the api's presence snapshot (same shape as GET /presence), re-sent in full on
+// every change (join, leave/expiry, Mic ready, a user's abilities or name).
+export const PresenceControlBroadcastSchema = PresenceSnapshotSchema;
+export type PresenceControlBroadcast = z.infer<typeof PresenceControlBroadcastSchema>;

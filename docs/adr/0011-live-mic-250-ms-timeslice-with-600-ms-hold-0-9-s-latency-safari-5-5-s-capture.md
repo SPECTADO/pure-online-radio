@@ -18,6 +18,9 @@ anchors: [packages/shared-types/src/live-mic/protocol.ts, apps/encoder/src/contr
   design and the constants were chosen by Claude (agent), pending owner review
 - **Supersedes in part:** ADR-0007 (decision 1's 2 s timeslice, decision 2's "three timeslices" watchdog, decision
   4's 1.5 s trim threshold, and the ~2.6 s latency consequence)
+- **Superseded in part by:** [ADR-0018](0018-several-live-mic-sessions-at-once.md) (2026-12-07): its assumption of a
+  single live session no longer holds; up to 4 sessions (one per user) may be on air, and decision 4's song-start
+  wait uses the largest playout lag of every session on air or draining.
 
 ## Context
 

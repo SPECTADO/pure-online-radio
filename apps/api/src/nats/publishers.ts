@@ -124,7 +124,10 @@ export async function publishLiveStartCommand(params: {
   userId: string | null;
   userName: string;
   musicVolume: number;
+  /** Pre-0.4.0 encoder compatibility only (see LiveStartCommandSchema). */
   takeOver: boolean;
+  /** Another session to end to make room under the cap (already authorized by the route). */
+  replaceSessionId?: string | null;
 }): Promise<LiveStartCommand> {
   const command: LiveStartCommand = {
     commandId: params.commandId ?? randomUUID(),
@@ -135,6 +138,7 @@ export async function publishLiveStartCommand(params: {
     userName: params.userName,
     musicVolume: params.musicVolume,
     takeOver: params.takeOver,
+    replaceSessionId: params.replaceSessionId ?? null,
   };
   // The token is a bearer credential for the mic websocket: it must never reach the audit log.
   await auditAndPublish(NATS_SUBJECTS.cmd.liveStart, LiveStartCommandSchema, command, params.userId, (c) => ({

@@ -115,6 +115,15 @@ model User {
   username     String    @unique
   passwordHash String
   role         Role      @default(MANAGER)
+  // Permission keys (packages/shared-types/src/auth/permissions.ts) for MANAGER users. A plain text
+  // array validated by the shared Zod enum, not a Postgres enum (ADR-0014): unknown stale keys are
+  // ignored. ADMIN ignores it -- the role implicitly holds every key.
+  permissions    String[]  @default([])
+  // Shown in presence and on-air UI; falls back to username.
+  displayName    String?
+  // Carried as `sv` in every access/refresh token and compared on each request: bumping it logs the
+  // user out everywhere (password change/reset, deactivation, role change, seed reset).
+  sessionVersion Int       @default(0)
   isActive     Boolean   @default(true)
   lastLoginAt  DateTime?
   createdAt    DateTime  @default(now())
@@ -133,6 +142,7 @@ model User {
   updatedScratchPads      ScratchPad[]
   updatedStreamSettings   StreamSettings[]
   commandAuditLogs        CommandAuditLog[]
+  auditEvents             AuditEvent[]
 }
 
 // ── Library: songs & jingles ─────────────────────────────────────────────
@@ -683,4 +693,22 @@ model CommandAuditLog {
 
   @@index([createdAt])
   @@index([userId])
+}
+
+// Generic who-did-what log (logins, user/permission changes, library/schedule/settings/queue edits),
+// next to CommandAuditLog which keeps recording encoder commands. Never stores secrets. Pruned after
+// 90 days by the api scheduler. Read via GET /audit (`audit.view`).
+model AuditEvent {
+  id         String   @id @default(cuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String // e.g. "auth.login", "user.update", "song.delete"
+  targetType String // e.g. "user", "song", "settings"
+  targetId   String?
+  meta       Json     @default("{}")
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
 }

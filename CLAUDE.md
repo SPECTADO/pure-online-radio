@@ -18,7 +18,19 @@ The project began as a deliberately scoped "scaffold only" pass (infrastructure 
 the HLS pipeline, the DB schema), and the station-management features have since been implemented on top of it —
 queue resolution, library upload, clock wheels/scheduling, jingle/mic/relay mixing, the live mic, and podcasts (RSS
 episodes queued by rotation rules or by hand, streamed on air through the api's private-network-guarded proxy --
-never cached; see README "Podcasts" and ADR-0010).
+never cached; see README "Podcasts" and ADR-0010). v0.4.0 (multi-user, `docs/briefs/v0.4.0-multi-user.md`; ADR-0014 to ADR-0018) is released
+(verified by hand in the browser by the user): phase 1
+(permission keys on every api route, per-request user lookup, `sessionVersion` revocation; README "Users and
+permissions", ADR-0014), phase 2 (users CRUD, change password, `AuditEvent` log + Settings → Users / Audit Log),
+phase 3 (panel gating: `useCan`/`<Can>`/`gateProps`/`RequirePermission` in
+`apps/control-panel/src/lib/permissions.tsx`, sections hidden, inline actions disabled with a tooltip), phase 4
+(presence: Redis heartbeat per panel tab, `radio.control.presence` snapshot, top-bar `PresenceIndicator`; README
+"Presence (who is online)") and phase 5 (several presenters on the live mic: up to 4 sessions, one per user,
+`sessions[]` + `live.levels` contract, api `sessionId → userId` issuance map; README "Several presenters on the live
+mic", ADR-0018) are in. The live-mic contract still sends/accepts the legacy single `session` for one release --
+remove it in 0.5.0. A new panel action must be gated with the same key as its api route. A new api route must be registered with a
+guard from `apps/api/src/middleware/routeAccess.ts` and added to `apps/api/src/routePermissions.ts`, or the
+route-matrix test fails; writes behind `allow()`/`allowAny()` are audited automatically (`apps/api/src/lib/audit.ts`).
 
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)

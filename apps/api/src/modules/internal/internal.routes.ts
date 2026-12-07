@@ -11,7 +11,6 @@ import {
   type SilenceDirectiveDTO,
   type TrackDirectiveDTO,
 } from "@spectado/shared-types";
-import { internalOnly } from "../../middleware/internalOnly.js";
 import { isEpisodePlayed, resolvePodcastEpisodeForAir } from "../../lib/podcastEpisodeSelection.js";
 import { getPresignedGetUrl } from "../../lib/storage.js";
 import { proxyEpisodeAudio, signedEpisodeStreamUrl, verifyEpisodeStreamSignature } from "../podcasts/enclosureProxy.js";
@@ -19,13 +18,14 @@ import { logger } from "../../logger.js";
 import { incrementSongPlayCountAndFire } from "../../scheduler/scheduleRuleScheduler.js";
 import { ensureStreamSettings, toStreamSettingsDTO } from "../settings/streamSettings.js";
 import { ensureStationSettings } from "../settings/stationSettings.js";
+import { internalBearer, internalSigned } from "../../middleware/routeAccess.js";
 
 export const internalRoutes = Router();
 
 // The encoder's on-air podcast stream (a plain ffmpeg input, so it can't send the bearer token): guarded
-// by its own HMAC signature instead, hence registered BEFORE internalOnly. The webserver refuses
+// by its own HMAC signature instead (internalSigned), every other /internal route by internalBearer(). The webserver refuses
 // /api/internal/* outright, so only the compose network reaches it. See enclosureProxy.ts (ADR-0010).
-internalRoutes.get("/podcast-episodes/:episodeId/stream", async (req, res) => {
+internalRoutes.get("/podcast-episodes/:episodeId/stream", internalSigned(), async (req, res) => {
   const { episodeId } = req.params;
   if (!verifyEpisodeStreamSignature(episodeId, req.query.exp, req.query.sig)) {
     res.status(403).json({ error: "invalid or expired stream signature" });
@@ -41,8 +41,6 @@ internalRoutes.get("/podcast-episodes/:episodeId/stream", async (req, res) => {
   }
   await proxyEpisodeAudio(episode, req, res, "encoder");
 });
-
-internalRoutes.use(internalOnly);
 
 const claimInclude = {
   song: true,
@@ -324,7 +322,7 @@ async function toTrackDirective(
  * and LATEST never falls back, so the newest episode would never air. Undo it: delete the row's history
  * entry and mark it SKIPPED. Idempotent; anything but a PLAYED PODCAST row is ignored.
  */
-internalRoutes.post("/playback/failed", async (req, res) => {
+internalRoutes.post("/playback/failed", internalBearer(), async (req, res) => {
   const parsed = PlaybackFailedReportSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });
@@ -348,12 +346,12 @@ internalRoutes.post("/playback/failed", async (req, res) => {
 // Fetched once at encoder boot (apps/encoder/src/api/apiClient.ts) to build
 // its ffmpeg HLS argv -- there is no live-reload path, so this is a
 // boot-time-only read, not a poll.
-internalRoutes.get("/stream-settings", async (_req, res) => {
+internalRoutes.get("/stream-settings", internalBearer(), async (_req, res) => {
   const settings = await ensureStreamSettings();
   res.json(StreamSettingsSchema.parse(toStreamSettingsDTO(settings)));
 });
 
-internalRoutes.get("/playback/next", async (_req, res) => {
+internalRoutes.get("/playback/next", internalBearer(), async (_req, res) => {
   const settings = await ensureStationSettings();
   const claimed = await claimNextQueueItem();
 

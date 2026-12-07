@@ -9,11 +9,11 @@ import {
   type PodcastDTO,
   type PodcastEpisodeDTO,
 } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { logger } from "../../logger.js";
 import { deleteObject } from "../../lib/storage.js";
 import { proxyEpisodeAudio } from "./enclosureProxy.js";
 import { FeedFetchError, createPodcastFromFeed, refreshPodcast } from "./podcastIngest.js";
+import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 /**
  * Podcasts = RSS feeds whose episodes are streamed from the publisher (through the api's guarded
@@ -21,8 +21,6 @@ import { FeedFetchError, createPodcastFromFeed, refreshPodcast } from "./podcast
  * (scheduler/podcastRefreshScheduler.ts) and on demand (POST /:id/refresh).
  */
 export const podcastsRoutes = Router();
-
-podcastsRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
 
 const EPISODE_ORDER = [{ publishedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }] as const;
 
@@ -86,12 +84,12 @@ function findLivePodcast(id: string) {
   return prisma.podcast.findFirst({ where: { id, deletedAt: null } });
 }
 
-podcastsRoutes.get("/", async (_req, res) => {
+podcastsRoutes.get("/", authOnly(), async (_req, res) => {
   const podcasts = await prisma.podcast.findMany({ where: { deletedAt: null }, orderBy: { title: "asc" } });
   res.json(await Promise.all(podcasts.map(loadPodcastDTO)));
 });
 
-podcastsRoutes.post("/", async (req, res) => {
+podcastsRoutes.post("/", allow("library.podcasts.subscribe"), async (req, res) => {
   const parsed = CreatePodcastRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });
@@ -124,7 +122,7 @@ podcastsRoutes.post("/", async (req, res) => {
 // Authenticated proxy of an episode's enclosure for the control panel's preview player and the header
 // Monitor's Realtime deck (a cross-origin publisher URL without CORS would be silent there). On-air
 // playback goes through the same guarded proxy via a signed internal URL (enclosureProxy.ts).
-podcastsRoutes.get("/episodes/:episodeId/audio", async (req, res) => {
+podcastsRoutes.get("/episodes/:episodeId/audio", authOnly(), async (req, res) => {
   const episode = await prisma.podcastEpisode.findUnique({ where: { id: req.params.episodeId } });
   if (!episode) {
     res.status(404).json({ error: "episode not found" });
@@ -133,7 +131,7 @@ podcastsRoutes.get("/episodes/:episodeId/audio", async (req, res) => {
   await proxyEpisodeAudio(episode, req, res, "preview");
 });
 
-podcastsRoutes.get("/:id", async (req, res) => {
+podcastsRoutes.get("/:id", authOnly(), async (req, res) => {
   const podcast = await findLivePodcast(req.params.id);
   if (!podcast) {
     res.status(404).json({ error: "podcast not found" });
@@ -142,7 +140,7 @@ podcastsRoutes.get("/:id", async (req, res) => {
   res.json(await loadPodcastDTO(podcast));
 });
 
-podcastsRoutes.patch("/:id", async (req, res) => {
+podcastsRoutes.patch("/:id", allow("library.podcasts.edit"), async (req, res) => {
   const parsed = UpdatePodcastRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });
@@ -173,7 +171,7 @@ podcastsRoutes.patch("/:id", async (req, res) => {
  * item or a manually queued item still references it -- same idea as the song delete guard
  * (lib/mediaReferences.ts); pending rotation filler is dropped instead and the fill engine refills.
  */
-podcastsRoutes.delete("/:id", async (req, res) => {
+podcastsRoutes.delete("/:id", allow("library.podcasts.delete"), async (req, res) => {
   const podcast = await findLivePodcast(req.params.id);
   if (!podcast) {
     res.status(404).json({ error: "podcast not found" });
@@ -226,7 +224,7 @@ podcastsRoutes.delete("/:id", async (req, res) => {
   res.status(204).send();
 });
 
-podcastsRoutes.post("/:id/refresh", async (req, res) => {
+podcastsRoutes.post("/:id/refresh", allow("library.podcasts.edit"), async (req, res) => {
   const podcast = await findLivePodcast(req.params.id);
   if (!podcast) {
     res.status(404).json({ error: "podcast not found" });
@@ -237,7 +235,7 @@ podcastsRoutes.post("/:id/refresh", async (req, res) => {
   res.json(await loadPodcastDTO(fresh ?? podcast));
 });
 
-podcastsRoutes.get("/:id/episodes", async (req, res) => {
+podcastsRoutes.get("/:id/episodes", authOnly(), async (req, res) => {
   const parsed = PodcastEpisodeListQuerySchema.safeParse(req.query);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid query", details: parsed.error.issues });

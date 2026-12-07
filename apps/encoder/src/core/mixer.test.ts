@@ -150,6 +150,38 @@ describe("Mixer: music duck under the mic", () => {
   });
 });
 
+describe("Mixer: several presenters", () => {
+  it("sums two delivering mics with -3 dB headroom and the limiter keeps a hot sum under the ceiling (no clipping)", () => {
+    const music = new ConstSource(0.5);
+    const mixer = makeMixer(music, 0.3);
+    const a = new ConstSource(0.8);
+    const b = new ConstSource(0.8);
+    mixer.addMicSource(a);
+    mixer.addMicSource(b);
+    const levels = render(mixer, 400);
+    // 0.8 + 0.8 = 1.6 -> * 0.708 (-3 dB) = 1.13, plus ducked music: over the ceiling, so the limiter holds it there.
+    expect(Math.max(...levels)).toBeLessThanOrEqual(0.98);
+    expect(levels.at(-1)!).toBeGreaterThan(0.97);
+    expect(levels.every((v) => Number.isFinite(v))).toBe(true);
+  });
+
+  it("applies the headroom only while two or more deliver; one presenter stays at unity", () => {
+    const music = new ConstSource(0);
+    const mixer = makeMixer(music, 0);
+    const a = new ConstSource(0.2);
+    const b = new ConstSource(0.2);
+    b.on = false;
+    mixer.addMicSource(a);
+    mixer.addMicSource(b);
+    expect(render(mixer, 10).at(-1)).toBeCloseTo(0.2, 6);
+    b.on = true;
+    // 0.4 * 10^(-3/20)
+    expect(render(mixer, 10).at(-1)).toBeCloseTo(0.4 * Math.pow(10, -3 / 20), 5);
+    b.on = false;
+    expect(render(mixer, 10).at(-1)).toBeCloseTo(0.2, 6);
+  });
+});
+
 describe("Mixer: output stage", () => {
   it("is transparent when nothing exceeds the ceiling, with or without overlays", () => {
     const music = new ConstSource(0.9);

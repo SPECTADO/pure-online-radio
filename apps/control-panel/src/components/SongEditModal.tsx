@@ -7,6 +7,7 @@ import { showToast } from "../lib/toastStore";
 import { Modal } from "./Modal";
 import { CategoryPicker } from "./CategoryPicker";
 import { WaveformEditor } from "./WaveformEditor";
+import { gateProps, useCan } from "../lib/permissions";
 
 const DEFAULT_MIX_DURATIONS_MS = { defaultMixInDurationMs: 5000, defaultMixOutDurationMs: 5000 };
 
@@ -15,6 +16,7 @@ const inputClass =
 const labelClass = "mb-1 block text-sm font-medium text-slate-700";
 
 export function SongEditModal({ song, onClose }: { song: SongDTO; onClose: () => void }) {
+  const canReplaceAudio = useCan("library.music.upload");
   const queryClient = useQueryClient();
   const [title, setTitle] = useState(song.title);
   const [artist, setArtist] = useState(song.artist);
@@ -318,8 +320,10 @@ export function SongEditModal({ song, onClose }: { song: SongDTO; onClose: () =>
             <input
               type="file"
               accept="audio/*"
+              // Replacing the audio file also needs the kind's upload permission (the api checks it).
+              {...gateProps(canReplaceAudio, "library.music.upload")}
               onChange={(e) => setNewAudioFile(e.target.files?.[0] ?? null)}
-              className="block w-full text-sm text-slate-600"
+              className="block w-full text-sm text-slate-600 disabled:cursor-not-allowed disabled:opacity-50"
             />
           </label>
           <label>

@@ -1,17 +1,62 @@
 import { Router } from "express";
 import { Prisma, prisma } from "@spectado/database";
-import { StationSettingsSchema, UpdateStationSettingsRequestSchema } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
+import {
+  StationSettingsSchema,
+  UpdateStationSettingsRequestSchema,
+  type Permission,
+  type UpdateStationSettingsRequestDTO,
+} from "@spectado/shared-types";
+import { ensurePermission } from "../../middleware/auth.js";
 import { stationLogoUpload } from "../../middleware/upload.js";
 import { optionalStringField, parseJsonField } from "../../lib/multipartFields.js";
 import { deleteObject, extensionFor, stationLogoKey, uploadObject } from "../../lib/storage.js";
 import { ensureStationSettings, toStationSettingsDTO } from "./stationSettings.js";
+import { allowAny, authOnly } from "../../middleware/routeAccess.js";
 
 export const stationRoutes = Router();
 
-stationRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
+/** Programming fields (rules.manage); everything else in the form is station/branding (settings.station). */
+export const STATION_PROGRAMMING_FIELDS = [
+  "queuePlanningHorizonMinutes",
+  "defaultMixInDurationMs",
+  "defaultMixOutDurationMs",
+] as const;
 
-stationRoutes.get("/", async (_req, res) => {
+/** Which permission groups a PATCH /settings/station would actually change. */
+export function stationFieldsChanged(
+  existing: {
+    name: string;
+    description: string | null;
+    links: unknown;
+    timeFormat: string;
+    queuePlanningHorizonMinutes: number;
+    defaultMixInDurationMs: number;
+    defaultMixOutDurationMs: number;
+  },
+  next: UpdateStationSettingsRequestDTO,
+  hasLogoFile: boolean,
+): { station: boolean; programming: boolean } {
+  const programming = STATION_PROGRAMMING_FIELDS.some((field) => existing[field] !== next[field]);
+  const station =
+    hasLogoFile ||
+    !!next.removeLogo ||
+    existing.name !== next.name ||
+    (existing.description ?? null) !== (next.description ?? null) ||
+    existing.timeFormat !== next.timeFormat ||
+    canonicalJson(existing.links ?? []) !== canonicalJson(next.links);
+  return { station, programming };
+}
+
+/** JSON with sorted object keys and undefined members dropped: Postgres JSONB does not keep key order. */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)))
+      : v,
+  );
+}
+
+stationRoutes.get("/", authOnly(), async (_req, res) => {
   const settings = await ensureStationSettings();
   res.json(StationSettingsSchema.parse(toStationSettingsDTO(settings)));
 });
@@ -21,7 +66,7 @@ stationRoutes.get("/", async (_req, res) => {
 // the queue-planning horizon and the crossfade defaults are each edited from
 // their own form on the Queue Rules page, which only ever sends that one
 // field -- not the full station form.
-stationRoutes.patch("/", stationLogoUpload, async (req, res) => {
+stationRoutes.patch("/", allowAny("settings.station", "rules.manage"), stationLogoUpload, async (req, res) => {
   const existing = await ensureStationSettings();
 
   let links: unknown = existing.links;
@@ -52,6 +97,15 @@ stationRoutes.patch("/", stationLogoUpload, async (req, res) => {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });
     return;
   }
+
+  // Per-field permissions (brief amendment 7): the route guard let in anyone holding either key; a
+  // field only counts when it actually changes, so a form that echoes back the other group's current
+  // values is fine. Programming fields need rules.manage, branding/station fields settings.station.
+  const changed = stationFieldsChanged(existing, parsed.data, !!req.file);
+  const needed = new Set<Permission>();
+  if (changed.programming) needed.add("rules.manage");
+  if (changed.station) needed.add("settings.station");
+  if (!ensurePermission(req, res, ...needed)) return;
 
   const data: Prisma.StationSettingsUncheckedUpdateInput = {
     name: parsed.data.name,

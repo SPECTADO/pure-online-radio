@@ -1,13 +1,11 @@
 import { Router } from "express";
 import { type ExternalStream, prisma } from "@spectado/database";
 import { CreateExternalStreamRequestSchema, ExternalStreamSchema, type ExternalStreamDTO } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { triggerBookkeepingOnEdit, triggerFromPrisma, triggerToPrismaData } from "../../lib/scheduleTrigger.js";
 import { publishRelayStopCommand } from "../../nats/publishers.js";
+import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const externalStreamsRoutes = Router();
-
-externalStreamsRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
 
 function toExternalStreamDTO(stream: ExternalStream): ExternalStreamDTO {
   return {
@@ -24,12 +22,12 @@ function toExternalStreamDTO(stream: ExternalStream): ExternalStreamDTO {
   };
 }
 
-externalStreamsRoutes.get("/", async (_req, res) => {
+externalStreamsRoutes.get("/", authOnly(), async (_req, res) => {
   const streams = await prisma.externalStream.findMany({ orderBy: { createdAt: "desc" } });
   res.json(streams.map((stream) => ExternalStreamSchema.parse(toExternalStreamDTO(stream))));
 });
 
-externalStreamsRoutes.get("/:id", async (req, res) => {
+externalStreamsRoutes.get("/:id", authOnly(), async (req, res) => {
   const stream = await prisma.externalStream.findUnique({ where: { id: req.params.id } });
   if (!stream) {
     res.status(404).json({ error: "external stream not found" });
@@ -38,7 +36,7 @@ externalStreamsRoutes.get("/:id", async (req, res) => {
   res.json(ExternalStreamSchema.parse(toExternalStreamDTO(stream)));
 });
 
-externalStreamsRoutes.post("/", async (req, res) => {
+externalStreamsRoutes.post("/", allow("relays.manage"), async (req, res) => {
   const parsed = CreateExternalStreamRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });
@@ -63,7 +61,7 @@ externalStreamsRoutes.post("/", async (req, res) => {
   res.status(201).json(ExternalStreamSchema.parse(toExternalStreamDTO(stream)));
 });
 
-externalStreamsRoutes.patch("/:id", async (req, res) => {
+externalStreamsRoutes.patch("/:id", allow("relays.manage"), async (req, res) => {
   const existing = await prisma.externalStream.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "external stream not found" });
@@ -102,7 +100,7 @@ externalStreamsRoutes.patch("/:id", async (req, res) => {
   res.json(ExternalStreamSchema.parse(toExternalStreamDTO(stream)));
 });
 
-externalStreamsRoutes.delete("/:id", async (req, res) => {
+externalStreamsRoutes.delete("/:id", allow("relays.manage"), async (req, res) => {
   const existing = await prisma.externalStream.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "external stream not found" });

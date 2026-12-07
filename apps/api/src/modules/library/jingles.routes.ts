@@ -7,7 +7,6 @@ import {
   UpdateJingleRequestSchema,
   type JingleDTO,
 } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { audioUpload } from "../../middleware/upload.js";
 import { extractAudioMetadata, UNKNOWN_DURATION_ERROR } from "../../lib/audioMetadata.js";
 import { parseJsonArrayField, optionalStringField } from "../../lib/multipartFields.js";
@@ -15,10 +14,10 @@ import { deleteObject, extensionFor, jingleAudioKey, uploadObject } from "../../
 import { streamAudioResponse } from "../../lib/streamAudioResponse.js";
 import { ensureAllCategoryId } from "./allCategory.js";
 import { deletePendingRotationItems, findBlockingMediaReference } from "../../lib/mediaReferences.js";
+import { requireUploadPermissionForAudioFile } from "../../middleware/auth.js";
+import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const jinglesRoutes = Router();
-
-jinglesRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
 
 const jingleInclude = {
   categories: true,
@@ -53,7 +52,7 @@ async function resolveCategoryIds(requestedIds: string[]): Promise<string[]> {
   return [...new Set([...requestedIds, allCategoryId])];
 }
 
-jinglesRoutes.get("/", async (_req, res) => {
+jinglesRoutes.get("/", authOnly(), async (_req, res) => {
   const jingles = await prisma.jingle.findMany({
     include: jingleInclude,
     orderBy: { createdAt: "desc" },
@@ -63,7 +62,7 @@ jinglesRoutes.get("/", async (_req, res) => {
 
 // For control-panel audio preview -- streamed (not a direct S3 URL, which
 // a browser can never reach) with Range pass-through so <audio> can seek.
-jinglesRoutes.get("/:id/audio", async (req, res) => {
+jinglesRoutes.get("/:id/audio", authOnly(), async (req, res) => {
   const jingle = await prisma.jingle.findUnique({
     where: { id: req.params.id },
     select: { fileKey: true, fileMimeType: true },
@@ -75,7 +74,7 @@ jinglesRoutes.get("/:id/audio", async (req, res) => {
   await streamAudioResponse(req, res, jingle.fileKey, jingle.fileMimeType);
 });
 
-jinglesRoutes.get("/:id", async (req, res) => {
+jinglesRoutes.get("/:id", authOnly(), async (req, res) => {
   const jingle = await prisma.jingle.findUnique({
     where: { id: req.params.id },
     include: jingleInclude,
@@ -87,7 +86,7 @@ jinglesRoutes.get("/:id", async (req, res) => {
   res.json(JingleSchema.parse(toJingleDTO(jingle)));
 });
 
-jinglesRoutes.post("/", audioUpload, async (req, res) => {
+jinglesRoutes.post("/", allow("library.jingles.upload"), audioUpload, async (req, res) => {
   const audioFile = req.file;
   if (!audioFile) {
     res.status(400).json({ error: "an audio file ('file' field) is required" });
@@ -145,7 +144,8 @@ jinglesRoutes.post("/", audioUpload, async (req, res) => {
   }
 });
 
-jinglesRoutes.patch("/:id", audioUpload, async (req: Request<{ id: string }>, res) => {
+// Guard: edit; with an audio `file` also upload (an edit-only user cannot swap the audio).
+jinglesRoutes.patch("/:id", allow("library.jingles.edit"), audioUpload, requireUploadPermissionForAudioFile("library.jingles.upload"), async (req: Request<{ id: string }>, res) => {
   const existing = await prisma.jingle.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "jingle not found" });
@@ -205,7 +205,7 @@ jinglesRoutes.patch("/:id", audioUpload, async (req: Request<{ id: string }>, re
   }
 });
 
-jinglesRoutes.delete("/:id", async (req, res) => {
+jinglesRoutes.delete("/:id", allow("library.jingles.delete"), async (req, res) => {
   const existing = await prisma.jingle.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "jingle not found" });

@@ -9,6 +9,7 @@ import { ComingSoon } from "../components/ComingSoon";
 import { Modal } from "../components/Modal";
 import { ExternalStreamModal } from "../components/ExternalStreamModal";
 import { rowActionButton, rowActionButtonDanger } from "../lib/buttonStyles";
+import { gateProps, useCan } from "../lib/permissions";
 
 const EXTERNAL_STREAMS_KEY = ["external-streams"];
 
@@ -20,6 +21,7 @@ const END_BEHAVIOR_LABELS: Record<ExternalStreamDTO["endBehavior"], string> = {
 
 export function ExternalStreamsPage() {
   const timeFormat = useTimeFormat();
+  const canManage = useCan("relays.manage");
   const queryClient = useQueryClient();
   const [modalMode, setModalMode] = useState<"none" | "create" | ExternalStreamDTO>("none");
   const [pendingCancel, setPendingCancel] = useState<ExternalStreamDTO | null>(null);
@@ -52,8 +54,9 @@ export function ExternalStreamsPage() {
         <h1 className="text-2xl font-semibold text-slate-900">External Streams</h1>
         <button
           type="button"
+          {...gateProps(canManage, "relays.manage")}
           onClick={() => setModalMode("create")}
-          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
         >
           New stream
         </button>
@@ -107,7 +110,9 @@ export function ExternalStreamsPage() {
                       <button
                         type="button"
                         onClick={() => setModalMode(stream)}
-                        disabled={stream.status === "PLAYING" || stream.status === "CANCELLED"}
+                        {...gateProps(canManage, "relays.manage", {
+                          disabled: stream.status === "PLAYING" || stream.status === "CANCELLED",
+                        })}
                         className={rowActionButton}
                       >
                         Edit
@@ -115,6 +120,7 @@ export function ExternalStreamsPage() {
                       {stream.status !== "CANCELLED" && (
                         <button
                           type="button"
+                          {...gateProps(canManage, "relays.manage")}
                           onClick={() => setPendingCancel(stream)}
                           className={rowActionButtonDanger}
                         >

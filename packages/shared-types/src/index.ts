@@ -1,5 +1,8 @@
 export * from "./dto/common.js";
+export * from "./auth/permissions.js";
 export * from "./dto/auth.js";
+export * from "./dto/users.js";
+export * from "./dto/audit.js";
 export * from "./dto/category.js";
 export * from "./dto/batch.js";
 export * from "./dto/song.js";
@@ -23,6 +26,7 @@ export * from "./dto/scratch-pad.js";
 export * from "./dto/system-status.js";
 export * from "./dto/stream-settings.js";
 export * from "./dto/monitor.js";
+export * from "./dto/presence.js";
 
 export * from "./nats/subjects.js";
 export * from "./nats/messages.js";

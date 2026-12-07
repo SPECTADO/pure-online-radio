@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import type { AuthUserDTO } from "@spectado/shared-types";
-import { apiClient, ApiError, setOnSessionExpired } from "./apiClient";
+import { apiClient, ApiError, setOnForbidden, setOnSessionExpired } from "./apiClient";
 import { natsClient } from "./natsClient";
+import { leavePresence } from "./presenceStore";
 import { queryClient } from "./queryClient";
 
 interface AuthState {
@@ -16,7 +17,24 @@ interface AuthState {
   hydrate: () => Promise<void>;
   login: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
+  /** Bumps the server-side session version: every session of this user, on every device, ends. */
+  logoutEverywhere: () => Promise<void>;
+  /** After /auth/change-password: the api re-issued this browser's cookies and returned the user. */
+  setUser: (user: AuthUserDTO) => void;
+  /**
+   * Re-reads /auth/me while logged in, so permission changes made by an admin show up in the UI (nav,
+   * hidden/disabled buttons) without a re-login. Called on tab focus, by AppShell's 10-minute timer and
+   * after any 403. Throttled (unless `force`, which only reuses a request already in flight -- the 403 path uses
+   * it, so a 403 right after a focus refresh still re-gates the UI); a failure keeps the current user (a real
+   * logout arrives via the 401 path).
+   */
+  refreshUser: (options?: { force?: boolean }) => Promise<void>;
 }
+
+/** Minimum gap between two refreshUser() calls that actually hit the api (focus events can burst). */
+export const REFRESH_USER_MIN_INTERVAL_MS = 5_000;
+let lastUserRefreshAt = 0;
+let userRefreshInFlight: Promise<void> | null = null;
 
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
@@ -51,6 +69,8 @@ export const useAuthStore = create<AuthState>((set) => ({
   },
 
   logout: async () => {
+    // Leave the online list while the session cookie still works (afterwards the DELETE would 401).
+    await leavePresence();
     try {
       await apiClient.post("/auth/logout");
     } catch {
@@ -59,7 +79,43 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
     endLocalSession();
   },
+
+  logoutEverywhere: async () => {
+    // Unlike logout, a failure must not pretend it worked: the other sessions would still be alive.
+    await apiClient.post("/auth/logout-everywhere");
+    endLocalSession();
+  },
+
+  setUser: (user: AuthUserDTO) => set({ user }),
+
+  refreshUser: (options) => {
+    if (!useAuthStore.getState().user) return Promise.resolve();
+    if (userRefreshInFlight) return userRefreshInFlight;
+    const now = Date.now();
+    if (!options?.force && now - lastUserRefreshAt < REFRESH_USER_MIN_INTERVAL_MS) return Promise.resolve();
+    lastUserRefreshAt = now;
+    userRefreshInFlight = apiClient
+      .get<AuthUserDTO>("/auth/me")
+      .then((user) => {
+        // Logged out meanwhile (or a different user logged in): don't resurrect/overwrite the session.
+        const current = useAuthStore.getState().user;
+        if (current && current.id === user.id) set({ user });
+      })
+      .catch(() => {
+        // Transient failure: keep the current user. A dead session already ended via onSessionExpired.
+      })
+      .finally(() => {
+        userRefreshInFlight = null;
+      });
+    return userRefreshInFlight;
+  },
 }));
+
+/** Test hook: forget the refreshUser() throttle. */
+export function resetUserRefreshThrottle(): void {
+  lastUserRefreshAt = 0;
+  userRefreshInFlight = null;
+}
 
 /** Drops everything tied to the current session: the realtime socket (it'd otherwise stay
  * subscribed after logout) and cached queries (a different user logging in next in the same
@@ -73,4 +129,11 @@ function endLocalSession() {
 
 setOnSessionExpired(() => {
   if (useAuthStore.getState().user) endLocalSession();
+});
+
+// A 403 usually means the permissions this tab knows are stale: re-read them so the UI re-gates itself.
+// (The "no permission" toast is shown by queryClient's MutationCache for mutations without their own
+// error handling; mutations with one get the friendly message in ApiError.message.)
+setOnForbidden(() => {
+  void useAuthStore.getState().refreshUser({ force: true });
 });

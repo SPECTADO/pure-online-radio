@@ -14,7 +14,6 @@ import {
   UpdateSongRequestSchema,
   type SongDTO,
 } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { songUpload } from "../../middleware/upload.js";
 import { extractAudioMetadata, UNKNOWN_DURATION_ERROR } from "../../lib/audioMetadata.js";
 import { parseJsonArrayField, optionalStringField, optionalNumberField } from "../../lib/multipartFields.js";
@@ -30,10 +29,10 @@ import { pipeObjectToResponse, streamAudioResponse } from "../../lib/streamAudio
 import { deletePendingRotationItems, findBlockingMediaReference } from "../../lib/mediaReferences.js";
 import { ensureAllCategoryId } from "./allCategory.js";
 import { fetchCoverArtImage, searchSongMetadata } from "./metadataProviders/musicBrainzProvider.js";
+import { requireUploadPermissionForAudioFile } from "../../middleware/auth.js";
+import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const songsRoutes = Router();
-
-songsRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
 
 const songInclude = {
   categories: true,
@@ -77,7 +76,7 @@ async function resolveCategoryIds(requestedIds: string[]): Promise<string[]> {
   return [...new Set([...requestedIds, allCategoryId])];
 }
 
-songsRoutes.post("/batch-delete", async (req, res) => {
+songsRoutes.post("/batch-delete", allow("library.music.delete"), async (req, res) => {
   const parsed = BatchDeleteRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });
@@ -109,7 +108,7 @@ songsRoutes.post("/batch-delete", async (req, res) => {
   res.json(BatchResultSchema.parse({ count: songs.length }));
 });
 
-songsRoutes.post("/batch-category", async (req, res) => {
+songsRoutes.post("/batch-category", allow("library.music.edit"), async (req, res) => {
   const parsed = BatchCategoryRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });
@@ -145,7 +144,7 @@ songsRoutes.post("/batch-category", async (req, res) => {
 
 // Metadata search must be registered before "/:id" so "metadata-search" isn't
 // swallowed as a song id.
-songsRoutes.get("/metadata-search", async (req, res) => {
+songsRoutes.get("/metadata-search", allow("library.music.edit"), async (req, res) => {
   const parsed = MetadataSearchQuerySchema.safeParse(req.query);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid query", details: parsed.error.issues });
@@ -155,7 +154,7 @@ songsRoutes.get("/metadata-search", async (req, res) => {
   res.json(results.map((r) => MetadataSearchResultSchema.parse(r)));
 });
 
-songsRoutes.get("/", async (_req, res) => {
+songsRoutes.get("/", authOnly(), async (_req, res) => {
   const songs = await prisma.song.findMany({
     include: songInclude,
     orderBy: { createdAt: "desc" },
@@ -163,7 +162,7 @@ songsRoutes.get("/", async (_req, res) => {
   res.json(songs.map((song) => SongSchema.parse(toSongDTO(song))));
 });
 
-songsRoutes.get("/:id/cover-art", async (req, res) => {
+songsRoutes.get("/:id/cover-art", authOnly(), async (req, res) => {
   const song = await prisma.song.findUnique({
     where: { id: req.params.id },
     select: { coverArtKey: true },
@@ -181,7 +180,7 @@ songsRoutes.get("/:id/cover-art", async (req, res) => {
 
 // For control-panel audio preview -- same never-a-direct-S3-URL reasoning
 // as cover-art above, plus Range pass-through so the <audio> element can seek.
-songsRoutes.get("/:id/audio", async (req, res) => {
+songsRoutes.get("/:id/audio", authOnly(), async (req, res) => {
   const song = await prisma.song.findUnique({
     where: { id: req.params.id },
     select: { fileKey: true, fileMimeType: true },
@@ -193,7 +192,7 @@ songsRoutes.get("/:id/audio", async (req, res) => {
   await streamAudioResponse(req, res, song.fileKey, song.fileMimeType);
 });
 
-songsRoutes.get("/:id", async (req, res) => {
+songsRoutes.get("/:id", authOnly(), async (req, res) => {
   const song = await prisma.song.findUnique({
     where: { id: req.params.id },
     include: songInclude,
@@ -205,7 +204,7 @@ songsRoutes.get("/:id", async (req, res) => {
   res.json(SongSchema.parse(toSongDTO(song)));
 });
 
-songsRoutes.post("/", songUpload, async (req, res) => {
+songsRoutes.post("/", allow("library.music.upload"), songUpload, async (req, res) => {
   const files = req.files as Record<string, Express.Multer.File[]> | undefined;
   const audioFile = files?.file?.[0];
   if (!audioFile) {
@@ -286,7 +285,8 @@ songsRoutes.post("/", songUpload, async (req, res) => {
   }
 });
 
-songsRoutes.patch("/:id", songUpload, async (req: Request<{ id: string }>, res) => {
+// Guard: edit; with an audio `file` also upload (an edit-only user cannot swap the audio).
+songsRoutes.patch("/:id", allow("library.music.edit"), songUpload, requireUploadPermissionForAudioFile("library.music.upload"), async (req: Request<{ id: string }>, res) => {
   const existing = await prisma.song.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "song not found" });
@@ -403,7 +403,7 @@ songsRoutes.patch("/:id", songUpload, async (req: Request<{ id: string }>, res) 
   }
 });
 
-songsRoutes.post("/:id/apply-metadata", async (req, res) => {
+songsRoutes.post("/:id/apply-metadata", allow("library.music.edit"), async (req, res) => {
   const existing = await prisma.song.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "song not found" });
@@ -439,7 +439,7 @@ songsRoutes.post("/:id/apply-metadata", async (req, res) => {
   res.json(SongSchema.parse(toSongDTO(song)));
 });
 
-songsRoutes.delete("/:id", async (req, res) => {
+songsRoutes.delete("/:id", allow("library.music.delete"), async (req, res) => {
   const existing = await prisma.song.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "song not found" });

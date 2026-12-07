@@ -104,10 +104,14 @@ export function startEncoderStatusSubscriber(): void {
         logger.warn({ subject, issues: parsed.error.issues }, "[nats] invalid live.state status payload");
         return;
       }
-      applyLiveSnapshot({ session: parsed.data.session, musicVolume: parsed.data.musicVolume }, parsed.data.ts);
+      // `sessions` is always set: a pre-0.4.0 encoder's single `session` is upgraded by the shared schema.
+      applyLiveSnapshot({ sessions: parsed.data.sessions, musicVolume: parsed.data.musicVolume }, parsed.data.ts);
       void reconcileEncoderMusicVolume(parsed.data.musicVolume);
       return;
     }
+
+    // Who is talking (~2 Hz, on change). Display only: the panel subscribes to it directly; nothing to mirror.
+    if (subject === NATS_SUBJECTS.encoderStatus.liveLevels) return;
 
     if (subject === NATS_SUBJECTS.encoderStatus.commandAck) {
       const parsed = CommandAckStatusSchema.safeParse(data);

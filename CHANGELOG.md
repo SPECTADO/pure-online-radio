@@ -7,6 +7,77 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
+Several users with per-user permissions, presence and several presenters on the live mic. Spec:
+`docs/briefs/v0.4.0-multi-user.md`; decisions: ADR-0014 (permission model), ADR-0015 (audit), ADR-0016 (password
+reset by non-ADMINs), ADR-0017 (presence), ADR-0018 (several live-mic sessions).
+
+**Upgrading from 0.3.x:**
+
+- **Everybody must log in again.** Tokens issued before 0.4.0 are refused (see "Changed").
+- **Update all images together** (api, encoder, webserver with the panel) and let the `api-migrate`/seed step run
+  the new migration `20261208120000_user_permissions` (adds the permission columns and the audit log, backfills
+  existing MANAGER users). No new env vars or secrets.
+
+### Added
+
+- **Permissions** (0.4.0 phase 1, ADR-0014). Every api write is guarded by a permission key
+  (`packages/shared-types/src/auth/permissions.ts`); ADMIN is a superuser with every key, MANAGER holds a per-user
+  set. Reads stay open to every logged-in user except stream settings and system status. Every route declares its
+  guard, checked against `apps/api/src/routePermissions.ts` by a route-matrix test. `GET /auth/me` now returns
+  `displayName` and the effective `permissions`.
+- **User management** (0.4.0 phase 2). Settings → Users: create users from a template (Station manager, Program
+  director, Presenter, Music editor, Read-only, Admin) with grouped permission checkboxes, edit, reset passwords,
+  deactivate (logs the user out at once and stops their live mic) and "log out everywhere". Only an ADMIN can manage
+  ADMINs, change roles or grant `users.manage`; others grant only what they hold, and may reset the password of (or
+  reactivate) only users whose every permission they could grant themselves. At least one active ADMIN always
+  remains, and nobody can lock themselves out. No hard delete.
+- **Change password** and **Log out everywhere** in the new top-bar user menu.
+- **Audit log** (Settings → Audit Log, `audit.view`): logins, user changes and every successful change made in the
+  control panel (names of the fields submitted, not a diff; never values or secrets), plus refused user-management
+  attempts (`user.*Denied`), filterable by user, action and date; kept 90 days.
+- **The control panel follows your permissions** (0.4.0 phase 3). Pages you can't read (Stream Settings, System
+  Status, Users, Audit Log) are hidden from the menu; sections you can't use (Quick Add, podcast subscribe, the
+  voice-track recorder, category creation, the mic buttons) are hidden; other actions are greyed out with a tooltip
+  naming the permission they need; settings pages you can't change are marked "Read only". A refused action shows
+  "You don't have permission to do that.", and the panel re-reads your permissions when you return to the tab.
+- **Presence** (0.4.0 phase 4). The top bar shows who is logged in to the control panel: a chip per user with their
+  mic state (online, Mic ready, ON AIR), a dot on those who can control the broadcast, and a list with everyone's
+  abilities. Each panel tab heartbeats `POST /presence/heartbeat`; the api keeps it in Redis (45 s TTL) and publishes
+  the snapshot on the new NATS subject `radio.control.presence` (`GET /presence` for the initial load). Deactivated
+  or logged-out-everywhere users disappear at once. The heartbeat clock runs in a Web Worker so a panel left in a
+  background tab does not flicker out and back in; at most 20 tabs per user (429 beyond). Design: ADR-0017.
+- **Several presenters on the live mic at once** (0.4.0 phase 5, ADR-0018). Up to 4 presenters can be on air together,
+  one session per user (going on air in a second tab replaces your own). The 5th gets "The live mic is full"
+  (409 `capReached`); a user with `live.manageOthers` can **Replace** one presenter. The Dashboard and the sidebar
+  list every presenter with a stop button each, and a dot / presence chip pulses while that presenter is talking
+  (new NATS subject `radio.encoder.status.live.levels`). While two or more presenters talk at once the encoder gives
+  the mics 3 dB of headroom. It is turn-taking radio (~0.9 s mic latency, presenters hear each other only through the
+  stream): headphones are mandatory, and one room should use one session.
+- **Login throttling per IP** (50 failed attempts / 15 min, in addition to 10 per IP+username), so one client
+  rotating usernames cannot flood the audit log with failed-login rows.
+
+### Changed
+
+- All package versions are 0.4.0.
+- **Everyone logs in once after upgrading.** Tokens now carry only the user id and a session version (`sv`), and
+  the api reads the user from the database on every request, so deactivation and permission changes apply at once.
+  Tokens issued before 0.4.0 are refused.
+- **Existing MANAGER users** get every permission except `users.manage`, `audit.view` and `settings.stream` (the
+  migration backfills them); `GET/PATCH /settings/stream` and `GET /status` now need those keys (ADMINs have them).
+- **Live mic:** stopping or replacing **someone else's** session needs `live.manageOthers`; your own needs only
+  `live.broadcast`. `POST /live-mic/stop` now stops **every** presenter (needs `live.manageOthers` unless they are all
+  yours); stop one with `POST /live-mic/session/:id/stop` (404, not 409, for an unknown session).
+- **Live-mic contract:** `live.state`, the heartbeat's `live` and `GET /live-mic/state` carry `sessions[]` (the old
+  single `session` is still sent, and still accepted from an older encoder, for this one release — remove in 0.5.0);
+  `POST /live-mic/session` takes `replaceSessionId` instead of `takeOver` (accepted, ignored); the 409 body lists
+  every session (`reason`, `max`, `sessions`). **Update every image together** (api, encoder, webserver/panel).
+- **Headphone rule:** the header Stream monitor now asks for the "I'm on headphones" confirmation whenever anyone is
+  on air, not only while you are.
+- **`SEED_ADMIN_RESET_PASSWORD=true`** now also re-activates the seeded admin, restores role ADMIN and logs it out
+  everywhere (lockout recovery). Set it back to `false` afterwards.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added
@@ -128,7 +199,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/SPECTADO/pure-online-radio/releases/tag/v0.1.0

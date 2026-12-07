@@ -24,10 +24,11 @@ import { buildUpNextList, type UpNextDisplayEntry } from "../lib/queueTiming";
 import { useQueueReorder } from "../lib/useQueueReorder";
 import { formatDuration, formatTimeOfDay } from "../lib/format";
 import { useTimeFormat } from "../lib/useTimeFormat";
-import { LiveMicButton, LiveMicControls, MicReadyButton } from "../components/LiveMicControls";
+import { LiveMicControls, MicButtons } from "../components/LiveMicControls";
 import { ProgressBar } from "../components/ProgressBar";
 import { MediaKindBadge } from "../components/MediaKindBadge";
 import { QuickAddSection } from "../components/QuickAddSection";
+import { gateProps, useCan } from "../lib/permissions";
 import { ScheduledTag } from "../components/ScheduledTag";
 import { PodcastSelectionChip } from "../components/PodcastChip";
 
@@ -211,13 +212,14 @@ function NowPlayingSection({
   onSkip: () => void;
   skipDisabled: boolean;
 }) {
+  const canControl = useCan("playout.control");
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-6">
       <div className="mb-4 flex items-center justify-between">
         <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-400">Now Playing</h2>
         <button
           type="button"
-          disabled={skipDisabled}
+          {...gateProps(canControl, "playout.control", { disabled: skipDisabled })}
           onClick={onSkip}
           className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
         >
@@ -366,8 +368,13 @@ function UpNextSection({
 }) {
   const timeFormat = useTimeFormat();
   const { sensors, activeId, handleDragStart, handleDragEnd, handleDragCancel } = useQueueReorder(queueEntries);
+  // Without queue.manage the list is read-only: no drag handles.
+  const canReorder = useCan("queue.manage");
 
-  const draggableIds = useMemo(() => upNext.filter(isDraggableUpNextRow).map((row) => row.entry.id), [upNext]);
+  const draggableIds = useMemo(
+    () => (canReorder ? upNext.filter(isDraggableUpNextRow).map((row) => row.entry.id) : []),
+    [upNext, canReorder],
+  );
   const activeRow = useMemo(
     () => upNext.find((row) => isDraggableUpNextRow(row) && row.entry.id === activeId) as
       | Extract<UpNextDisplayEntry, { kind: "queued" }>
@@ -392,7 +399,7 @@ function UpNextSection({
             <SortableContext items={draggableIds} strategy={verticalListSortingStrategy}>
               <ul className="flex flex-col gap-2">
                 {upNext.map((row) =>
-                  isDraggableUpNextRow(row) ? (
+                  canReorder && isDraggableUpNextRow(row) ? (
                     <DraggableUpNextRow key={row.key} row={row} timeFormat={timeFormat} />
                   ) : (
                     <StaticUpNextRow key={row.key} row={row} timeFormat={timeFormat} />
@@ -456,8 +463,10 @@ function StatusSection({
         : "AUTO";
   const isOff = statusLabel === "OFF";
 
+  const canControl = useCan("playout.control");
+
   function handleToggleMode() {
-    if (isOff || !nowPlaying) return;
+    if (isOff || !nowPlaying || !canControl) return;
     onSetMode(nowPlaying.mode === "LIVE" ? "MANUAL" : "LIVE");
   }
 
@@ -468,7 +477,7 @@ function StatusSection({
       <div className="flex flex-col gap-3 sm:flex-row">
         <button
           type="button"
-          disabled={isOff || modeBusy}
+          {...gateProps(canControl || isOff, "playout.control", { disabled: isOff || modeBusy })}
           onClick={handleToggleMode}
           className={`flex flex-1 items-center justify-center rounded-lg px-6 py-6 text-2xl font-bold tracking-wide transition-opacity disabled:cursor-not-allowed ${
             isOff ? "" : "hover:opacity-90 disabled:opacity-60"
@@ -476,8 +485,9 @@ function StatusSection({
         >
           {statusLabel}
         </button>
-        <MicReadyButton />
-        <LiveMicButton />
+        {/* The mic buttons are a whole section for presenters: hidden without live.broadcast, unless this tab
+            still holds the mic (Mic ready, a test, its own broadcast) -- that must stay closable. */}
+        <MicButtons />
       </div>
 
       <LiveMicControls />
@@ -513,6 +523,8 @@ function ScratchPadSection({
   stopPending: boolean;
 }) {
   const jingleById = useMemo(() => new Map(jingles.map((jingle) => [jingle.id, jingle])), [jingles]);
+  // Firing a scratch-pad jingle: scratchpad.play, or queue.manage (which may fire any jingle).
+  const canPlay = useCan(["scratchpad.play", "queue.manage"], "any");
   const slots = useMemo(
     () => [...(scratchPad?.slots ?? [])].sort((a, b) => a.position - b.position),
     [scratchPad],
@@ -535,13 +547,12 @@ function ScratchPadSection({
             <button
               key={slot.position}
               type="button"
-              disabled={!jingle || busy}
+              {...gateProps(canPlay || !jingle, ["scratchpad.play", "queue.manage"], { disabled: !jingle || busy, title: jingle?.title }, "any")}
               onClick={() => {
                 if (!jingle) return;
                 if (isPlaying) onStop();
                 else onPlay(jingle.id);
               }}
-              title={jingle?.title}
               className={`relative isolate flex h-20 flex-col items-center justify-center overflow-hidden rounded-lg border px-2 py-2 text-center text-xs font-medium transition-colors disabled:cursor-not-allowed ${
                 isPlaying
                   ? "border-blue-900 bg-blue-900 text-white"

@@ -6,9 +6,11 @@ import { apiClient, ApiError } from "../lib/apiClient";
 import { ComingSoon } from "../components/ComingSoon";
 import { ClockWheelWeekGrid } from "../components/ClockWheelWeekGrid";
 import { ClockWheelModal } from "../components/ClockWheelModal";
+import { gateProps, useCan } from "../lib/permissions";
 
 export function ClockWheelsListPage() {
   const [showCreate, setShowCreate] = useState(false);
+  const canManage = useCan("rules.manage");
 
   const query = useQuery({
     queryKey: ["clock-wheels"],
@@ -22,8 +24,9 @@ export function ClockWheelsListPage() {
         <h1 className="text-2xl font-semibold text-slate-900">Clock Wheels</h1>
         <button
           type="button"
+          {...gateProps(canManage, "rules.manage")}
           onClick={() => setShowCreate(true)}
-          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
         >
           New Clock Wheel
         </button>

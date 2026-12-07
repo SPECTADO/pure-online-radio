@@ -9,7 +9,6 @@ import {
   type QueueEntryDTO,
   type UpcomingTriggerDTO,
 } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { findMedia } from "../../lib/media.js";
 import { resolvePodcastEpisodeForAir } from "../../lib/podcastEpisodeSelection.js";
 import { logger } from "../../logger.js";
@@ -22,10 +21,11 @@ import {
   publishQueueUpdated,
   publishSetModeCommand,
 } from "../../nats/publishers.js";
+import { can, ensurePermission } from "../../middleware/auth.js";
+import { allow, allowAny, authOnly } from "../../middleware/routeAccess.js";
+import { ensureScratchPad, toScratchPadDTO } from "../settings/scratchPad.js";
 
 export const queueRoutes = Router();
-
-queueRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
 
 export const queueEntryInclude = {
   song: true,
@@ -86,7 +86,7 @@ export function toQueueEntryDTOs(items: QueueEntryWithIncludes[]): QueueEntryDTO
 // a fired-but-not-yet-claimed block ahead of whatever's manually queued, ahead of rotation filler.
 // The clock-wheel tier isn't gated on scheduledFor (see claimNextQueueItem's comment for why), so
 // it's fetched as "all pending clock-wheel rows" rather than a scheduledFor-bounded query.
-queueRoutes.get("/", async (_req, res) => {
+queueRoutes.get("/", authOnly(), async (_req, res) => {
   const now = new Date();
   const [due, manual, wheel] = await Promise.all([
     prisma.scheduledItem.findMany({
@@ -116,7 +116,7 @@ const UPCOMING_TRIGGER_TYPES: ScheduleTriggerType[] = ["ONE_TIME", "WEEKLY", "IN
 // from the real, already-materialized rows GET "/" returns above. See
 // packages/shared-types/src/dto/upcoming-trigger.ts and apps/api/src/scheduler/triggerEngine.ts's
 // computeNextOccurrence for why PLAY_COUNT never appears here.
-queueRoutes.get("/upcoming-triggers", async (_req, res) => {
+queueRoutes.get("/upcoming-triggers", authOnly(), async (_req, res) => {
   const now = new Date();
   const windowEnd = new Date(now.getTime() + UPCOMING_TRIGGER_WINDOW_MS);
 
@@ -164,7 +164,7 @@ queueRoutes.get("/upcoming-triggers", async (_req, res) => {
   res.json(triggers.map((t) => UpcomingTriggerSchema.parse(t)));
 });
 
-queueRoutes.post("/items", async (req, res) => {
+queueRoutes.post("/items", allow("queue.manage"), async (req, res) => {
   const parsed = CreateQueueEntryRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });
@@ -264,7 +264,7 @@ queueRoutes.post("/items", async (req, res) => {
   res.status(201).json(QueueEntrySchema.parse(toQueueEntryDTO(item)));
 });
 
-queueRoutes.delete("/items/:id", async (req, res) => {
+queueRoutes.delete("/items/:id", allow("queue.manage"), async (req, res) => {
   // Status-guarded delete: if the encoder claims the item between a check and the delete, a
   // plain delete-by-id would remove the already-PLAYED row (nulling its history FK).
   const { count } = await prisma.scheduledItem.deleteMany({
@@ -285,7 +285,7 @@ queueRoutes.delete("/items/:id", async (req, res) => {
 // on its next tick (same "cancel, don't strand" reasoning as clockWheels.routes.ts's
 // step-replace/delete handlers), so this is a real "start rotation over" action, not
 // destructive in a way that leaves the queue empty for long.
-queueRoutes.delete("/rotation", async (_req, res) => {
+queueRoutes.delete("/rotation", allow("queue.manage"), async (_req, res) => {
   const { count } = await prisma.scheduledItem.deleteMany({
     where: { status: "PENDING", clockWheelStepId: { not: null } },
   });
@@ -306,7 +306,7 @@ const ReorderQueueRequestSchema = z.object({
 // desired order) rather than a from/to index pair -- simpler to reason
 // about, atomic, and works unchanged for a future drag-and-drop UI in
 // addition to today's move-up/move-down buttons.
-queueRoutes.patch("/items/reorder", async (req, res) => {
+queueRoutes.patch("/items/reorder", allow("queue.manage"), async (req, res) => {
   const parsed = ReorderQueueRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request body", issues: parsed.error.issues });
@@ -338,7 +338,7 @@ queueRoutes.patch("/items/reorder", async (req, res) => {
 // --- these publish real NATS commands + write CommandAuditLog rows, proving the
 // command-publish path end-to-end even though queue resolution logic isn't built yet ---
 
-queueRoutes.post("/skip", async (req, res, next) => {
+queueRoutes.post("/skip", allow("playout.control"), async (req, res, next) => {
   try {
     const command = await publishAdvanceCommand({
       requestedBy: req.user?.username ?? null,
@@ -351,7 +351,7 @@ queueRoutes.post("/skip", async (req, res, next) => {
   }
 });
 
-queueRoutes.post("/start", async (req, res, next) => {
+queueRoutes.post("/start", allow("playout.control"), async (req, res, next) => {
   try {
     const command = await publishAdvanceCommand({
       requestedBy: req.user?.username ?? null,
@@ -366,7 +366,7 @@ queueRoutes.post("/start", async (req, res, next) => {
 
 const SetModeRequestSchema = z.object({ mode: PlaybackModeSchema });
 
-queueRoutes.post("/mode", async (req, res, next) => {
+queueRoutes.post("/mode", allow("playout.control"), async (req, res, next) => {
   const parsed = SetModeRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request body", issues: parsed.error.issues });
@@ -389,11 +389,20 @@ queueRoutes.post("/mode", async (req, res, next) => {
 
 const PlayJingleRequestSchema = z.object({ jingleId: z.string() });
 
-queueRoutes.post("/jingle/play", async (req, res, next) => {
+queueRoutes.post("/jingle/play", allowAny("queue.manage", "scratchpad.play"), async (req, res, next) => {
   const parsed = PlayJingleRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request body", issues: parsed.error.issues });
     return;
+  }
+
+  // queue.manage may fire any active jingle; scratchpad.play only the ones on the (shared) scratch pad.
+  if (!can(req.user, "queue.manage")) {
+    const pad = toScratchPadDTO(await ensureScratchPad());
+    if (!pad.slots.some((slot) => slot.jingleId === parsed.data.jingleId)) {
+      ensurePermission(req, res, "queue.manage");
+      return;
+    }
   }
 
   const jingle = await prisma.jingle.findUnique({ where: { id: parsed.data.jingleId } });
@@ -417,7 +426,7 @@ queueRoutes.post("/jingle/play", async (req, res, next) => {
   }
 });
 
-queueRoutes.post("/jingle/stop", async (req, res, next) => {
+queueRoutes.post("/jingle/stop", allowAny("queue.manage", "scratchpad.play"), async (req, res, next) => {
   try {
     const command = await publishJingleStopCommand({ userId: req.user?.id ?? null });
     res.json({ ok: true, commandId: command.commandId });

@@ -86,26 +86,51 @@ const h = vi.hoisted(() => {
   const state = {
     engine: new FakeEngine(0),
     sessionPosts: 0,
-    links: [] as Array<{ closed: boolean }>,
+    links: [] as Array<{
+      closed: boolean;
+      options: { onEnding: (message: { reason: string }) => void; onTerminal: (code: number | null) => void };
+    }>,
+    /** Every POST: path and body. */
+    posts: [] as Array<{ path: string; body: unknown }>,
+    /** What GET /live-mic/state answers. */
+    getResult: { sessions: [], session: null, musicVolume: 0.3 } as unknown,
+    /** When set, POST /live-mic/session throws it. */
+    sessionError: null as Error | null,
+    nats: new Map<string, (data: unknown) => void>(),
   };
   return { FakeEngine, state };
 });
 
 vi.mock("./audio/broadcastAudioEngine", () => ({ getBroadcastEngine: () => h.state.engine }));
 vi.mock("./useAudioInputDevices", () => ({ notifyAudioPermissionGranted: () => {} }));
+const presenceReports = vi.hoisted(() => [] as string[]);
+vi.mock("./presenceStore", () => ({ reportMicReady: (state: string) => presenceReports.push(state) }));
 vi.mock("./natsClient", () => ({
-  natsClient: { onMessage: () => () => {}, onStatusChange: () => () => {} },
+  natsClient: {
+    onMessage: (subject: string, handler: (data: unknown) => void) => {
+      h.state.nats.set(subject, handler);
+      return () => h.state.nats.delete(subject);
+    },
+    onStatusChange: () => () => {},
+  },
 }));
 vi.mock("./apiClient", () => ({
   ApiError: class ApiError extends Error {
-    status = 500;
-    body: unknown = null;
+    constructor(
+      message = "error",
+      public status = 500,
+      public body: unknown = null,
+    ) {
+      super(message);
+    }
   },
   apiUrl: (path: string) => path,
   apiClient: {
-    get: async () => ({ session: null, musicVolume: 0.3 }),
-    post: async (path: string) => {
+    get: async () => h.state.getResult,
+    post: async (path: string, body?: unknown) => {
+      h.state.posts.push({ path, body });
       if (path === "/live-mic/session") {
+        if (h.state.sessionError) throw h.state.sessionError;
         h.state.sessionPosts++;
         return { sessionId: `s${h.state.sessionPosts}`, token: "t", wsPath: "/ws" };
       }
@@ -121,7 +146,13 @@ vi.mock("./liveMicBroadcast", () => ({
   LiveMicLink: class {
     isReady = false;
     closed = false;
-    constructor(private readonly options: { onReady: () => void }) {
+    constructor(
+      readonly options: {
+        onReady: () => void;
+        onEnding: (message: { reason: string }) => void;
+        onTerminal: (code: number | null, error?: Error) => void;
+      },
+    ) {
       h.state.links.push(this);
     }
     connect() {
@@ -154,6 +185,10 @@ async function setup(warmupMs: number): Promise<void> {
   h.state.engine = new h.FakeEngine(warmupMs);
   h.state.sessionPosts = 0;
   h.state.links = [];
+  h.state.posts = [];
+  h.state.getResult = { sessions: [], session: null, musicVolume: 0.3 };
+  h.state.sessionError = null;
+  h.state.nats = new Map();
   vi.resetModules();
   mod = await import("./liveMicStore");
 }
@@ -178,6 +213,19 @@ describe("warmupCountdownSeconds", () => {
 });
 
 describe("Mic ready", () => {
+  it("reports its presence state: warming while opening and warming up, then ready, then off", async () => {
+    await setup(SAFARI_WARMUP);
+    presenceReports.length = 0;
+    await store().startMicReady();
+    await vi.advanceTimersByTimeAsync(SAFARI_WARMUP);
+    store().releaseMicReady();
+    // reportMicReady itself drops repeats; the distinct sequence is what presence sees.
+    const distinct = presenceReports.filter((s, i) => i === 0 || presenceReports[i - 1] !== s);
+    expect(distinct).toEqual(["warming", "ready", "off"]);
+    expect(mod.presenceMicReadyOf({ micReady: "on", warmupRemainingMs: 0 })).toBe("ready");
+    expect(mod.presenceMicReadyOf({ micReady: "opening", warmupRemainingMs: 0 })).toBe("warming");
+  });
+
   it("takes its own hold without going on air; in Chrome it is ready at once; Release closes the mic", async () => {
     await setup(0);
     const ready = store().startMicReady();
@@ -367,5 +415,118 @@ describe("holds interplay", () => {
     store().stopTest();
     expect(store().micReady).toBe("off");
     expect(h.state.engine.hasInput).toBe(false);
+  });
+});
+
+describe("several presenters", () => {
+  const TS = "2026-12-07T12:00:00.000Z";
+  beforeEach(() => {
+    vi.stubGlobal("window", { addEventListener: () => {}, removeEventListener: () => {} });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  const info = (sessionId: string, userId: string, state: "live" | "ending" = "live") => ({
+    sessionId,
+    userId,
+    userName: userId,
+    startedAt: TS,
+    expiresAt: TS,
+    state,
+  });
+
+  it("keeps every session from live.state (no deprecated `session` kept) and upgrades a legacy GET body", async () => {
+    await setup(0);
+    h.state.getResult = { session: info("legacy", "u9"), musicVolume: 0.3 };
+    const off = store().init();
+    await flush();
+    expect(store().server).toEqual({ sessions: [info("legacy", "u9")], musicVolume: 0.3 });
+    h.state.nats.get("radio.encoder.status.live.state")!({
+      ts: TS,
+      sessions: [info("a", "u1"), info("b", "u2")],
+      session: info("a", "u1"),
+      musicVolume: 0.4,
+    });
+    expect(store().server).toEqual({ sessions: [info("a", "u1"), info("b", "u2")], musicVolume: 0.4 });
+    off();
+  });
+
+  it("follows live.levels talking flags and drops them for sessions that are gone", async () => {
+    await setup(0);
+    const off = store().init();
+    await flush();
+    const state = h.state.nats.get("radio.encoder.status.live.state")!;
+    state({ ts: TS, sessions: [info("a", "u1"), info("b", "u2")], musicVolume: 0.3 });
+    h.state.nats.get("radio.encoder.status.live.levels")!({
+      ts: TS,
+      sessions: [
+        { sessionId: "a", userId: "u1", talking: false },
+        { sessionId: "b", userId: "u2", talking: true },
+      ],
+    });
+    expect(store().talking).toEqual({ a: false, b: true });
+    state({ ts: TS, sessions: [info("a", "u1")], musicVolume: 0.3 });
+    expect(store().talking).toEqual({ a: false });
+    off();
+  });
+
+  it("stopMine stops only the user's own sessions (other tabs); stopSession stops exactly one", async () => {
+    await setup(0);
+    mod.useLiveMicStore.setState({
+      server: { sessions: [info("mine", "u1"), info("theirs", "u2"), info("old", "u1", "ending")], musicVolume: 0.3 },
+    });
+    await store().stopMine("u1");
+    expect(h.state.posts.map((p) => p.path)).toEqual(["/live-mic/session/mine/stop"]);
+    await store().stopSession("theirs");
+    expect(h.state.posts.map((p) => p.path)).toEqual(["/live-mic/session/mine/stop", "/live-mic/session/theirs/stop"]);
+    // Never the old "stop whatever is on air" endpoint.
+    expect(h.state.posts.some((p) => p.path === "/live-mic/stop")).toBe(false);
+  });
+
+  it("goLive sends replaceSessionId; a 409 capReached keeps the conflict for the Replace buttons", async () => {
+    await setup(0);
+    const { ApiError } = await import("./apiClient");
+    const body = {
+      error: "full",
+      reason: "capReached",
+      max: 4,
+      sessions: ["A", "B", "C", "D"].map((n, i) => ({ sessionId: `s${i}`, userId: `u${i}`, userName: n, startedAt: TS })),
+    };
+    h.state.sessionError = new (ApiError as unknown as new (m: string, s: number, b: unknown) => Error)("full", 409, body);
+    await store().goLive();
+    await flush();
+    expect(store().phase).toBe("error");
+    expect(store().error).toContain("A, B, C, D are on air (at most 4 presenters at once)");
+    expect(store().conflict?.sessions).toHaveLength(4);
+
+    h.state.sessionError = null;
+    await store().goLive({ replaceSessionId: "s2" });
+    await flush();
+    expect(h.state.posts.filter((p) => p.path === "/live-mic/session").at(-1)!.body).toEqual({ replaceSessionId: "s2" });
+    expect(store().conflict).toBeNull();
+    expect(store().phase).toBe("live");
+  });
+
+  it.each([
+    ["replaced by your new session", "Your broadcast continues in your other tab or device."],
+    ["stopped", "The broadcast was stopped elsewhere (another user, or your other tab or device)."],
+  ])("a 4008 close after ending %j tells the presenter why, without stopping the session again", async (reason, text) => {
+    await setup(0);
+    await store().goLive();
+    await flush();
+    expect(store().phase).toBe("live");
+    const link = h.state.links.at(-1)!;
+    link.options.onEnding({ reason });
+    link.options.onTerminal(4008);
+    await flush();
+    expect(store().phase).not.toBe("live");
+    expect(store().error).toBe(text);
+    expect(h.state.posts.some((p) => p.path.endsWith("/stop"))).toBe(false);
+  });
+
+  it("describeConflict handles replaceGone and a legacy `active`-only body", async () => {
+    await setup(0);
+    expect(mod.describeConflict({ error: "x", reason: "replaceGone" })).toContain("no longer on air");
+    expect(mod.describeConflict({ error: "x", active: { sessionId: "s", userName: "Bob", startedAt: TS } })).toContain("Bob is on air");
   });
 });

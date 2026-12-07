@@ -10,12 +10,14 @@ import { ComingSoon } from "../components/ComingSoon";
 import { Modal } from "../components/Modal";
 import { ScheduleRuleModal } from "../components/ScheduleRuleModal";
 import { rowActionButton, rowActionButtonDanger } from "../lib/buttonStyles";
+import { gateProps, useCan } from "../lib/permissions";
 
 const SCHEDULE_KEY = ["schedule"];
 const UPCOMING_KEY = ["schedule", "upcoming"];
 
 export function SchedulePage() {
   const timeFormat = useTimeFormat();
+  const canManage = useCan("rules.manage");
   const queryClient = useQueryClient();
   const [modalMode, setModalMode] = useState<"none" | "create" | ScheduleRuleDTO>("none");
   const [pendingDelete, setPendingDelete] = useState<ScheduleRuleDTO | null>(null);
@@ -54,8 +56,9 @@ export function SchedulePage() {
         <h1 className="text-2xl font-semibold text-slate-900">Schedule</h1>
         <button
           type="button"
+          {...gateProps(canManage, "rules.manage")}
           onClick={() => setModalMode("create")}
-          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
         >
           New rule
         </button>
@@ -110,11 +113,17 @@ export function SchedulePage() {
                   <td className="px-4 py-3 text-slate-600">{formatDateTime(rule.lastTriggeredAt, timeFormat)}</td>
                   <td className="px-4 py-3">
                     <div className="flex justify-end gap-2">
-                      <button type="button" onClick={() => setModalMode(rule)} className={rowActionButton}>
+                      <button
+                        type="button"
+                        {...gateProps(canManage, "rules.manage")}
+                        onClick={() => setModalMode(rule)}
+                        className={rowActionButton}
+                      >
                         Edit
                       </button>
                       <button
                         type="button"
+                        {...gateProps(canManage, "rules.manage")}
                         onClick={() => setPendingDelete(rule)}
                         className={rowActionButtonDanger}
                       >

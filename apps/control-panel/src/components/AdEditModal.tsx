@@ -6,12 +6,14 @@ import { showToast } from "../lib/toastStore";
 import { Modal } from "./Modal";
 import { DateTimePicker } from "./DateTimePicker";
 import { fromDatetimeLocalValue, toDatetimeLocalValue } from "../lib/format";
+import { gateProps, useCan } from "../lib/permissions";
 
 const inputClass =
   "w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500";
 const labelClass = "mb-1 block text-sm font-medium text-slate-700";
 
 export function AdEditModal({ ad, onClose }: { ad: AdDTO; onClose: () => void }) {
+  const canReplaceAudio = useCan("library.ads.upload");
   const queryClient = useQueryClient();
   const [title, setTitle] = useState(ad.title);
   const [activeFrom, setActiveFrom] = useState(toDatetimeLocalValue(ad.activeFrom));
@@ -71,8 +73,10 @@ export function AdEditModal({ ad, onClose }: { ad: AdDTO; onClose: () => void })
           <input
             type="file"
             accept="audio/*"
+            // Replacing the audio file also needs the kind's upload permission (the api checks it).
+            {...gateProps(canReplaceAudio, "library.ads.upload")}
             onChange={(e) => setNewAudioFile(e.target.files?.[0] ?? null)}
-            className="block w-full text-sm text-slate-600"
+            className="block w-full text-sm text-slate-600 disabled:cursor-not-allowed disabled:opacity-50"
           />
         </label>
 

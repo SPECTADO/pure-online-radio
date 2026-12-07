@@ -1,4 +1,4 @@
-import { apiUrl, refreshAccessToken } from "./apiClient";
+import { ApiError, apiUrl, forbiddenMessage, refreshAccessToken } from "./apiClient";
 
 function safeJsonParse(text: string): unknown {
   try {
@@ -37,6 +37,8 @@ interface XhrResult {
 
 function finish({ status, body }: XhrResult): unknown {
   if (status >= 200 && status < 300) return body;
+  // A 403 (upload permission revoked meanwhile) reads like every other "no permission" in the panel.
+  if (status === 403) throw new ApiError(status, body, forbiddenMessage(body));
   const message =
     body && typeof body === "object" && "error" in body
       ? String((body as { error: unknown }).error)
