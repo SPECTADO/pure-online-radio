@@ -254,8 +254,8 @@ function NowPlayingSection({
 }
 
 /**
- * Progress bar + remaining time. With an estimated duration (a podcast episode without itunes:duration, which plays
- * to its real end) the countdown gets a "≈", and once the estimate has run out it shows the elapsed time over an
+ * Progress bar + remaining time. With an estimated duration (every podcast episode: the feed's enclosure duration is
+ * unreliable, so the api always flags podcasts as estimated and they play to their real end) the countdown gets a "≈", and once the estimate has run out it shows the elapsed time over an
  * indeterminate bar instead of sitting at -0:00.
  */
 function NowPlayingProgress({ countdown, estimated }: { countdown: NonNullable<ReturnType<typeof useCountdown>>; estimated: boolean }) {
@@ -289,8 +289,14 @@ function upNextRowContent(row: UpNextDisplayEntry, timeFormat: ReturnType<typeof
       </span>
       {row.kind === "queued" ? (
         <>
-          <span className="shrink-0 truncate text-slate-800">{row.entry.title}</span>
-          {row.entry.artist && <span className="truncate text-slate-400">— {row.entry.artist}</span>}
+          <span className="min-w-0 truncate text-slate-800" title={row.entry.title}>
+            {row.entry.title}
+          </span>
+          {row.entry.artist && (
+            <span className="min-w-0 truncate text-slate-400" title={row.entry.artist}>
+              — {row.entry.artist}
+            </span>
+          )}
           {row.entry.scheduleRuleName && <ScheduledTag label="Scheduled" />}
           {row.entry.clockWheelName && <ScheduledTag label="Rotation" />}
           {row.entry.podcastSelection && <PodcastSelectionChip selection={row.entry.podcastSelection} />}
@@ -300,7 +306,9 @@ function upNextRowContent(row: UpNextDisplayEntry, timeFormat: ReturnType<typeof
         </>
       ) : (
         <>
-          <span className="truncate text-slate-500 italic">{row.trigger.name}</span>
+          <span className="min-w-0 truncate text-slate-500 italic" title={row.trigger.name}>
+            {row.trigger.name}
+          </span>
           <span className="ml-auto shrink-0">
             <ScheduledTag label={row.kind === "SCHEDULE_RULE" ? "Scheduled" : "External stream"} />
           </span>
@@ -327,7 +335,7 @@ function DraggableUpNextRow({
       style={{ transform: CSS.Transform.toString(transform), transition }}
       {...attributes}
       {...listeners}
-      className={`flex cursor-grab touch-none select-none items-center gap-2 text-sm active:cursor-grabbing ${
+      className={`flex min-w-0 cursor-grab touch-none select-none items-center gap-2 text-sm active:cursor-grabbing ${
         isDragging ? "relative z-10 rounded bg-slate-50 opacity-50" : ""
       }`}
     >
@@ -341,7 +349,7 @@ function DraggableUpNextRow({
 
 function StaticUpNextRow({ row, timeFormat }: { row: UpNextDisplayEntry; timeFormat: ReturnType<typeof useTimeFormat> }) {
   return (
-    <li className="flex items-center gap-2 pl-5.5 text-sm">
+    <li className="flex min-w-0 items-center gap-2 pl-5.5 text-sm">
       {upNextRowContent(row, timeFormat)}
     </li>
   );

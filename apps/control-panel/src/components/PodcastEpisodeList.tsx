@@ -4,7 +4,7 @@ import type { PodcastEpisodeDTO, PodcastEpisodePageDTO } from "@spectado/shared-
 import { apiClient } from "../lib/apiClient";
 import { formatDate } from "../lib/format";
 import { rowActionButton } from "../lib/buttonStyles";
-import { formatEpisodeDuration, podcastEpisodeAudioPath } from "../lib/podcasts";
+import { formatEpisodeDuration, podcastEpisodeAudioPath, useQueuedEpisodeIds } from "../lib/podcasts";
 import { useAddToQueue } from "../lib/useAddToQueue";
 import { PreviewButton } from "./PreviewButton";
 
@@ -30,6 +30,7 @@ export function PodcastEpisodeList({
   queueDisabledReason?: string;
 }) {
   const addToQueue = useAddToQueue();
+  const queuedEpisodeIds = useQueuedEpisodeIds();
   const [page, setPage] = useState(1);
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
@@ -110,7 +111,7 @@ export function PodcastEpisodeList({
                   <span>{formatDate(episode.publishedAt)}</span>
                   <span>·</span>
                   <span className="tabular-nums">
-                    {formatEpisodeDuration(episode.durationMs, episode.durationEstimated)}
+                    {formatEpisodeDuration(episode.durationMs, true)}
                   </span>
                   {!episode.isAvailable && (
                     <span
@@ -118,6 +119,14 @@ export function PodcastEpisodeList({
                       title="No longer listed in the feed. It can still be queued by hand; rotation rules (latest / random) skip it."
                     >
                       not in feed
+                    </span>
+                  )}
+                  {queuedEpisodeIds.has(episode.id) && (
+                    <span
+                      className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-800"
+                      title="This episode is already waiting in the queue."
+                    >
+                      In queue
                     </span>
                   )}
                   {episode.lastPlayedAt && (

@@ -24,7 +24,7 @@ import { MediaKindBadge } from "../components/MediaKindBadge";
 import { ScheduledTag } from "../components/ScheduledTag";
 import { QuickAddSection } from "../components/QuickAddSection";
 import { formatDuration, formatTimeOfDay } from "../lib/format";
-import { formatEpisodeDuration } from "../lib/podcasts";
+import { formatItemDuration } from "../lib/podcasts";
 import { PodcastChip, PodcastSelectionChip } from "../components/PodcastChip";
 import { rowActionButtonDanger } from "../lib/buttonStyles";
 
@@ -287,7 +287,7 @@ export function QueuePage() {
                       <MediaKindBadge kind={activeRow.entry.mediaKind} />
                     </td>
                     <td className="rounded-r-lg px-4 py-3 text-slate-600">
-                      {formatEpisodeDuration(activeRow.entry.durationMs, activeRow.entry.durationEstimated)}
+                      {formatItemDuration(activeRow.entry)}
                     </td>
                   </tr>
                 </tbody>
@@ -426,7 +426,7 @@ function ManualQueueRow({
       <td className="px-4 py-3">
         <MediaKindBadge kind={entry.mediaKind} />
       </td>
-      <td className="px-4 py-3 text-slate-600">{formatEpisodeDuration(entry.durationMs, entry.durationEstimated)}</td>
+      <td className="px-4 py-3 text-slate-600">{formatItemDuration(entry)}</td>
       <td className="px-4 py-3">
         {/* Stops the drag listeners above from swallowing a plain button click. */}
         <div className="flex justify-end" onPointerDown={(e) => e.stopPropagation()}>
@@ -474,7 +474,7 @@ function StaticQueueRow({
       <td className="px-4 py-3">
         <MediaKindBadge kind={entry.mediaKind} />
       </td>
-      <td className="px-4 py-3 text-slate-600">{formatEpisodeDuration(entry.durationMs, entry.durationEstimated)}</td>
+      <td className="px-4 py-3 text-slate-600">{formatItemDuration(entry)}</td>
       <td className="px-4 py-3">
         <div className="flex justify-end">
           <button type="button" onClick={onRemove} className={rowActionButtonDanger}>

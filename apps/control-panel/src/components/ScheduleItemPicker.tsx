@@ -32,7 +32,7 @@ import {
 import { apiClient } from "../lib/apiClient";
 import { formatDuration } from "../lib/format";
 import { rowActionButton } from "../lib/buttonStyles";
-import { formatEpisodeDuration, usePodcasts } from "../lib/podcasts";
+import { formatItemDuration, usePodcasts } from "../lib/podcasts";
 import { MediaKindBadge } from "./MediaKindBadge";
 import { PodcastChip } from "./PodcastChip";
 import { PodcastEpisodePickerModal } from "./PodcastEpisodePickerModal";
@@ -218,20 +218,26 @@ function PickedItemRow({ item, onRemove }: { item: PickedScheduleItem; onRemove:
         isDragging ? "relative z-10 opacity-50" : ""
       }`}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <span aria-hidden="true" className="text-slate-300">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <span aria-hidden="true" className="shrink-0 text-slate-300">
           ⠿
         </span>
         <MediaKindBadge kind={item.mediaKind} />
-        <span className="truncate text-sm font-medium text-slate-900">{item.title}</span>
-        {item.artist && <span className="truncate text-xs text-slate-500">{item.artist}</span>}
+        <span className="min-w-0 truncate text-sm font-medium text-slate-900" title={item.title}>
+          {item.title}
+        </span>
+        {item.artist && (
+          <span className="min-w-0 truncate text-xs text-slate-500" title={item.artist}>
+            {item.artist}
+          </span>
+        )}
         {item.podcastSelection && <PodcastChip label="resolved when it fires" />}
         {item.skipIfAlreadyPlayed && <PodcastChip label="skip played" />}
         <span className="shrink-0 text-xs text-slate-400">
-          {formatEpisodeDuration(item.durationMs, item.durationEstimated ?? false)}
+          {formatItemDuration(item)}
         </span>
       </div>
-      <div onPointerDown={(e) => e.stopPropagation()}>
+      <div className="shrink-0" onPointerDown={(e) => e.stopPropagation()}>
         <button
           type="button"
           onClick={onRemove}
@@ -259,6 +265,7 @@ function PodcastAddRow({ onAdd }: { onAdd: (item: PickedScheduleItem) => void })
   const podcast = activePodcasts.find((p) => p.id === selectedId) ?? activePodcasts[0]!;
 
   function addDynamic(selection: PodcastEpisodeSelection) {
+    setSkipIfAlreadyPlayed(false); // back to the default (off) after every add
     onAdd({
       key: newId(),
       mediaKind: "PODCAST",
@@ -274,6 +281,7 @@ function PodcastAddRow({ onAdd }: { onAdd: (item: PickedScheduleItem) => void })
   }
 
   function addEpisode(episode: PodcastEpisodeDTO, owner: PodcastDTO) {
+    setSkipIfAlreadyPlayed(false);
     onAdd({
       key: newId(),
       mediaKind: "PODCAST",
@@ -298,7 +306,8 @@ function PodcastAddRow({ onAdd }: { onAdd: (item: PickedScheduleItem) => void })
         value={podcast.id}
         onChange={(e) => setSelectedId(e.target.value)}
         aria-label="Podcast"
-        className={`min-w-0 max-w-[14rem] flex-1 ${selectClass}`}
+        title={podcast.title}
+        className={`min-w-[12rem] max-w-full flex-1 truncate ${selectClass}`}
       >
         {activePodcasts.map((p) => (
           <option key={p.id} value={p.id}>
@@ -310,7 +319,7 @@ function PodcastAddRow({ onAdd }: { onAdd: (item: PickedScheduleItem) => void })
         value={mode}
         onChange={(e) => setMode(e.target.value as PodcastAddMode)}
         aria-label="Episode"
-        className={selectClass}
+        className={`shrink-0 ${selectClass}`}
       >
         {PODCAST_SELECTIONS.map((selection) => (
           <option key={selection} value={selection}>
