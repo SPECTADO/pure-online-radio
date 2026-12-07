@@ -38,6 +38,12 @@ export interface MicSourceStats {
 const defaultCreateDecoder: MicDecoderFactory = (options) => new MicDecoder(options);
 
 /**
+ * Cap of the "still in flight" part of `playoutLagMs`: a few chunk intervals (LIVE_MIC_TIMESLICE_MS, 250 ms) plus
+ * transport. Longer without decoded audio means the link is stalled, and nothing better than this can be known.
+ */
+const MAX_IN_FLIGHT_MS = 1_000;
+
+/**
  * The live-mic overlay source. Each websocket connection of the session gets its own disposable decoder
  * (sources/mic/micDecoder.ts: MediaRecorder Opus chunks in, mono f32 48 kHz out); all of them feed one playout
  * buffer (sources/mic/playoutBuffer.ts) that the mixer reads, duplicated to stereo at unity gain. The mic level is
@@ -89,6 +95,8 @@ export class MicSource implements Source {
   private destroyed = false;
   private readonly startedAtMs: number;
   private firstAudioAtMs: number | null = null;
+  /** When the newest decoded samples were pushed into the playout buffer. */
+  private lastPcmAtMs: number | null = null;
   private lines = 0;
   private readonly totals = { chunksIn: 0, bytesIn: 0, droppedChunks: 0, ignoredChunks: 0, decoderFailures: 0, decoderStalls: 0, maxPendingBytes: 0 };
 
@@ -219,6 +227,24 @@ export class MicSource implements Source {
     return this.buffer.depthMs;
   }
 
+  /**
+   * Estimated time until the mic audio the browser has captured up to now is played into the mix: the playout hold
+   * still to run, plus everything buffered, plus -- while a socket is attached -- the audio recorded since the newest
+   * decoded samples arrived (still in the browser's recorder or on its way; at most `maxInFlightMs`, so a stalled
+   * link cannot inflate it), plus the tails this source waits for (`playAfter`). In steady state this is the
+   * capture-to-mix latency (chunk interval + hold). 0 once nothing more will be played. QueueController uses it to
+   * start the next song only after the presenter's words up to the click are on air.
+   */
+  playoutLagMs(maxInFlightMs: number = MAX_IN_FLIGHT_MS): number {
+    if (this.done) return 0;
+    let lag = this.buffer.holdRemainingMs + this.buffer.depthMs;
+    if (this.decoder && this.lastPcmAtMs !== null) {
+      lag += Math.min(maxInFlightMs, Math.max(0, this.now() - this.lastPcmAtMs));
+    }
+    for (const previous of this.waitFor) lag += previous.playoutLagMs(maxInFlightMs);
+    return lag;
+  }
+
   stats(): MicSourceStats {
     return {
       bufferMs: Math.round(this.buffer.depthMs),
@@ -274,11 +300,13 @@ export class MicSource implements Source {
       this.buffer.markSplice();
       this.meter.addFloat32(samples);
       this.buffer.push(samples);
+      this.lastPcmAtMs = this.now();
       if (decoder === this.decoder) this.onLineAudio?.();
       return;
     }
     this.meter.addFloat32(samples);
     this.buffer.push(samples);
+    this.lastPcmAtMs = this.now();
   }
 
   private handleDecoderClosed(decoder: MicDecoderLike, expected: boolean): void {

@@ -44,6 +44,34 @@ export function podcastBackstopMs(directive: TrackDirectiveDTO): number {
   return Math.min(ms, MAX_TIMER_DELAY_MS);
 }
 
+/**
+ * A presenter-initiated song change (skip / manual start) waits for the live mic's playout lag
+ * (LiveMicController.micPlayoutLagMs) plus this margin -- the click reaches the encoder some tens of ms after it
+ * happened, and the last syllable should not be crossfaded into.
+ */
+export const MIC_TAIL_MARGIN_MS = 100;
+/**
+ * Upper bound of that wait, so a stalled link or a large backlog can never hold a song change for long. The normal
+ * lag is ~0.85-0.95 s (one 250 ms chunk + the 600 ms playout hold); a backlog above the playout buffer's trim
+ * threshold is cut anyway.
+ */
+export const MAX_MIC_TAIL_WAIT_MS = 3_000;
+
+/** What the queue needs to know about the live mic (LiveMicController). */
+export interface MicPlayoutLag {
+  /** ms until the mic audio captured up to now has played into the mix; 0 when no mic is on air. */
+  micPlayoutLagMs(): number;
+}
+
+export interface QueueControllerOptions {
+  /** The live mic, so a presenter's song change waits for their last words (see MIC_TAIL_MARGIN_MS). */
+  micPlayout?: MicPlayoutLag | null;
+  /** Injected by tests. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 /** "auto" = boot / a source's natural end / a silence-retry or backstop timer; "mixout" = a song's
  * own proactive crossfade trigger at its mixOutPointMs (it's still audible -- see runAdvance). */
 type AdvanceReason = AdvanceCommand["reason"] | "auto" | "mixout";
@@ -121,13 +149,20 @@ export class QueueController {
    * Reset together with consecutiveDecodeFailures on the next decoded audio. */
   private immediateFailureSkipUsed = false;
 
+  private readonly micPlayout: MicPlayoutLag | null;
+  private readonly sleep: (ms: number) => Promise<void>;
+
   constructor(
     private readonly mixer: Mixer,
     private readonly apiClient: ApiClient,
     private readonly statusPublisher: StatusPublisher,
     private readonly monitor: MonitorStateTracker,
     private readonly logger: Logger,
-  ) {}
+    options: QueueControllerOptions = {},
+  ) {
+    this.micPlayout = options.micPlayout ?? null;
+    this.sleep = options.sleep ?? defaultSleep;
+  }
 
   /** Kicks off the first advance at boot. */
   start(): void {
@@ -221,6 +256,13 @@ export class QueueController {
     if (this.suspendedForRelay) {
       this.logger.info({ reason }, "advance ignored while a relay owns the primary slot");
       return;
+    }
+    if (reason === "skip" || reason === "manual-start") {
+      await this.waitForMicTail(reason);
+      if (this.suspendedForRelay) {
+        this.logger.info({ reason }, "advance ignored while a relay owns the primary slot");
+        return;
+      }
     }
     this.clearAdvanceTimer();
 
@@ -316,6 +358,26 @@ export class QueueController {
     const mountedAt = new Date();
     this.monitor.setTrack(directive, mountedAt, { startOffsetMs, fadeInMs: 0, outgoing: null });
     this.activateTrack(source, directive, previousTrackId, reason, mountedAt);
+  }
+
+  /**
+   * The live mic reaches the mix later than it was spoken (one MediaRecorder chunk + the playout hold), so a song
+   * started the moment the presenter clicks would play over their last words. A presenter's own song change (skip,
+   * manual start) -- whether they are still ON AIR or have just gone off air and the mic tail is draining -- therefore
+   * waits until the mic audio captured up to the click has played, bounded by MAX_MIC_TAIL_WAIT_MS. Natural song
+   * ends, mix-out triggers and scheduled advances never wait: talking over an intro is normal radio, and a schedule
+   * is not the presenter's cue. The music duck needs no special handling: it follows the mic's delivery, so it
+   * releases (1 s) when the drained mic is unmounted, while the new song fades in.
+   */
+  private async waitForMicTail(reason: AdvanceReason): Promise<void> {
+    const lagMs = this.micPlayout?.micPlayoutLagMs() ?? 0;
+    if (!(lagMs > 0)) return;
+    const waitMs = Math.min(MAX_MIC_TAIL_WAIT_MS, Math.ceil(lagMs + MIC_TAIL_MARGIN_MS));
+    this.logger.info(
+      { reason, micLagMs: Math.round(lagMs), waitMs },
+      "song change waits for the live mic's words up to the click to go on air",
+    );
+    await this.sleep(waitMs);
   }
 
   /** What's actually audible on the primary slot right now, detached from the

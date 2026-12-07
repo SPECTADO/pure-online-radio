@@ -7,8 +7,9 @@ export interface PlayoutBufferConfig {
   frameSamples: number;
   /**
    * Playback (re)starts this long after the first samples of a hold arrive. Time-based, not depth-based: decoded
-   * audio arrives in bursts of a whole MediaRecorder chunk (2 s), so the depth says nothing about how late the
-   * next burst may be; the hold is the margin it may be late by without an underrun.
+   * audio arrives in bursts of a whole MediaRecorder chunk (LIVE_MIC_TIMESLICE_MS, 250 ms), so the depth says
+   * nothing about how late the next burst may be; the hold is the margin it may be late by without an underrun.
+   * In steady state the depth floor just before each burst is the hold, whatever the chunk length.
    */
   holdMs: number;
   /** Latency bound: when the depth floor stays more than this above the hold for a whole window, trim back to the hold. */
@@ -27,7 +28,9 @@ export const DEFAULT_PLAYOUT_CONFIG: PlayoutBufferConfig = {
   sampleRate: 48_000,
   frameSamples: 960,
   holdMs: LIVE_MIC_PLAYOUT_HOLD_MS,
-  trimAboveMs: 1_500,
+  // A stall followed by a burst may leave at most this much extra latency (on top of ~0.85 s) for longer than one
+  // window. Was 1.5 s with 2 s chunks; lowered with them so that the mic stays near 1 s after a hiccup.
+  trimAboveMs: 1_000,
   trimWindowMs: 10_000,
   fadeMs: 8,
   spliceMs: 5,
@@ -49,8 +52,8 @@ export interface PlayoutStats {
 }
 
 /**
- * The mic's fixed playout buffer: a mono float ring between the per-connection decoder (bursty: a whole 2 s chunk
- * decodes in a few ms) and the mixer (one 20 ms frame per tick). It stands in for the PulseAudio per-stream buffer
+ * The mic's fixed playout buffer: a mono float ring between the per-connection decoder (bursty: a whole 250 ms
+ * chunk decodes in a few ms) and the mixer (one 20 ms frame per tick). It stands in for the PulseAudio per-stream buffer
  * of the LiveSport encoder this transport was ported from. Pure and clock-injected (`now`), so it is
  * deterministic under test.
  *
@@ -128,6 +131,12 @@ export class MicPlayoutBuffer {
 
   get depthMs(): number {
     return (this.depthSamples * 1000) / this.config.sampleRate;
+  }
+
+  /** While holding: how long until playback starts (0 in any other state). */
+  get holdRemainingMs(): number {
+    if (this.playState !== "holding" || this.inputEnded) return 0;
+    return Math.max(0, this.config.holdMs - (this.now() - this.holdStartedAtMs));
   }
 
   /** The next pushed samples belong to a new line (decoder); see the class comment. */

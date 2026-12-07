@@ -70,6 +70,32 @@ describe("MicPlayoutBuffer", () => {
     expect(h.buffer.stats.trims).toBe(0);
   });
 
+  it("settles at the same depth floor (about the hold) with 250 ms bursts: the hold, not the chunk, is the margin", () => {
+    const h = harness();
+    let offset = 0;
+    const minDepths: number[] = [];
+    const maxDepths: number[] = [];
+    // 240 ms every 12 ticks (whole frames; WebKit's 250 ms chunks interleave the same way over two chunks).
+    for (let burst = 0; burst < 250; burst++) {
+      h.buffer.push(toneSamples(240, 0.3, offset));
+      offset += 240 * 48;
+      let min = Infinity;
+      maxDepths.push(h.buffer.depthMs);
+      for (let t = 0; t < 12; t++) {
+        h.tick();
+        min = Math.min(min, h.buffer.depthMs);
+      }
+      if (burst > 3) minDepths.push(min);
+    }
+    for (const m of minDepths) {
+      expect(m).toBeGreaterThanOrEqual(560);
+      expect(m).toBeLessThanOrEqual(620);
+    }
+    expect(Math.max(...maxDepths)).toBeLessThanOrEqual(600 + 240 + 20);
+    expect(h.buffer.stats.underruns).toBe(0);
+    expect(h.buffer.stats.trims).toBe(0);
+  });
+
   it("fades out on an underrun and re-holds the next burst, then fades back in", () => {
     const h = harness();
     h.buffer.push(toneSamples(200, 0.5));
@@ -87,7 +113,7 @@ describe("MicPlayoutBuffer", () => {
     expect(Math.abs(h.played[playedBefore]!)).toBeLessThan(0.01); // faded back in
   });
 
-  it("trims a backlog that stays more than 1.5 s above the hold for a whole window, with a crossfade", () => {
+  it("trims a backlog that stays more than 1 s above the hold for a whole window, with a crossfade", () => {
     const h = harness();
     h.buffer.push(toneSamples(1_000, 0.5));
     h.tick(30);
@@ -98,7 +124,7 @@ describe("MicPlayoutBuffer", () => {
     const before = h.buffer.depthMs;
     expect(before).toBeGreaterThan(4_000);
     // Keep feeding in real time so the backlog persists. The first window (which saw the pre-stall ~1 s floor)
-    // does not trim; the second one, entirely above hold + 1.5 s, does.
+    // does not trim; the second one, entirely above hold + 1 s, does.
     for (let s = 0; s < 11; s++) {
       if (s === 5) expect(h.buffer.stats.trims).toBe(0);
       h.buffer.push(toneSamples(2_000, 0.5, offset));
@@ -164,6 +190,18 @@ describe("MicPlayoutBuffer", () => {
     expect(h.played.length - start).toBeGreaterThanOrEqual(Math.floor((1_980 * 48) / FRAME) * FRAME - 2 * FRAME);
   });
 
+  it("holdRemainingMs counts down while holding and is 0 otherwise", () => {
+    const h = harness();
+    expect(h.buffer.holdRemainingMs).toBe(0);
+    h.buffer.push(toneSamples(250, 0.5));
+    expect(h.buffer.holdRemainingMs).toBe(600);
+    h.tick(10);
+    expect(h.buffer.holdRemainingMs).toBe(400);
+    h.tick(20);
+    expect(h.buffer.state).toBe("playing");
+    expect(h.buffer.holdRemainingMs).toBe(0);
+  });
+
   it("drops the oldest audio when the ring overflows", () => {
     const h = harness({ capacityMs: 1_000 });
     h.buffer.push(toneSamples(1_500, 0.5));
@@ -172,12 +210,11 @@ describe("MicPlayoutBuffer", () => {
   });
 
   it("stays within one trim or underrun over 30 minutes with +-100 ppm clock drift and arrival jitter", () => {
-    for (const ppm of [100, -100]) {
+    for (const [ppm, chunkPeriodMs] of [[100, 2_000], [-100, 2_000], [100, 250], [-100, 250]] as const) {
       const h = harness();
       const rand = seededRandom(ppm > 0 ? 1 : 2);
-      // Chunks of 2 s on the sender's clock, which runs `ppm` fast or slow against the mixer's.
-      const chunkSamples = Math.round(96_000 * (1 + ppm * 1e-6));
-      const chunkPeriodMs = 2_000;
+      // Chunks of `chunkPeriodMs` on the sender's clock, which runs `ppm` fast or slow against the mixer's.
+      const chunkSamples = Math.round(chunkPeriodMs * 48 * (1 + ppm * 1e-6));
       let nextArrival = 0;
       let sent = 0;
       const chunk = new Float32Array(chunkSamples).fill(0.1);
@@ -186,7 +223,7 @@ describe("MicPlayoutBuffer", () => {
         while (h.now >= nextArrival) {
           h.buffer.push(chunk);
           sent += 1;
-          nextArrival = sent * chunkPeriodMs + (rand() - 0.5) * 500;
+          nextArrival = Math.max(nextArrival, sent * chunkPeriodMs + (rand() - 0.5) * 500);
         }
         h.tick();
       }

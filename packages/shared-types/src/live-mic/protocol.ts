@@ -93,8 +93,14 @@ export function firstChunkMatchesFormat(format: LiveMicFormat, bytes: Uint8Array
 
 // --- timing and sizes (shared by both ends) ---
 
-/** MediaRecorder timeslice: one binary message carries about this much audio. */
-export const LIVE_MIC_TIMESLICE_MS = 2_000;
+/**
+ * MediaRecorder timeslice: one binary message carries about this much audio. A chunk cannot be decoded before it
+ * arrives, so this is the biggest part of the mic latency (latency ~ chunk interval + LIVE_MIC_PLAYOUT_HOLD_MS).
+ * Measured 2026-12-07: WebKit (Safari 27.2) emits exactly 250 ms chunks; Chrome rounds up to whole 60 ms Opus
+ * packets (300 ms chunks, ~60 ms behind). Both stay regular to a few ms, also in a hidden tab (WebKit), and the
+ * encoder's ffmpeg decodes each chunk within ~2-8 ms of the write. Was 2 s (LiveSport's value) until then.
+ */
+export const LIVE_MIC_TIMESLICE_MS = 250;
 /** MediaRecorder `audioBitsPerSecond` (Opus, radio voice). */
 export const LIVE_MIC_OPUS_BITRATE = 96_000;
 /** Server closes with 4001 when no valid hello arrives within this time after the socket opens. */
@@ -103,7 +109,7 @@ export const LIVE_MIC_HELLO_TIMEOUT_MS = 5_000;
 export const LIVE_MIC_RECONNECT_GRACE_MS = 20_000;
 /** Server-side websocket ping interval; a socket that misses a pong is terminated. */
 export const LIVE_MIC_PING_INTERVAL_MS = 5_000;
-/** A connected socket that delivers no audio chunk for this long is treated as dropped (> 2 x timeslice). */
+/** A connected socket that delivers no audio chunk for this long is treated as dropped (many timeslices). */
 export const LIVE_MIC_NO_AUDIO_TIMEOUT_MS = 5_000;
 /** Interval of server -> client `stats` messages. */
 export const LIVE_MIC_STATS_INTERVAL_MS = 500;
@@ -130,9 +136,17 @@ export const LIVE_MIC_CLIENT_WATERMARK_BYTES = 64 * 1024;
 export const LIVE_MIC_MAX_MESSAGE_BYTES = 512 * 1024;
 /**
  * Encoder playout buffer hold: playback starts this long after the first decoded samples arrive (also after an
- * underrun).
+ * underrun). It is the margin by which a chunk may arrive late without an underrun, independent of the timeslice
+ * (the buffer's depth floor in steady state is the hold, measured 540-560 ms with 2 s chunks), so it was kept when
+ * the timeslice went from 2 s to 250 ms.
  */
 export const LIVE_MIC_PLAYOUT_HOLD_MS = 600;
+/**
+ * Output watchdog of the encoder's per-connection decoder: a chunk was written and no PCM came out for this long ->
+ * the decoder is failed (4500). Fixed, not a multiple of the timeslice: a healthy ffmpeg answers a chunk within
+ * milliseconds, and this still sits well inside LIVE_MIC_RECONNECT_GRACE_MS.
+ */
+export const LIVE_MIC_DECODER_STALL_MS = 6_000;
 /** On stop, the client waits at most this long for the recorder's final chunk before sending `bye`. */
 export const LIVE_MIC_FLUSH_STOP_TIMEOUT_MS = 1_500;
 /** Client clears its "weak connection" flag after this long without a backpressure reconnect. */
@@ -187,7 +201,7 @@ export type LiveMicReadyMessage = z.infer<typeof LiveMicReadyMessageSchema>;
 export const LiveMicStatsMessageSchema = z.object({
   type: z.literal("stats"),
   state: LiveSessionStateSchema,
-  /** Audio currently queued in the encoder's playout buffer (grows in timeslice steps). */
+  /** Audio currently queued in the encoder's playout buffer (about the hold plus up to one chunk). */
   bufferMs: z.number().nonnegative(),
   /** Playout hold (LIVE_MIC_PLAYOUT_HOLD_MS). */
   targetMs: z.number().nonnegative(),

@@ -32,11 +32,15 @@ export function useOnAir() {
   return { phase, session, isLocal, isOwnSession, onAirElsewhere };
 }
 
-function buttonLabel(phase: LiveMicPhase, onAirElsewhere: boolean): { text: string; red: boolean; disabled: boolean } {
+function buttonLabel(
+  phase: LiveMicPhase,
+  onAirElsewhere: boolean,
+  warmingUp = false,
+): { text: string; red: boolean; disabled: boolean } {
   switch (phase) {
     case "acquiring":
-      // Clickable: cancels a start stuck on the permission prompt or a slow device.
-      return { text: "Opening mic…", red: false, disabled: false };
+      // Clickable: cancels a start stuck on the permission prompt or a slow device (or Safari's mic warm-up).
+      return { text: warmingUp ? "Starting mic…" : "Opening mic…", red: false, disabled: false };
     case "connecting":
       return { text: "Connecting…", red: true, disabled: false };
     case "live":
@@ -57,7 +61,8 @@ export function LiveMicButton() {
   const { phase, onAirElsewhere } = useOnAir();
   const goLive = useLiveMicStore((s) => s.goLive);
   const stopLocal = useLiveMicStore((s) => s.stopLocal);
-  const { text, red, disabled } = buttonLabel(phase, onAirElsewhere);
+  const warmingUp = useLiveMicStore((s) => s.warmingUp);
+  const { text, red, disabled } = buttonLabel(phase, onAirElsewhere, warmingUp);
   const local = isBroadcastingPhase(phase);
 
   return (
@@ -244,8 +249,8 @@ export function LiveMicControls() {
         <p className="text-xs tabular-nums text-slate-400">
           {format && (
             <>
-              Sending {describeLiveMicFormat(format)} in {LIVE_MIC_TIMESLICE_MS / 1000} s chunks -- your voice reaches the
-              mix about 3 s later, plus the stream delay for listeners
+              Sending {describeLiveMicFormat(format)} in {LIVE_MIC_TIMESLICE_MS} ms chunks -- your voice reaches the
+              mix about 1 s later, plus the stream delay for listeners
             </>
           )}
           {format && stats && " · "}

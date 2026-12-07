@@ -7,6 +7,9 @@ spoor_id: 44ca4be9-eb21-42f4-a8d9-364f3f27a86c
 - **Status:** Accepted (pending owner review)
 - **Deciders:** Ladislav Soukup asked for the LiveSport transport to be ported and for the header monitor; design choices by Claude (agent workflow), pending owner review
 - **Supersedes in part:** ADR-0002 (decision 1, the hello's `sampleRate` and frame header, decision 3, and the buffer-related amendments 1-3; see the note at the top of ADR-0002)
+- **Superseded in part by:** [ADR-0011](0011-live-mic-250-ms-timeslice-with-600-ms-hold-0-9-s-latency-safari-5-5-s-capture.md) (2026-12-07): the
+  timeslice is now 250 ms (latency ~0.85-0.95 s instead of ~2.6 s), the decoder watchdog a fixed 6 s, the trim
+  threshold 1 s; Safari's capture warm-up explains the open Safari underrun below.
 
 ## Context
 

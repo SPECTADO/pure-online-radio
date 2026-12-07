@@ -20,6 +20,19 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
   private-network guard to every redirect hop. New optional variables `PODCAST_ALLOW_PRIVATE_NETWORKS` (default
   `false`) and `INTERNAL_API_URL` (default `http://api:3000`).
 
+### Fixed
+
+- **Live mic in Safari started ~25–30 dB too quiet for the first seconds** (WebKit warms the capture up for ~5 s
+  with echo cancellation off). Going ON AIR in Safari/WebKit now waits until the capture is 5.5 s old ("Starting
+  mic…", cancellable); an already-open capture (Test microphone / Hear my mic) goes live at once (ADR-0011).
+- **The next song started ~2.5 s before the presenter finished.** Skip/Start now waits for the mic audio still
+  buffered or in flight (at most 3 s); natural ends, mix-out and scheduled advances never wait.
+
+### Changed
+
+- **Live mic latency ~2.6 s → ~0.9 s:** 250 ms MediaRecorder chunks instead of 2 s (600 ms playout hold kept),
+  a fixed 6 s decoder stall watchdog, a 1 s trim threshold and a 2 s cap on waiting for a previous session's tail.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
