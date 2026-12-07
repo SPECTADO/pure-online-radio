@@ -1034,9 +1034,16 @@ The project started as an infrastructure-first scaffold; every feature below has
     (`audio/webm;codecs=opus`), then `opus-ogg` (`audio/ogg;codecs=opus`) at 96 kbit/s with a 250 ms timeslice
     (`LIVE_MIC_OPUS_BITRATE`, `LIVE_MIC_TIMESLICE_MS`; Safari emits exactly 250 ms chunks, Chrome 300 ms ones because
     it rounds up to whole 60 ms Opus packets). **Safari only:** a microphone opened less than 5.5 s ago
-    (`WEBKIT_CAPTURE_WARMUP_MS`, `lib/audio/captureConstraints.ts`) is not put on air yet: going live shows
-    "Starting mic…" until the capture is that old, because WebKit delivers it ~25-30 dB too quiet for its first
-    ~4.9 s (see Troubleshooting). A capture that the mic test or the header Monitor opened earlier is already warm. There is no PCM, mp3 or mp4 fallback: a browser that can record
+    (`WEBKIT_CAPTURE_WARMUP_MS`, `lib/audio/captureConstraints.ts`) is not put on air yet: ON AIR counts down
+    ("Mic in 5… 4… 3…", cancellable) until the capture is that old and then goes on air by itself, because WebKit
+    delivers it ~25-30 dB too quiet for its first ~4.9 s (see Troubleshooting). A capture that is already open (Mic
+    ready, an earlier broadcast, the mic test or the header Monitor) counts from its own open, so it is usually warm
+    and ON AIR is instant. **Mic ready** (ADR-0011 amendment): by default the microphone is off; the Mic ready button
+    next to ON AIR opens it under its own `mic-ready` hold without going on air ("Warming up… ready in N s", then
+    "Mic ready ✓"), and it stays open until the presenter clicks it again (Release), leaves/reloads the page or logs
+    out -- no inactivity timeout (the OS microphone indicator stays on meanwhile). Going OFF AIR (or cancelling a
+    countdown, or a failed start, once the mic was open) also leaves it ready, so the next ON AIR is instant. A device
+    switch while ready re-warms it with a new countdown. It exists in every browser; outside WebKit it is ready at once. There is no PCM, mp3 or mp4 fallback: a browser that can record
     neither gets an "unsupported browser" reason before any session is created. Each chunk is **one binary websocket
     message with no header of our own**. The recorder starts only after `ready`, and every connection (including
     every reconnect) gets a fresh recorder, because a WebM chunk after the first carries no container header and
@@ -1136,7 +1143,8 @@ The project started as an infrastructure-first scaffold; every feature below has
     creates the session, then does the hello/ready handshake. Every tab shows "ON AIR by <user> since <time>" (from
     `/live-mic/state` + `live.state` + heartbeat) with **Stop broadcast** / **Take over** for non-broadcasting tabs, a
     global on-air strip in the sidebar, a `beforeunload` confirm while live and `bye` on `pagehide`. Input level
-    meter with clip indicator, **Test microphone** (meter only, no session), device picker that never prompts on page
+    meter with clip indicator, **Mic ready** (keeps the mic open and warm between broadcasts, see *Browser* above;
+    the meter runs while ready), **Test microphone** (meter only, no session), device picker that never prompts on page
     load (`enumerateDevices` + `devicechange`, falls back to the default input when the saved one vanished, locked
     on air), and the encoder-reported buffer/underrun stats. Mic capture needs a secure context (HTTPS or
     `localhost`); the panel checks this before creating a session.
@@ -1145,7 +1153,8 @@ The project started as an infrastructure-first scaffold; every feature below has
     lifecycle), the playout buffer (hold, underrun, trim, splice, end; 2 s and 250 ms chunks, clock drift), the mic
     source (including its playout lag), the controller, the queue's wait for the mic tail, the websocket
     server (real `ws` client on an ephemeral port), the command router, the api mirror/routes, and in the panel the
-    link, the audio engine (fake `AudioContext`, Safari capture warm-up) and the limiter worklet.
+    link, the audio engine (fake `AudioContext`, Safari capture warm-up, holds), the live-mic store's Mic ready /
+    countdown state machine (`liveMicStore.test.ts`) and the limiter worklet.
   - *Measured end-to-end (2026-12-06, dev stack on Docker Desktop for macOS, headless Chrome 158 with a fake-mic
     WAV, real CDP clicks on the panel at `:8000/manage/`, music volume 0 while the mic plays).* Method: the WAV is a
     60 s loop of a 1 kHz tone at -12 dBFS (10 s steady, then 0.4 s on / 0.6 s off); a hook in the page timestamps the
@@ -1653,12 +1662,14 @@ delay, use the Monitor's "Hear my mic" with headphones. When you click Skip/Star
 air), the next song deliberately starts about that much later, once your last words are on air (see "Song start after
 the presenter").
 
-**Live mic in Safari: "Starting mic…" for a few seconds before ON AIR, or (before ADR-0011) the first seconds on air
-are quiet and then the volume jumps.** Safari (WebKit, macOS 27) delivers a freshly opened microphone ~25-30 dB too
-quiet for its first ~4.9 s when echo cancellation is off, and briefly stalls audio processing when it switches to the
-real signal (measured 2026-12-07; see the Live Mic "Latency pass"). Going live therefore waits until the capture is
-5.5 s old. To skip the wait, click "Test microphone" (or switch on the header Monitor's "Hear my mic") a few seconds
-before going on air: the capture stays open and is already warm. If the start of a Safari broadcast is still quiet,
+**Live mic in Safari: ON AIR counts down "Mic in 5… 4…" before going on air (earlier builds: "Starting mic…"), or
+(before ADR-0011) the first seconds on air are quiet and then the volume jumps.** Safari (WebKit, macOS 27) delivers a
+freshly opened microphone ~25-30 dB too quiet for its first ~4.9 s when echo cancellation is off, and briefly stalls
+audio processing when it switches to the real signal (measured 2026-12-07; see the Live Mic "Latency pass"). Going
+live therefore waits until the capture is 5.5 s old. To skip the wait -- e.g. to start talking right over the end of
+a song -- click **Mic ready** at least ~6 s before (it shows "Warming up… ready in N s", then "Mic ready ✓"): ON AIR is
+then instant, and the mic stays ready (also after OFF AIR) until you click it again to release it or leave the page.
+"Test microphone" or the header Monitor's "Hear my mic" warm the capture the same way while they are on. If the start of a Safari broadcast is still quiet,
 the warm-up on that machine/microphone is longer than 5.5 s: compare the panel's level meter during the first seconds
 and raise `WEBKIT_CAPTURE_WARMUP_MS`.
 

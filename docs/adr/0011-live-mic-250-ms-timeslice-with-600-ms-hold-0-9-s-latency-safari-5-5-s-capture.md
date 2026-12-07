@@ -78,3 +78,20 @@ timeslice); both are regular to a few ms, and the encoder's ffmpeg (5.1.9 in the
 - A presenter's Skip/Start is acknowledged up to ~1-3 s later; now-playing reports the real mount time.
 - Still to verify on the full stack: a real Safari session end to end, a Chrome hardware mic, Chrome in a background
   tab, and Skip ON AIR / after OFF AIR by ear.
+
+## Amendment (2026-12-07): "Mic ready" pre-warm and an ON AIR countdown
+
+- **Decided by:** Ladislav Soukup (owner), 2026-12-07; implemented by Claude (agent).
+- **Why:** the warm-up gate works, but a presenter in Safari could only start speaking after "Starting mic…" ended,
+  which made talking over the end of a song hard to time.
+- **Decision:** the microphone is still off by default. A new **Mic ready** button opens it under its own engine hold
+  (`READY_HOLDER` = `"mic-ready"`, next to `live-mic` and `monitor`) without going on air; it shows "Warming up… ready
+  in N s" until the capture is past `WEBKIT_CAPTURE_WARMUP_MS`, then "Mic ready ✓", and stays open until the presenter
+  releases it (same button), leaves/reloads the page or logs out -- no inactivity timeout (in-app route changes keep
+  it; the engine is a singleton). ON AIR with a warm capture goes on air at once; with a cold one it shows a
+  countdown ("Mic in 5… 4…", updated every 250 ms, cancellable) and then goes on air by itself (outside WebKit the
+  warm-up is 0, so no countdown). OFF AIR -- and cancelling a countdown or a failed start once the mic was open --
+  leaves the capture held as Mic ready, so the next ON AIR is instant. A device switch re-warms with a new countdown.
+  The capture closes only when the last hold (`mic-ready`, `live-mic`, `monitor`) is released.
+- **Consequences:** the OS microphone indicator stays on while the mic is ready (accepted by the owner); presenters
+  who used "Test microphone" as a pre-warm workaround no longer need to.

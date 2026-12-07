@@ -24,7 +24,7 @@ import { buildUpNextList, type UpNextDisplayEntry } from "../lib/queueTiming";
 import { useQueueReorder } from "../lib/useQueueReorder";
 import { formatDuration, formatTimeOfDay } from "../lib/format";
 import { useTimeFormat } from "../lib/useTimeFormat";
-import { LiveMicButton, LiveMicControls } from "../components/LiveMicControls";
+import { LiveMicButton, LiveMicControls, MicReadyButton } from "../components/LiveMicControls";
 import { ProgressBar } from "../components/ProgressBar";
 import { MediaKindBadge } from "../components/MediaKindBadge";
 import { QuickAddSection } from "../components/QuickAddSection";
@@ -476,6 +476,7 @@ function StatusSection({
         >
           {statusLabel}
         </button>
+        <MicReadyButton />
         <LiveMicButton />
       </div>
 

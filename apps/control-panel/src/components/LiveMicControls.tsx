@@ -1,4 +1,10 @@
-import { useLiveMicStore, isBroadcastingPhase, MIC_GAIN_MAX, type LiveMicPhase } from "../lib/liveMicStore";
+import {
+  useLiveMicStore,
+  isBroadcastingPhase,
+  warmupCountdownSeconds,
+  MIC_GAIN_MAX,
+  type LiveMicPhase,
+} from "../lib/liveMicStore";
 import { useAudioInputDevices } from "../lib/useAudioInputDevices";
 import { LIVE_MIC_TIMESLICE_MS } from "@spectado/shared-types";
 import { describeLiveMicFormat } from "../lib/liveMicBroadcast";
@@ -35,12 +41,13 @@ export function useOnAir() {
 function buttonLabel(
   phase: LiveMicPhase,
   onAirElsewhere: boolean,
-  warmingUp = false,
+  warmupSeconds = 0,
 ): { text: string; red: boolean; disabled: boolean } {
   switch (phase) {
     case "acquiring":
-      // Clickable: cancels a start stuck on the permission prompt or a slow device (or Safari's mic warm-up).
-      return { text: warmingUp ? "Starting mic…" : "Opening mic…", red: false, disabled: false };
+      // Clickable: cancels a start stuck on the permission prompt or a slow device, or Safari's mic warm-up (counted
+      // down; it goes on air by itself at 0).
+      return { text: warmupSeconds > 0 ? `Mic in ${warmupSeconds}…` : "Opening mic…", red: false, disabled: false };
     case "connecting":
       return { text: "Connecting…", red: true, disabled: false };
     case "live":
@@ -62,7 +69,8 @@ export function LiveMicButton() {
   const goLive = useLiveMicStore((s) => s.goLive);
   const stopLocal = useLiveMicStore((s) => s.stopLocal);
   const warmingUp = useLiveMicStore((s) => s.warmingUp);
-  const { text, red, disabled } = buttonLabel(phase, onAirElsewhere, warmingUp);
+  const warmupSeconds = useLiveMicStore((s) => (s.warmingUp ? warmupCountdownSeconds(s.warmupRemainingMs) : 0));
+  const { text, red, disabled } = buttonLabel(phase, onAirElsewhere, warmingUp ? Math.max(1, warmupSeconds) : 0);
   const local = isBroadcastingPhase(phase);
 
   return (
@@ -70,12 +78,73 @@ export function LiveMicButton() {
       type="button"
       disabled={disabled}
       onClick={() => void (local ? stopLocal() : goLive())}
-      className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-6 py-6 text-2xl font-bold tracking-wide transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 ${
-        red ? "bg-red-700 text-white" : "bg-slate-200 text-slate-500"
+      title={phase === "acquiring" ? "Click to cancel" : undefined}
+      className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-6 text-2xl font-bold tracking-wide transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 ${
+        red ? "bg-red-700 text-white" : warmingUp ? "bg-amber-100 text-amber-800" : "bg-slate-200 text-slate-500"
       }`}
     >
       <MicIcon />
-      {text}
+      <span className="flex flex-col items-start whitespace-nowrap leading-tight">
+        <span className="tabular-nums">{text}</span>
+        {warmingUp && <span className="text-xs font-medium tracking-normal">click to cancel</span>}
+      </span>
+    </button>
+  );
+}
+
+/**
+ * "Mic ready": opens the microphone and keeps it warm without going on air, so ON AIR is instant (Safari delivers a
+ * fresh capture far too quiet for ~5 s). States: off -> opening -> warming (countdown) -> ready; click again to
+ * release. It stays ready until released or the page is left; going off air also leaves the mic ready.
+ */
+export function MicReadyButton() {
+  const phase = useLiveMicStore((s) => s.phase);
+  const micReady = useLiveMicStore((s) => s.micReady);
+  const warmupSeconds = useLiveMicStore((s) => warmupCountdownSeconds(s.warmupRemainingMs));
+  const { startMicReady, releaseMicReady } = useLiveMicStore.getState();
+  const goingOnAir = phase === "acquiring";
+  const onAir = isBroadcastingPhase(phase) || phase === "stopping";
+
+  let title: string;
+  let detail: string;
+  let style: string;
+  if (goingOnAir) {
+    // ON AIR was clicked: that button counts down (and cancels); the mic is held by the broadcast meanwhile.
+    title = warmupSeconds > 0 ? "Warming up…" : "Opening mic…";
+    detail = warmupSeconds > 0 ? `on air in ${warmupSeconds} s` : "going on air";
+    style = "border border-amber-300 bg-amber-100 text-amber-800";
+  } else if (onAir) {
+    title = "Mic live";
+    detail = "you are on air";
+    style = "border border-red-200 bg-red-50 text-red-700";
+  } else if (micReady === "opening") {
+    title = "Opening mic…";
+    detail = "click to cancel";
+    style = "border border-slate-300 bg-white text-slate-600";
+  } else if (micReady === "on" && warmupSeconds > 0) {
+    title = "Warming up…";
+    detail = `ready in ${warmupSeconds} s · click to release`;
+    style = "border border-amber-300 bg-amber-100 text-amber-800";
+  } else if (micReady === "on") {
+    title = "Mic ready ✓";
+    detail = "ON AIR is instant · click to release";
+    style = "border-2 border-green-600 bg-green-50 text-green-800";
+  } else {
+    title = "Mic ready";
+    detail = "warm up the mic first";
+    style = "border border-slate-300 bg-white text-slate-600";
+  }
+
+  return (
+    <button
+      type="button"
+      disabled={onAir}
+      aria-pressed={micReady !== "off"}
+      onClick={() => (micReady === "off" ? void startMicReady() : releaseMicReady())}
+      className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-3 py-3 text-center transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 sm:w-40 ${style}`}
+    >
+      <span className="text-base font-bold tabular-nums">{title}</span>
+      <span className="text-[11px] font-medium leading-tight tabular-nums opacity-80">{detail}</span>
     </button>
   );
 }
@@ -105,7 +174,8 @@ export function LiveMicControls() {
 
   const broadcasting = isBroadcastingPhase(phase);
   const testing = phase === "testing";
-  const meterVisible = broadcasting || testing;
+  const micReady = useLiveMicStore((s) => s.micReady);
+  const meterVisible = broadcasting || testing || micReady === "on";
   const deviceLocked = broadcasting || phase === "stopping";
   const canTest = phase === "idle" || phase === "error" || testing;
 

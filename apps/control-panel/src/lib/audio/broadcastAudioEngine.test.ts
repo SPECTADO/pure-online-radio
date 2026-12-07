@@ -831,6 +831,22 @@ describe("BroadcastAudioEngine: holds and fallback", () => {
     expect(engine.getSnapshot().holders).toEqual([]);
   });
 
+  it("Mic ready, the broadcast and the monitor share one capture; it closes only after the last of them", async () => {
+    const engine = make();
+    expect(await engine.acquireInput("mic-ready")).toBe(true);
+    const track = engine.capture!.track;
+    expect(await engine.acquireInput("live-mic", engine.deviceId)).toBe(true); // ON AIR joins the warm capture
+    expect(await engine.acquireInput("monitor")).toBe(true);
+    expect(gum.calls).toHaveLength(1);
+    engine.releaseHold("live-mic"); // OFF AIR
+    engine.releaseHold("monitor");
+    expect(track.readyState).toBe("live"); // still ready
+    engine.releaseHold("mic-ready"); // Release
+    await tick();
+    expect(track.readyState).toBe("ended");
+    expect(engine.getSnapshot().holders).toEqual([]);
+  });
+
   it("a release while the open is pending cancels it and stops the late stream", async () => {
     const engine = make();
     const d = deferred<FakeStream>();
