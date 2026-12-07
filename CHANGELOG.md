@@ -7,6 +7,15 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-07
+
+### Fixed
+
+- **Song metadata search (MusicBrainz)** often failed with "internal server error": MusicBrainz answers many
+  requests with a "busy" 503. The api now spaces requests ~1 s apart, retries the 503 (honouring `Retry-After`) and,
+  if MusicBrainz stays busy, answers 503 with a readable message. Placeholder artists such as "Unknown Artist" are
+  left out of the query, and a title-only search is tried when title + artist finds nothing.
+
 ## [0.4.0] - 2026-12-07
 
 Several users with per-user permissions, presence and several presenters on the live mic. Spec:
@@ -199,7 +208,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.1.0...v0.2.0

@@ -28,7 +28,11 @@ import {
 import { pipeObjectToResponse, streamAudioResponse } from "../../lib/streamAudioResponse.js";
 import { deletePendingRotationItems, findBlockingMediaReference } from "../../lib/mediaReferences.js";
 import { ensureAllCategoryId } from "./allCategory.js";
-import { fetchCoverArtImage, searchSongMetadata } from "./metadataProviders/musicBrainzProvider.js";
+import {
+  fetchCoverArtImage,
+  MusicBrainzUnavailableError,
+  searchSongMetadata,
+} from "./metadataProviders/musicBrainzProvider.js";
 import { requireUploadPermissionForAudioFile } from "../../middleware/auth.js";
 import { allow, authOnly } from "../../middleware/routeAccess.js";
 
@@ -150,7 +154,16 @@ songsRoutes.get("/metadata-search", allow("library.music.edit"), async (req, res
     res.status(400).json({ error: "invalid query", details: parsed.error.issues });
     return;
   }
-  const results = await searchSongMetadata(parsed.data);
+  let results;
+  try {
+    results = await searchSongMetadata(parsed.data);
+  } catch (err) {
+    if (err instanceof MusicBrainzUnavailableError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    throw err;
+  }
   res.json(results.map((r) => MetadataSearchResultSchema.parse(r)));
 });
 

@@ -1216,7 +1216,10 @@ phases below) and checked by hand in the browser.
   metadata can also be
   looked up externally via MusicBrainz + the Cover Art Archive (free, no API key) and applied with one click —
   see `apps/api/src/modules/library/metadataProviders/musicBrainzProvider.ts` for why that provider was picked
-  and what's deliberately not built (audio-fingerprint auto-identification via AcoustID/Chromaprint).
+  and what's deliberately not built (audio-fingerprint auto-identification via AcoustID/Chromaprint). The search
+  spaces MusicBrainz requests ~1 s apart per api process, retries its frequent "busy" 503s (honouring
+  `Retry-After`), drops placeholder artists ("Unknown Artist", "Various Artists", "Neznámý interpret", …) from the
+  query and falls back to a title-only search when title + artist finds nothing.
 - **Dashboard scratch pad** — a 2×5 grid of manager-assignable jingle shortcut buttons on the Dashboard (right
   panel), each triggering the same real jingle-overlay play as the quick search. Assignments are configured on the
   new Settings → Scratch Pad page and persist to a `ScratchPad` singleton row (`GET/PUT /settings/scratch-pad`,
@@ -1758,6 +1761,13 @@ from the `player-dev`/`control-panel-dev` Vite proxies), so `apps/webserver/Cadd
 `{$SITE_ADDRESS:http://:80}` — a bare `:80` with no hostname is Caddy's actual equivalent of `server_name _`, matching
 any `Host` on that port. If you ever change `SITE_ADDRESS` to a bare hostname instead of leaving it unset, every
 non-matching `Host` (including the Vite dev proxies) silently breaks again the same way.
+
+**Song metadata search (MusicBrainz) says "MusicBrainz is busy right now".** MusicBrainz rate-limits all clients
+globally and answers a large share of requests with `503 "The MusicBrainz web server is currently busy"` and
+`Retry-After: 1` (response header `x-ratelimit-zone: global`). The api retries up to 5 times and only then answers
+503 with that message; it is not caused by the song's album or artist. Wait a few seconds and search again. Before
+the fix (after 0.4.0) the first 503 surfaced as "internal server error", and an "Unknown Artist" tag made the search
+return no matches.
 
 **Caddy enables HTTPS (redirecting HTTP→HTTPS) even though `SITE_ADDRESS` was never explicitly set to a domain.**
 Verified directly: Caddy's automatic-HTTPS logic does **not** simply serve plain HTTP for `localhost`, a bare `:80`,

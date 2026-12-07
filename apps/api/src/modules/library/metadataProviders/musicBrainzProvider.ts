@@ -33,9 +33,41 @@ interface MusicBrainzSearchResponse {
   recordings?: MusicBrainzRecording[];
 }
 
-function buildLuceneQuery({ title, artist }: MetadataSearchQueryDTO): string {
+/** Artist values that mean "we don't know" (tag placeholders from rippers/encoders). Searching
+ * MusicBrainz with `artist:"Unknown Artist"` matches nothing, so these are dropped from the query. */
+const PLACEHOLDER_ARTISTS = new Set([
+  "unknown",
+  "unknown artist",
+  "artist unknown",
+  "various",
+  "various artists",
+  "va",
+  "n/a",
+  "na",
+  "none",
+  "null",
+  "-",
+  "?",
+  "neznamy",
+  "neznamy interpret",
+  "neznamy umelec",
+]);
+
+export function normalizeSearchArtist(artist: string | undefined): string | undefined {
+  const trimmed = artist?.trim();
+  if (!trimmed) return undefined;
+  const key = trimmed
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/^[<\[(]+|[>\])]+$/g, "")
+    .trim();
+  return PLACEHOLDER_ARTISTS.has(key) ? undefined : trimmed;
+}
+
+function buildLuceneQuery(title: string, artist: string | undefined): string {
   const escape = (value: string) => value.replace(/["\\]/g, "\\$&");
-  const clauses = [`recording:"${escape(title)}"`];
+  const clauses = [`recording:"${escape(title.trim())}"`];
   if (artist) clauses.push(`artist:"${escape(artist)}"`);
   return clauses.join(" AND ");
 }
@@ -54,6 +86,7 @@ async function findCoverArtUrl(releases: MusicBrainzRecording["releases"]): Prom
       const res = await fetch(url, {
         method: "HEAD",
         headers: { "User-Agent": config.musicBrainzUserAgent },
+        signal: AbortSignal.timeout(5_000),
       });
       if (res.ok) return url;
     } catch {
@@ -63,30 +96,106 @@ async function findCoverArtUrl(releases: MusicBrainzRecording["releases"]): Prom
   return null;
 }
 
-export async function searchSongMetadata(
-  query: MetadataSearchQueryDTO,
-): Promise<MetadataSearchResultDTO[]> {
+/** MusicBrainz stayed busy (503/429) or unreachable after the retries; the route maps it to a 503. */
+export class MusicBrainzUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MusicBrainzUnavailableError";
+  }
+}
+
+// MusicBrainz allows ~1 request/second per client and, when its global limiter is saturated,
+// answers 503 "server is currently busy" with `Retry-After: 1` -- in practice to a large share of
+// requests (measured 2026-12-07: about 2 in 3). So requests are spaced out per api process and a
+// busy answer is retried a few times before giving up.
+const MIN_REQUEST_SPACING_MS = 1_100;
+const MAX_ATTEMPTS = 5;
+const MAX_RETRY_DELAY_MS = 3_000;
+const SEARCH_TIMEOUT_MS = 10_000;
+
+const timing = {
+  sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+  now: () => Date.now(),
+};
+/** Test seam: lets tests replace the clock/sleep so retries run instantly. */
+export const musicBrainzTiming = timing;
+
+let lastRequestAt = 0;
+let queue: Promise<unknown> = Promise.resolve();
+
+/** Serializes MusicBrainz requests in this process and keeps them MIN_REQUEST_SPACING_MS apart. */
+function throttled<T>(task: () => Promise<T>): Promise<T> {
+  const run = queue.then(async () => {
+    const wait = lastRequestAt + MIN_REQUEST_SPACING_MS - timing.now();
+    if (wait > 0) await timing.sleep(wait);
+    lastRequestAt = timing.now();
+    return task();
+  });
+  queue = run.catch(() => undefined);
+  return run;
+}
+
+export function resetMusicBrainzThrottleForTests(): void {
+  lastRequestAt = 0;
+  queue = Promise.resolve();
+}
+
+function retryDelayMs(res: Response | null): number {
+  const header = Number(res?.headers.get("retry-after"));
+  const seconds = Number.isFinite(header) && header > 0 ? header : 1;
+  return Math.min(seconds * 1_000, MAX_RETRY_DELAY_MS);
+}
+
+async function fetchRecordings(title: string, artist: string | undefined): Promise<MusicBrainzRecording[]> {
   const url = new URL(`${MUSICBRAINZ_BASE_URL}/recording`);
-  url.searchParams.set("query", buildLuceneQuery(query));
+  url.searchParams.set("query", buildLuceneQuery(title, artist));
   url.searchParams.set("fmt", "json");
   url.searchParams.set("limit", String(MAX_RESULTS));
 
-  const res = await fetch(url, {
-    headers: {
-      "User-Agent": config.musicBrainzUserAgent,
-      Accept: "application/json",
-    },
-  });
+  let lastStatus: number | null = null;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    let res: Response | null = null;
+    try {
+      res = await throttled(() =>
+        fetch(url, {
+          headers: { "User-Agent": config.musicBrainzUserAgent, Accept: "application/json" },
+          signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+        }),
+      );
+    } catch (err) {
+      logger.warn({ err, attempt }, "MusicBrainz search request errored");
+    }
 
-  if (!res.ok) {
-    logger.warn({ status: res.status }, "MusicBrainz search request failed");
-    throw new Error(`MusicBrainz search failed with status ${res.status}`);
+    if (res?.ok) {
+      const body = (await res.json()) as MusicBrainzSearchResponse;
+      return body.recordings ?? [];
+    }
+
+    lastStatus = res?.status ?? null;
+    const retriable = res === null || res.status === 503 || res.status === 429 || res.status >= 500;
+    if (!retriable) {
+      logger.warn({ status: res?.status }, "MusicBrainz search request failed");
+      throw new Error(`MusicBrainz search failed with status ${res?.status}`);
+    }
+    if (attempt < MAX_ATTEMPTS) await timing.sleep(retryDelayMs(res));
   }
 
-  const body = (await res.json()) as MusicBrainzSearchResponse;
+  logger.warn({ status: lastStatus, attempts: MAX_ATTEMPTS }, "MusicBrainz busy, giving up");
+  throw new MusicBrainzUnavailableError(
+    "MusicBrainz is busy right now (it rate-limits all clients). Try the search again in a few seconds.",
+  );
+}
+
+export async function searchSongMetadata(
+  query: MetadataSearchQueryDTO,
+): Promise<MetadataSearchResultDTO[]> {
+  const artist = normalizeSearchArtist(query.artist);
+  let recordings = await fetchRecordings(query.title, artist);
+  // The stored artist may be spelled differently or wrong; fall back to the title alone.
+  if (recordings.length === 0 && artist) recordings = await fetchRecordings(query.title, undefined);
 
   return Promise.all(
-    (body.recordings ?? []).slice(0, MAX_RESULTS).map(async (recording) => {
+    recordings.slice(0, MAX_RESULTS).map(async (recording) => {
       const release = recording.releases?.[0];
       return {
         source: "musicbrainz" as const,
