@@ -1,4 +1,10 @@
-import { PlaybackDirectiveSchema, StreamSettingsSchema, type PlaybackDirectiveDTO, type StreamSettingsDTO } from "@spectado/shared-types";
+import {
+  PlaybackDirectiveSchema,
+  StreamSettingsSchema,
+  type PlaybackDirectiveDTO,
+  type PlaybackFailedReportDTO,
+  type StreamSettingsDTO,
+} from "@spectado/shared-types";
 import type { EncoderConfig } from "../config.js";
 import type { Logger } from "../util/logger.js";
 
@@ -80,6 +86,30 @@ export class ApiClient {
       // the stack is still coming up.
       this.logger.warn({ url, err }, "playback/next request failed; will retry next poll");
       return null;
+    } finally {
+      clearTimeout(timeoutHandle);
+    }
+  }
+
+  /**
+   * Reports a claimed PODCAST item whose stream never produced audio (POST /playback/failed), so the api
+   * stops counting it as aired. Best-effort: logged and swallowed, never throws.
+   */
+  async reportPlaybackFailed(scheduledItemId: string): Promise<void> {
+    const url = `${this.config.apiCallbackUrl}/playback/failed`;
+    const controller = new AbortController();
+    const timeoutHandle = setTimeout(() => controller.abort(), this.config.apiTimeoutMs);
+    try {
+      const body: PlaybackFailedReportDTO = { scheduledItemId };
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${this.config.apiCallbackToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      if (!res.ok) this.logger.warn({ url, status: res.status, scheduledItemId }, "playback/failed returned a non-OK status");
+    } catch (err) {
+      this.logger.warn({ url, err, scheduledItemId }, "playback/failed request failed");
     } finally {
       clearTimeout(timeoutHandle);
     }

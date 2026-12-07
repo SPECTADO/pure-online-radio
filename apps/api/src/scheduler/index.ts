@@ -2,6 +2,7 @@ import { logger } from "../logger.js";
 import { evaluateClockWheelFill } from "./clockWheelEngine.js";
 import { SCHEDULER_TICK_MS } from "./constants.js";
 import { evaluateExternalStreams } from "./externalStreamScheduler.js";
+import { evaluatePodcastRefresh } from "./podcastRefreshScheduler.js";
 import { evaluateScheduleRules } from "./scheduleRuleScheduler.js";
 
 /** Runs `task` unless its previous run is still in flight. setInterval doesn't wait for async
@@ -32,11 +33,15 @@ export function startScheduler(): NodeJS.Timeout {
   const scheduleRules = nonOverlapping("schedule rule evaluation", evaluateScheduleRules);
   const externalStreams = nonOverlapping("external stream evaluation", evaluateExternalStreams);
   const clockWheelFill = nonOverlapping("clock wheel fill", evaluateClockWheelFill);
+  // Own guard: feed fetches are network-bound (up to 15 s+ per slow publisher) and must never hold
+  // up the three evaluators above.
+  const podcastRefresh = nonOverlapping("podcast refresh", evaluatePodcastRefresh);
   return setInterval(() => {
     const now = new Date();
     scheduleRules(now);
     externalStreams(now);
     clockWheelFill(now);
+    podcastRefresh(now);
   }, SCHEDULER_TICK_MS);
 }
 

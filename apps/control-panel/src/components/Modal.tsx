@@ -8,6 +8,11 @@ interface ModalProps {
   wide?: boolean;
 }
 
+// Open modals, innermost last: only the topmost one handles Escape/Tab when modals nest (e.g. the podcast episode
+// picker opened from the schedule-rule modal). Both listen on `document`, where stopPropagation() can't stop the
+// other listener.
+const openModals: object[] = [];
+
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -26,12 +31,15 @@ export function Modal({ title, onClose, children, wide }: ModalProps) {
   useEffect(() => {
     const dialog = dialogRef.current;
     const previouslyFocused = document.activeElement as HTMLElement | null;
+    const token = {};
+    openModals.push(token);
     if (dialog && !dialog.contains(document.activeElement)) {
       const first = dialog.querySelector<HTMLElement>(FOCUSABLE);
       (first ?? dialog).focus();
     }
 
     function handleKeyDown(e: KeyboardEvent) {
+      if (openModals[openModals.length - 1] !== token) return;
       if (e.key === "Escape") {
         e.stopPropagation();
         onCloseRef.current();
@@ -58,6 +66,7 @@ export function Modal({ title, onClose, children, wide }: ModalProps) {
     document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
+      openModals.splice(openModals.indexOf(token), 1);
       previouslyFocused?.focus?.();
     };
   }, []);

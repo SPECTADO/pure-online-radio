@@ -1,6 +1,6 @@
 import type { EventEmitter } from "node:events";
 import type { Writable } from "node:stream";
-import { LIVE_MIC_MAX_MESSAGE_BYTES, LIVE_MIC_TIMESLICE_MS, type LiveMicFormat } from "@spectado/shared-types";
+import { LIVE_MIC_DECODER_STALL_MS, LIVE_MIC_MAX_MESSAGE_BYTES, type LiveMicFormat } from "@spectado/shared-types";
 import { FfmpegProcess } from "../../process/ffmpegProcess.js";
 import type { Logger } from "../../util/logger.js";
 
@@ -117,10 +117,12 @@ export interface MicDecoderOptions {
 const DEFAULT_KILL_AFTER_MS = 2_000;
 const DEFAULT_MAX_PENDING_BYTES = 2 * LIVE_MIC_MAX_MESSAGE_BYTES;
 /**
- * Three timeslices: ffmpeg decodes a 2 s chunk in milliseconds, so this is far beyond a healthy decoder's delay
- * (including a first chunk that only carries headers) and still well inside the 20 s reconnect grace.
+ * 6 s (LIVE_MIC_DECODER_STALL_MS): ffmpeg answers a chunk within milliseconds (measured 2-8 ms per 250 ms chunk on
+ * the image's ffmpeg 5.1.9), so this is far beyond a healthy decoder's delay (including a first chunk that only
+ * carries headers) and still well inside the 20 s reconnect grace. Deliberately not tied to the timeslice: three
+ * 250 ms timeslices would fail a decoder after a short network hiccup between two chunks.
  */
-export const DEFAULT_MIC_DECODER_STALL_MS = 3 * LIVE_MIC_TIMESLICE_MS;
+export const DEFAULT_MIC_DECODER_STALL_MS = LIVE_MIC_DECODER_STALL_MS;
 /** ffmpeg stderr lines logged per decoder; the rest are only counted. */
 const MAX_LOGGED_STDERR_LINES = 20;
 

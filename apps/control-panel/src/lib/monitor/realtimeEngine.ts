@@ -17,6 +17,7 @@ import {
   fadeInCurve,
   fadeOutCurve,
   isPastEnd,
+  hasOpenEnd,
   isStale,
   jingleDuckEnvelope,
   msUntilFileStarts,
@@ -618,8 +619,11 @@ export class RealtimeEngine {
     // The lead covers the element's resume after a seek; a deck still waiting for its delayed start has nothing
     // to resume, so it is parked exactly at the expected position (the mount offset).
     const lead = deck.startTimer ? 0 : RESYNC.seekLeadMs;
-    const target = () =>
-      Math.min(track.fileDurationMs, expectedPositionMs(track, this.callbacks.encoderNow()) + lead) / 1000;
+    // A podcast's duration (claimed or estimated) is no bound on the real file length.
+    const target = () => {
+      const position = expectedPositionMs(track, this.callbacks.encoderNow()) + lead;
+      return (hasOpenEnd(track) ? position : Math.min(track.fileDurationMs, position)) / 1000;
+    };
     if (!dip) {
       deck.el.currentTime = target();
       return;

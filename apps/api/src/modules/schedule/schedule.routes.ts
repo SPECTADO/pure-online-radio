@@ -1,9 +1,16 @@
 import { Router } from "express";
 import { Prisma, prisma } from "@spectado/database";
-import { ScheduleRuleSchema, UpsertScheduleRuleRequestSchema } from "@spectado/shared-types";
+import {
+  PODCAST_SELECTION_LABELS,
+  ScheduleRuleSchema,
+  UpsertScheduleRuleRequestSchema,
+  type ScheduleRuleItemDTO,
+  type ScheduleRuleItemInputDTO,
+} from "@spectado/shared-types";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { findMedia } from "../../lib/media.js";
 import { logger } from "../../logger.js";
+import { PODCAST_FALLBACK_DURATION_MS } from "../podcasts/constants.js";
 import { triggerBookkeepingOnEdit, triggerFromPrisma, triggerToPrismaData } from "../../lib/scheduleTrigger.js";
 import { queueEntryInclude, toQueueEntryDTOs } from "../queue/queue.routes.js";
 
@@ -12,7 +19,17 @@ export const scheduleRoutes = Router();
 scheduleRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
 
 const ruleInclude = {
-  items: { orderBy: { order: "asc" }, include: { song: true, jingle: true, ad: true, voiceTrack: true } },
+  items: {
+    orderBy: { order: "asc" },
+    include: {
+      song: true,
+      jingle: true,
+      ad: true,
+      voiceTrack: true,
+      podcast: { select: { id: true, title: true } },
+      podcastEpisode: true,
+    },
+  },
 } satisfies Prisma.ScheduleRuleInclude;
 
 type RuleWithItems = Prisma.ScheduleRuleGetPayload<{ include: typeof ruleInclude }>;
@@ -22,8 +39,36 @@ type RuleWithItems = Prisma.ScheduleRuleGetPayload<{ include: typeof ruleInclude
  * dropped from the rule's DTO (with a warning) rather than throwing and 500ing the whole list;
  * the manager can still see/edit/delete the rule and just re-pick a replacement item. */
 function toScheduleRuleDTO(rule: RuleWithItems) {
-  const items = [];
+  const items: ScheduleRuleItemDTO[] = [];
   for (const item of rule.items) {
+    if (item.mediaKind === "PODCAST") {
+      // podcastId can't really go null (podcasts are only soft-deleted) -- defensive, like orphans below.
+      // A fixed item shows its episode; a dynamic one its selection label + the fallback estimate.
+      const podcast = item.podcast;
+      const episode = item.podcastEpisode;
+      if (!podcast || (!item.podcastSelection && !episode)) {
+        logger.warn(
+          { ruleId: rule.id, itemId: item.id },
+          "podcast ScheduleRuleItem has no podcast/episode attached -- omitting from response",
+        );
+        continue;
+      }
+      items.push({
+        id: item.id,
+        order: item.order,
+        mediaKind: item.mediaKind,
+        mediaId: podcast.id,
+        title: item.podcastSelection ? PODCAST_SELECTION_LABELS[item.podcastSelection] : episode!.title,
+        artist: podcast.title,
+        durationMs: item.podcastSelection ? PODCAST_FALLBACK_DURATION_MS : episode!.durationMs,
+        podcastEpisodeId: item.podcastSelection ? null : episode!.id,
+        podcastSelection: item.podcastSelection,
+        skipIfAlreadyPlayed: item.skipIfAlreadyPlayed,
+        durationEstimated: item.podcastSelection ? true : episode!.durationEstimated,
+      });
+      continue;
+    }
+
     const media = item.song ?? item.jingle ?? item.ad ?? item.voiceTrack;
     if (!media) {
       logger.warn(
@@ -40,6 +85,10 @@ function toScheduleRuleDTO(rule: RuleWithItems) {
       title: media.title,
       artist: item.song?.artist ?? null,
       durationMs: media.durationMs,
+      podcastEpisodeId: null,
+      podcastSelection: null,
+      skipIfAlreadyPlayed: false,
+      durationEstimated: false,
     });
   }
 
@@ -78,13 +127,34 @@ scheduleRoutes.get("/:id", async (req, res) => {
   res.json(ScheduleRuleSchema.parse(toScheduleRuleDTO(rule)));
 });
 
-/** Validates every item's media exists and is active; returns the first validation error
- * response (already sent) or null if everything checked out. */
-async function validateItems(
-  items: { mediaKind: "SONG" | "JINGLE" | "AD" | "VOICE_TRACK"; mediaId: string }[],
-  res: import("express").Response,
-): Promise<boolean> {
+/** Validates every item's media exists and is active (PODCAST: the podcast exists, isn't deleted, is
+ * active, and a fixed episode belongs to it); returns false after sending the first validation error
+ * response, true if everything checked out. */
+async function validateItems(items: ScheduleRuleItemInputDTO[], res: import("express").Response): Promise<boolean> {
   for (const item of items) {
+    if (item.mediaKind === "PODCAST") {
+      const podcast = await prisma.podcast.findFirst({ where: { id: item.mediaId, deletedAt: null } });
+      if (!podcast) {
+        res.status(404).json({ error: `podcast not found: ${item.mediaId}` });
+        return false;
+      }
+      if (!podcast.isActive) {
+        res.status(400).json({ error: `podcast is not active: ${item.mediaId}` });
+        return false;
+      }
+      if (item.podcastEpisodeId) {
+        const episode = await prisma.podcastEpisode.findFirst({
+          where: { id: item.podcastEpisodeId, podcastId: podcast.id },
+          select: { id: true },
+        });
+        if (!episode) {
+          res.status(404).json({ error: `episode not found: ${item.podcastEpisodeId}` });
+          return false;
+        }
+      }
+      continue;
+    }
+
     const media = await findMedia(item.mediaKind, item.mediaId);
     if (!media) {
       res.status(404).json({ error: `${item.mediaKind.toLowerCase()} not found: ${item.mediaId}` });
@@ -96,6 +166,22 @@ async function validateItems(
     }
   }
   return true;
+}
+
+function toRuleItemCreate(item: ScheduleRuleItemInputDTO, index: number) {
+  const isPodcast = item.mediaKind === "PODCAST";
+  return {
+    order: index,
+    mediaKind: item.mediaKind,
+    songId: item.mediaKind === "SONG" ? item.mediaId : undefined,
+    jingleId: item.mediaKind === "JINGLE" ? item.mediaId : undefined,
+    adId: item.mediaKind === "AD" ? item.mediaId : undefined,
+    voiceTrackId: item.mediaKind === "VOICE_TRACK" ? item.mediaId : undefined,
+    podcastId: isPodcast ? item.mediaId : undefined,
+    podcastEpisodeId: isPodcast ? item.podcastEpisodeId : undefined,
+    podcastSelection: isPodcast ? item.podcastSelection : undefined,
+    skipIfAlreadyPlayed: isPodcast ? item.skipIfAlreadyPlayed : false,
+  };
 }
 
 scheduleRoutes.post("/", async (req, res) => {
@@ -115,14 +201,7 @@ scheduleRoutes.post("/", async (req, res) => {
       ...triggerToPrismaData(trigger),
       createdById: req.user!.id,
       items: {
-        create: items.map((item, index) => ({
-          order: index,
-          mediaKind: item.mediaKind,
-          songId: item.mediaKind === "SONG" ? item.mediaId : undefined,
-          jingleId: item.mediaKind === "JINGLE" ? item.mediaId : undefined,
-          adId: item.mediaKind === "AD" ? item.mediaId : undefined,
-          voiceTrackId: item.mediaKind === "VOICE_TRACK" ? item.mediaId : undefined,
-        })),
+        create: items.map(toRuleItemCreate),
       },
     },
     include: ruleInclude,
@@ -157,14 +236,7 @@ scheduleRoutes.patch("/:id", async (req, res) => {
         ...triggerToPrismaData(trigger),
         ...triggerBookkeepingOnEdit(existing, trigger),
         items: {
-          create: items.map((item, index) => ({
-            order: index,
-            mediaKind: item.mediaKind,
-            songId: item.mediaKind === "SONG" ? item.mediaId : undefined,
-            jingleId: item.mediaKind === "JINGLE" ? item.mediaId : undefined,
-            adId: item.mediaKind === "AD" ? item.mediaId : undefined,
-            voiceTrackId: item.mediaKind === "VOICE_TRACK" ? item.mediaId : undefined,
-          })),
+          create: items.map(toRuleItemCreate),
         },
       },
       include: ruleInclude,

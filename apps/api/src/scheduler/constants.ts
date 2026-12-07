@@ -16,3 +16,7 @@ export const UPCOMING_TRIGGER_WINDOW_MS = 60 * 60 * 1000;
  * background tick loop needs a real ceiling regardless. Hitting this just means the fill
  * continues on the next tick, 15s later. */
 export const MAX_CLOCK_WHEEL_FILL_ITEMS_PER_TICK = 200;
+
+/** At most this many due podcasts are refreshed per scheduler tick (sequentially, oldest attempt first)
+ * -- see podcastRefreshScheduler.ts. The rest are picked up on the following ticks. */
+export const PODCAST_REFRESH_MAX_PER_TICK = 3;

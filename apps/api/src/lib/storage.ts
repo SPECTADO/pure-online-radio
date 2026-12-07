@@ -207,6 +207,12 @@ export function voiceTrackAudioKey(voiceTrackId: string, ext: string): string {
   return `voiceTracks/${voiceTrackId}/original-${uploadToken()}${ext}`;
 }
 
+/** Garage copy of a podcast's cover image (the episode audio itself is never stored -- ADR-0010).
+ * Storage stats deliberately don't bucket the `podcasts/` prefix (it only counts toward the total). */
+export function podcastImageKey(podcastId: string, ext: string): string {
+  return `podcasts/${podcastId}/image-${uploadToken()}${ext}`;
+}
+
 /** Singleton, unlike the per-item keys above -- there's only ever one station logo. */
 export function stationLogoKey(ext: string): string {
   return `station/logo-${uploadToken()}${ext}`;
@@ -226,6 +232,7 @@ const MIME_EXTENSIONS: Record<string, string> = {
   "image/jpeg": ".jpg",
   "image/png": ".png",
   "image/webp": ".webp",
+  "image/gif": ".gif",
 };
 
 /** Prefers the extension from the uploaded filename (preserves e.g. `.flac`

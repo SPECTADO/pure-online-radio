@@ -53,7 +53,7 @@ export interface LiveMicServerOptions {
   now?: () => number;
 }
 
-/** Largest accepted message (ws closes with 1009 above it): a 2 s Opus chunk at 96 kbit/s is about 24 KiB. */
+/** Largest accepted message (ws closes with 1009 above it): a 250 ms Opus chunk at 96 kbit/s is about 3-4 KiB (2 s: ~24 KiB). */
 const MAX_PAYLOAD_BYTES = LIVE_MIC_MAX_MESSAGE_BYTES;
 /** After sending a close frame, a socket that does not finish the handshake is destroyed after this long. */
 const CLOSE_GRACE_MS = 2_000;

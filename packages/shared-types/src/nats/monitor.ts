@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MediaKindSchema } from "../dto/common.js";
 
 /**
  * `radio.encoder.status.monitor` -- what the encoder's mixer is playing right now, in enough detail for the
@@ -11,9 +12,13 @@ import { z } from "zod";
  * `ts` is newer (the encoder restarted).
  */
 
-/** One file playing on the primary bus. Media URL is derived by the panel from `mediaKind` + `mediaId`. */
+/**
+ * One file playing on the primary bus. Media URL is derived by the panel from `mediaKind` + `mediaId`
+ * (PODCAST -> the API's authenticated proxy `/podcasts/episodes/{mediaId}/audio`, since the publisher URL
+ * itself usually has no CORS).
+ */
 export const MonitorTrackSchema = z.object({
-  mediaKind: z.enum(["SONG", "JINGLE", "AD", "VOICE_TRACK"]),
+  mediaKind: MediaKindSchema,
   mediaId: z.string(),
   title: z.string(),
   /** Encoder clock when the track was mounted in the mixer. */
@@ -21,6 +26,10 @@ export const MonitorTrackSchema = z.object({
   /** File offset at `startedAt` (the directive's mixInPointMs, or 0). */
   startOffsetMs: z.number().int().nonnegative(),
   fileDurationMs: z.number().int().positive(),
+  /** true when `fileDurationMs` is an estimate (PODCAST without itunes:duration). The panel never stops a PODCAST deck
+   * at `fileDurationMs` either way (itunes:duration is only the feed's claim) -- only on the media element's own end
+   * or the next state. Absent = false. */
+  durationEstimated: z.boolean().optional(),
   /** 0 = hard cut; otherwise an equal-power (sin) fade-in from `startedAt` over this long. */
   fadeInMs: z.number().int().nonnegative(),
 });

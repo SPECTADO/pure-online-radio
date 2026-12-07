@@ -54,6 +54,10 @@ export function ScheduleRuleModal({
       title: item.title,
       artist: item.artist,
       durationMs: item.durationMs,
+      podcastEpisodeId: item.podcastEpisodeId,
+      podcastSelection: item.podcastSelection,
+      skipIfAlreadyPlayed: item.skipIfAlreadyPlayed,
+      durationEstimated: item.durationEstimated,
     })) ??
       initialItems ??
       [],
@@ -80,7 +84,7 @@ export function ScheduleRuleModal({
     setError(null);
 
     if (items.length === 0) {
-      setError("Add at least one song, jingle, ad, or voice track to this rule.");
+      setError("Add at least one song, jingle, ad, voice track, or podcast to this rule.");
       return;
     }
 
@@ -88,7 +92,13 @@ export function ScheduleRuleModal({
       name: name.trim(),
       isActive,
       ...triggerFormStateToPayload(trigger),
-      items: items.map((item) => ({ mediaKind: item.mediaKind, mediaId: item.mediaId })),
+      items: items.map((item) => ({
+        mediaKind: item.mediaKind,
+        mediaId: item.mediaId,
+        podcastEpisodeId: item.podcastEpisodeId ?? null,
+        podcastSelection: item.podcastSelection ?? null,
+        skipIfAlreadyPlayed: item.skipIfAlreadyPlayed ?? false,
+      })),
     });
   }
 

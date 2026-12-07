@@ -47,3 +47,39 @@ publicRoutes.get("/station/logo", async (_req, res) => {
   res.setHeader("Cache-Control", "public, max-age=300");
   await pipeObjectToResponse(body, res);
 });
+
+// A song's cover art for listeners: now-playing points here (lib/publicCoverArt.ts) because the library's own
+// /library/songs/:id/cover-art route needs a manager login. Cover art is public by nature (it is shown on air).
+publicRoutes.get("/songs/:id/cover-art", async (req, res) => {
+  const song = await prisma.song.findUnique({
+    where: { id: req.params.id },
+    select: { coverArtKey: true },
+  });
+  if (!song?.coverArtKey) {
+    res.status(404).json({ error: "no cover art for this song" });
+    return;
+  }
+
+  const { body, contentType } = await getObjectStream(song.coverArtKey);
+  res.setHeader("Content-Type", contentType);
+  res.setHeader("Cache-Control", "public, max-age=300");
+  await pipeObjectToResponse(body, res);
+});
+
+// The Garage copy of a podcast's cover image (podcastIngest.ts syncPodcastImage) -- public because the
+// player renders it as coverArtUrl while an episode is on air. Same pattern as /station/logo.
+publicRoutes.get("/podcasts/:id/image", async (req, res) => {
+  const podcast = await prisma.podcast.findUnique({
+    where: { id: req.params.id },
+    select: { imageKey: true, imageMimeType: true },
+  });
+  if (!podcast?.imageKey) {
+    res.status(404).json({ error: "no podcast image" });
+    return;
+  }
+
+  const { body, contentType } = await getObjectStream(podcast.imageKey);
+  res.setHeader("Content-Type", podcast.imageMimeType ?? contentType);
+  res.setHeader("Cache-Control", "public, max-age=300");
+  await pipeObjectToResponse(body, res);
+});

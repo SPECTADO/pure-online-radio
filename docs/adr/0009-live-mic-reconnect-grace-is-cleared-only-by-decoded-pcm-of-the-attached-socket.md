@@ -2,7 +2,7 @@
 spoor_id: 9019c6d3-8530-4545-8f3b-0bba951a2bd3
 adr: 9
 title: Live-mic reconnect grace is cleared only by decoded PCM of the attached socket, not by a received chunk; decoder pinned to Opus with a 6 s output watchdog
-status: proposed
+status: accepted
 date: 2026-12-06
 deciders: [ladislav.soukup@gmail.com]
 drafted_from: [m21]

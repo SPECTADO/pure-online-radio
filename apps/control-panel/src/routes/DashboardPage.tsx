@@ -24,11 +24,12 @@ import { buildUpNextList, type UpNextDisplayEntry } from "../lib/queueTiming";
 import { useQueueReorder } from "../lib/useQueueReorder";
 import { formatDuration, formatTimeOfDay } from "../lib/format";
 import { useTimeFormat } from "../lib/useTimeFormat";
-import { LiveMicButton, LiveMicControls } from "../components/LiveMicControls";
+import { LiveMicButton, LiveMicControls, MicReadyButton } from "../components/LiveMicControls";
 import { ProgressBar } from "../components/ProgressBar";
 import { MediaKindBadge } from "../components/MediaKindBadge";
 import { QuickAddSection } from "../components/QuickAddSection";
 import { ScheduledTag } from "../components/ScheduledTag";
+import { PodcastSelectionChip } from "../components/PodcastChip";
 
 const NOW_PLAYING_KEY = ["now-playing"];
 const QUEUE_KEY = ["queue"];
@@ -243,17 +244,33 @@ function NowPlayingSection({
               {nowPlaying.album ? ` · ${nowPlaying.album}` : ""}
             </div>
             {countdown && (
-              <div className="mt-2 flex items-center gap-2">
-                <div className="flex-1">
-                  <ProgressBar progress={countdown.progress} />
-                </div>
-                <span className="shrink-0 text-xs tabular-nums text-slate-500">-{formatDuration(countdown.remainingMs)}</span>
-              </div>
+              <NowPlayingProgress countdown={countdown} estimated={nowPlaying.durationEstimated ?? false} />
             )}
           </div>
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * Progress bar + remaining time. With an estimated duration (every podcast episode: the feed's enclosure duration is
+ * unreliable, so the api always flags podcasts as estimated and they play to their real end) the countdown gets a "≈", and once the estimate has run out it shows the elapsed time over an
+ * indeterminate bar instead of sitting at -0:00.
+ */
+function NowPlayingProgress({ countdown, estimated }: { countdown: NonNullable<ReturnType<typeof useCountdown>>; estimated: boolean }) {
+  const overrun = estimated && countdown.remainingMs <= 0;
+  return (
+    <div className="mt-2 flex items-center gap-2">
+      <div className="flex-1">
+        <ProgressBar progress={countdown.progress} indeterminate={overrun} />
+      </div>
+      <span className="shrink-0 text-xs tabular-nums text-slate-500">
+        {overrun
+          ? `${formatDuration(countdown.elapsedMs)} elapsed`
+          : `${estimated ? "≈ " : ""}-${formatDuration(countdown.remainingMs)}`}
+      </span>
+    </div>
   );
 }
 
@@ -272,17 +289,26 @@ function upNextRowContent(row: UpNextDisplayEntry, timeFormat: ReturnType<typeof
       </span>
       {row.kind === "queued" ? (
         <>
-          <span className="shrink-0 truncate text-slate-800">{row.entry.title}</span>
-          {row.entry.artist && <span className="truncate text-slate-400">— {row.entry.artist}</span>}
+          <span className="min-w-0 truncate text-slate-800" title={row.entry.title}>
+            {row.entry.title}
+          </span>
+          {row.entry.artist && (
+            <span className="min-w-0 truncate text-slate-400" title={row.entry.artist}>
+              — {row.entry.artist}
+            </span>
+          )}
           {row.entry.scheduleRuleName && <ScheduledTag label="Scheduled" />}
           {row.entry.clockWheelName && <ScheduledTag label="Rotation" />}
+          {row.entry.podcastSelection && <PodcastSelectionChip selection={row.entry.podcastSelection} />}
           <span className="ml-auto shrink-0">
             <MediaKindBadge kind={row.entry.mediaKind} />
           </span>
         </>
       ) : (
         <>
-          <span className="truncate text-slate-500 italic">{row.trigger.name}</span>
+          <span className="min-w-0 truncate text-slate-500 italic" title={row.trigger.name}>
+            {row.trigger.name}
+          </span>
           <span className="ml-auto shrink-0">
             <ScheduledTag label={row.kind === "SCHEDULE_RULE" ? "Scheduled" : "External stream"} />
           </span>
@@ -309,7 +335,7 @@ function DraggableUpNextRow({
       style={{ transform: CSS.Transform.toString(transform), transition }}
       {...attributes}
       {...listeners}
-      className={`flex cursor-grab touch-none select-none items-center gap-2 text-sm active:cursor-grabbing ${
+      className={`flex min-w-0 cursor-grab touch-none select-none items-center gap-2 text-sm active:cursor-grabbing ${
         isDragging ? "relative z-10 rounded bg-slate-50 opacity-50" : ""
       }`}
     >
@@ -323,7 +349,7 @@ function DraggableUpNextRow({
 
 function StaticUpNextRow({ row, timeFormat }: { row: UpNextDisplayEntry; timeFormat: ReturnType<typeof useTimeFormat> }) {
   return (
-    <li className="flex items-center gap-2 pl-5.5 text-sm">
+    <li className="flex min-w-0 items-center gap-2 pl-5.5 text-sm">
       {upNextRowContent(row, timeFormat)}
     </li>
   );
@@ -450,6 +476,7 @@ function StatusSection({
         >
           {statusLabel}
         </button>
+        <MicReadyButton />
         <LiveMicButton />
       </div>
 

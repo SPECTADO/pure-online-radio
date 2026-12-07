@@ -24,6 +24,8 @@ import { MediaKindBadge } from "../components/MediaKindBadge";
 import { ScheduledTag } from "../components/ScheduledTag";
 import { QuickAddSection } from "../components/QuickAddSection";
 import { formatDuration, formatTimeOfDay } from "../lib/format";
+import { formatItemDuration } from "../lib/podcasts";
+import { PodcastChip, PodcastSelectionChip } from "../components/PodcastChip";
 import { rowActionButtonDanger } from "../lib/buttonStyles";
 
 type QueuedRow = Extract<UpNextDisplayEntry, { kind: "queued" }>;
@@ -243,10 +245,7 @@ export function QueuePage() {
                           expectedAt={row.expectedAt}
                           timeFormat={timeFormat}
                           countdownMs={countdownMs}
-                          title={row.entry.title}
-                          artist={row.entry.artist}
-                          mediaKind={row.entry.mediaKind}
-                          durationMs={row.entry.durationMs}
+                          entry={row.entry}
                           tagLabel="Scheduled"
                           onRemove={() => setPendingRemove(row.entry)}
                         />
@@ -288,7 +287,7 @@ export function QueuePage() {
                       <MediaKindBadge kind={activeRow.entry.mediaKind} />
                     </td>
                     <td className="rounded-r-lg px-4 py-3 text-slate-600">
-                      {formatDuration(activeRow.entry.durationMs)}
+                      {formatItemDuration(activeRow.entry)}
                     </td>
                   </tr>
                 </tbody>
@@ -421,12 +420,13 @@ function ManualQueueRow({
             {entry.artist && <span className="ml-2 font-normal text-slate-500">{entry.artist}</span>}
           </span>
           {tagLabel && <ScheduledTag label={tagLabel} />}
+          <PodcastRowChips entry={entry} />
         </div>
       </td>
       <td className="px-4 py-3">
         <MediaKindBadge kind={entry.mediaKind} />
       </td>
-      <td className="px-4 py-3 text-slate-600">{formatDuration(entry.durationMs)}</td>
+      <td className="px-4 py-3 text-slate-600">{formatItemDuration(entry)}</td>
       <td className="px-4 py-3">
         {/* Stops the drag listeners above from swallowing a plain button click. */}
         <div className="flex justify-end" onPointerDown={(e) => e.stopPropagation()}>
@@ -445,20 +445,14 @@ function StaticQueueRow({
   expectedAt,
   timeFormat,
   countdownMs,
-  title,
-  artist,
-  mediaKind,
-  durationMs,
+  entry,
   tagLabel,
   onRemove,
 }: {
   expectedAt: number;
   timeFormat: TimeFormat;
   countdownMs: number | null;
-  title: string;
-  artist: string | null;
-  mediaKind: QueueEntryDTO["mediaKind"];
-  durationMs: number;
+  entry: QueueEntryDTO;
   tagLabel: string;
   onRemove: () => void;
 }) {
@@ -470,16 +464,17 @@ function StaticQueueRow({
       <td className="px-4 py-3 font-medium text-slate-900">
         <div className="flex items-center gap-2">
           <span>
-            {title}
-            {artist && <span className="ml-2 font-normal text-slate-500">{artist}</span>}
+            {entry.title}
+            {entry.artist && <span className="ml-2 font-normal text-slate-500">{entry.artist}</span>}
           </span>
           <ScheduledTag label={tagLabel} />
+          <PodcastRowChips entry={entry} />
         </div>
       </td>
       <td className="px-4 py-3">
-        <MediaKindBadge kind={mediaKind} />
+        <MediaKindBadge kind={entry.mediaKind} />
       </td>
-      <td className="px-4 py-3 text-slate-600">{formatDuration(durationMs)}</td>
+      <td className="px-4 py-3 text-slate-600">{formatItemDuration(entry)}</td>
       <td className="px-4 py-3">
         <div className="flex justify-end">
           <button type="button" onClick={onRemove} className={rowActionButtonDanger}>
@@ -488,6 +483,16 @@ function StaticQueueRow({
         </div>
       </td>
     </tr>
+  );
+}
+
+/** Dynamic-selection + skip-if-played markers of a podcast queue row (nothing for other kinds). */
+function PodcastRowChips({ entry }: { entry: QueueEntryDTO }) {
+  return (
+    <>
+      {entry.podcastSelection && <PodcastSelectionChip selection={entry.podcastSelection} />}
+      {entry.skipIfAlreadyPlayed && <PodcastChip label="skip played" />}
+    </>
   );
 }
 

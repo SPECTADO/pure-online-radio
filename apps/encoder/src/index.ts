@@ -103,7 +103,9 @@ async function main(): Promise<void> {
 
   // --- playback queue: real ffmpeg-decoded audio, one queue item after
   // another, falling back to silence when the queue empties ---
-  const queueController = new QueueController(mixer, apiClient, statusPublisher, monitorState, logger);
+  const queueController = new QueueController(mixer, apiClient, statusPublisher, monitorState, logger, {
+    micPlayout: liveMicController,
+  });
   const jingleController = new JingleController(mixer, statusPublisher, monitorState, logger);
   const relayController = new RelayController(mixer, queueController, statusPublisher, monitorState, logger);
 

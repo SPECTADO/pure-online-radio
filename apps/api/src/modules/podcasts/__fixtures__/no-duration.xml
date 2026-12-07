@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>No duration show</title>
+    <item>
+      <title>With length</title>
+      <guid>with-length</guid>
+      <enclosure url="https://cdn.example.com/len.mp3" length="19499116" type="audio/mpeg"/>
+    </item>
+    <item>
+      <title>Without length</title>
+      <guid>without-length</guid>
+      <enclosure url="https://cdn.example.com/nolen.mp3" type="audio/mpeg"/>
+      <itunes:duration>garbage</itunes:duration>
+    </item>
+  </channel>
+</rss>

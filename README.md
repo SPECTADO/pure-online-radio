@@ -88,6 +88,17 @@ Wheels, and encoder/stream configuration.
 </tr>
 </table>
 
+**Podcasts** (Library → Podcasts, no screenshot yet): you add a podcast by pasting its RSS feed URL. Each row shows the
+cover, the latest episode, when the feed was last fetched (with the last fetch error, if there was one), the refresh
+interval, an active toggle and a manual refresh. Deleting a podcast is refused while a clock-wheel step, a
+schedule rule or a pending queue item still uses it. Expanding a podcast lists its episodes newest first. You can search them, preview one,
+see its play count, and queue it with "add to queue" or "play next". "Show episodes no longer in the feed" also lists
+episodes the feed has dropped, marked "not in feed". An inactive podcast's queue buttons are disabled. On the
+Dashboard, Quick Add has a Podcast row that queues an active podcast's latest episode, resolved again when it is
+played. The episode picker can queue any specific episode. The clock-wheel step picker and the schedule-rule item
+picker gain a **Podcast** kind: the latest episode, the second latest (newest − 1), a random episode, or (in
+schedule rules only) a fixed episode, each with its own "skip if already played" toggle. See [Podcasts](#podcasts).
+
 ### Monitor
 
 A pill in the control panel's header (left of the encoder badge) lets a manager listen to the station without opening
@@ -140,6 +151,7 @@ elements); browsers without it can only monitor on the system default output.
 - [Prerequisites](#prerequisites)
 - [Getting started (local development)](#getting-started-local-development)
 - [Deployment](#deployment)
+- [Podcasts](#podcasts)
 - [Configuration reference](#configuration-reference)
 - [NATS subject contract](#nats-subject-contract)
 - [Implementation status](#implementation-status)
@@ -162,13 +174,17 @@ elements); browsers without it can only monitor on the system default output.
    global artist/album/song separation rules — falling back to the one required Default wheel for any time no other
    active wheel's slot matches). All three tiers drain from the same underlying queue table, one item after another.
    The result is a signed, time-limited Garage URL the encoder decodes directly via ffmpeg — it never holds storage
-   credentials itself. When the queue is empty, the encoder falls back to real silence (not a filler tone).
+   credentials itself. **Podcast** episodes (RSS feeds the api refreshes on a schedule) are queued the same three ways
+   — a clock-wheel step or schedule-rule item picking the latest / second-latest / a random episode, or a manual add
+   of any episode — and are never stored: the encoder gets a signed URL of the api's guarded stream proxy, which
+   streams the publisher's enclosure (see [Podcasts](#podcasts)). When the queue is empty, the encoder falls back to
+   real silence (not a filler tone).
 3. **Encoding**: the encoder mixes whatever should currently be audible (queue track, jingle overlay, live mic
    overlay, or an external relay) into a single continuous PCM bus behind one look-ahead peak limiter, which a
    persistent ffmpeg process encodes into two HLS variants (low/high bitrate AAC) written to a shared volume. Live mic
-   audio arrives as Opus chunks (browser `MediaRecorder`, 2 s per websocket message) from the manager's browser; the
-   encoder decodes each websocket connection with its own short-lived ffmpeg process into a fixed playout buffer, so
-   the mic is about 2.6 s behind real time by design (see Live Mic).
+   audio arrives as Opus chunks (browser `MediaRecorder`, 250 ms per websocket message) from the manager's browser;
+   the encoder decodes each websocket connection with its own short-lived ffmpeg process into a fixed playout buffer,
+   so the mic is about 0.85-0.95 s behind real time by design (see Live Mic).
 4. **Delivery**: Caddy is the _only_ public entry point. It serves the built control panel and player SPAs, reverse
    proxies the API, serves the HLS output directly from the shared volume, and proxies both the NATS websocket
    (realtime status) and the encoder's live-mic ingestion websocket. TLS is optional and built in — see Deployment.
@@ -215,8 +231,9 @@ flowchart TB
     API --> Redis
     API -->|"presigned URLs"| Garage
     API <-->|"cmd/control publish, status subscribe"| Nats
+    API -->|"podcast feeds + episode audio (private-network guard on every hop)"| Publishers["Podcast publishers (internet)"]
 
-    Encoder -->|"GET /internal/playback/next"| API
+    Encoder -->|"GET /internal/playback/next, podcast stream proxy"| API
     Encoder <-->|"cmd subscribe, status publish"| Nats
     Encoder -->|"writes HLS segments"| Web
 ```
@@ -225,7 +242,11 @@ Two Docker networks enforce the trust boundary: **`data`** (Postgres, Redis, Gar
 public internet, and only `api`/`encoder` bridge into it. **`edge`** carries only what Caddy needs to reach
 (`webserver`, plus `api`/`encoder`/`nats`, which all also join `edge` for exactly the proxied paths above). Garage in
 particular is never reached by a browser or by the encoder directly — uploads/reads go through the API, and the
-encoder only ever receives a short-lived presigned URL.
+encoder only ever receives a short-lived presigned URL (or, for a podcast episode, a signed URL of the api's own
+stream proxy). The **api** makes outbound internet requests to podcast publishers (feeds, cover images, episode
+audio); every one goes through `apps/api/src/lib/safeFetch.ts`, which refuses private/loopback/link-local addresses
+on every redirect hop unless `PODCAST_ALLOW_PRIVATE_NETWORKS=true`. The encoder never opens a feed-supplied URL
+itself, so a third-party feed can't point it at `http://nats:8222/...` or a LAN host.
 
 ### Components
 
@@ -305,6 +326,13 @@ erDiagram
     ClockWheel ||--o{ ClockWheelStep : contains
     ClockWheel |o--o{ SeparationRule : scopes
 
+    Podcast ||--o{ PodcastEpisode : "lists (feed)"
+    Podcast |o--o{ ClockWheelStep : "rotates (PODCAST step)"
+    Podcast |o--o{ ScheduleRuleItem : "queues (PODCAST item)"
+    PodcastEpisode |o--o{ ScheduledItem : queues
+    PodcastEpisode |o--o{ ScheduleRuleItem : "queues (fixed episode)"
+    PodcastEpisode |o--o{ PlaybackHistoryEntry : plays
+
     User {
         string id PK
         string username UK
@@ -360,6 +388,9 @@ erDiagram
         string songId FK
         string jingleId FK
         string adId FK
+        string podcastEpisodeId FK
+        PodcastEpisodeSelection podcastSelection "null = fixed episode"
+        boolean skipIfAlreadyPlayed
         ScheduledItemStatus status
         string scheduleRuleId FK
         string clockWheelStepId FK
@@ -382,6 +413,10 @@ erDiagram
         string songId FK
         string jingleId FK
         string adId FK
+        string podcastId FK
+        string podcastEpisodeId FK "fixed episode, or"
+        PodcastEpisodeSelection podcastSelection "dynamic"
+        boolean skipIfAlreadyPlayed
     }
 
     ClockWheel {
@@ -408,6 +443,33 @@ erDiagram
         SelectionStrategy selectionStrategy
         string categoryId FK
         string tag
+        string podcastId FK
+        PodcastEpisodeSelection podcastSelection
+        boolean skipIfAlreadyPlayed
+    }
+
+    Podcast {
+        string id PK
+        string feedUrl UK
+        string title
+        string imageKey "Garage copy of the cover"
+        boolean isActive
+        datetime deletedAt "soft delete"
+        int refreshIntervalMinutes
+        datetime lastFetchedAt
+        string lastFetchError
+    }
+
+    PodcastEpisode {
+        string id PK
+        string podcastId FK
+        string guid "UK with podcastId"
+        string title
+        datetime publishedAt
+        string enclosureUrl "never stored in Garage"
+        int durationMs
+        boolean durationEstimated
+        boolean isAvailable "still in the feed"
     }
 
     SeparationRule {
@@ -467,6 +529,7 @@ erDiagram
         string songId FK
         string jingleId FK
         string adId FK
+        string podcastEpisodeId FK
         string externalStreamId FK
         PlaybackSource source
         string clockWheelStepId FK
@@ -757,8 +820,10 @@ Media (songs, jingles, ads, voice tracks, cover art, station logo) lives in an S
 - `garage-init` — idempotent one-shot run on every `up` (the `api` waits for it): applies the single-node layout, imports the
   S3 key from `.env`, creates `S3_BUCKET`, grants the key. Re-running it is harmless.
 - The browser never talks to Garage, and neither does Caddy: cover art/audio previews are streamed through
-  authenticated api routes, and the encoder only receives presigned GET URLs that name the internal `S3_ENDPOINT`
-  (`http://garage:3900`, region `garage`, path-style), fetched inside the Docker network.
+  api routes (authenticated in the panel; the now-playing cover for listeners uses the public
+  `/public/songs/:id/cover-art`, like the station logo and podcast images), and the encoder only receives presigned GET URLs that name the internal `S3_ENDPOINT`
+  (`http://garage:3900`, region `garage`, path-style), fetched inside the Docker network. (Podcast episodes are the
+  one thing on air that is *not* in Garage — only their cover images are copied there; see [Podcasts](#podcasts).)
 - Dev override publishes the S3 API on `127.0.0.1:9000` and the admin API on `127.0.0.1:3903` for host-side tools (there is no web console).
   Inspect with the CLI: `docker compose exec garage /garage status` / `bucket list` / `key list`.
 
@@ -774,6 +839,38 @@ rclone sync minio:spectado-media garage:spectado-media    # remotes: minio (prov
 The DB stores object keys only (`songs/<id>/original-<token>.mp3`, …), so a key-preserving copy needs no DB changes. Once
 satisfied, remove the old volume with `docker volume rm <project>_minio_data`.
 
+## Podcasts
+
+A podcast is an RSS feed added on the control panel's **Podcasts** page. Decisions and trade-offs:
+[ADR-0010](docs/adr/0010-podcast-episodes-are-streamed-directly-from-the-publisher-s-enclosure-url-not.md).
+
+- **Ingest** (`apps/api/src/modules/podcasts/`): the api fetches the feed on create, every
+  `refreshIntervalMinutes` (`scheduler/podcastRefreshScheduler.ts`, conditional GET) and on demand. Episodes are
+  diffed by `<guid>` (an item without one is identified by its enclosure URL, or — when that URL carries a query
+  string, often a per-request tracking token — by the URL path + title + pubDate). An episode that leaves the feed is
+  marked unavailable, not deleted: rotations skip it, but it can still be queued by hand ("Show episodes no longer
+  in the feed"); the newest 1000 such episodes are kept, older unreferenced ones are pruned. Episodes sharing a
+  pubDate are ordered as the feed lists them (their stored dates are nudged 1 ms apart). Only the cover image is
+  copied to Garage; episode audio never is.
+- **Queueing**: a clock-wheel step or schedule-rule item with `mediaKind = PODCAST` picks `LATEST`,
+  `SECOND_LATEST` (newest − 1) or `RANDOM`; a schedule-rule item or a manual add can also name a fixed episode. Each
+  has a **skip if already played** toggle: when the resolved episode has already *aired* (a `PlaybackHistoryEntry`
+  exists), the item is skipped — never replaced by an older episode. A pending row planned for later does not count
+  as aired (the fill engine only uses that for its own plan-time de-dup). Dynamic picks are re-resolved when the
+  encoder claims the row, so "latest" means latest at air time.
+- **On air**: the claim hands the encoder a signed URL of `GET /internal/podcast-episodes/:id/stream` — the api
+  streams the publisher's enclosure through `safeFetch` (private-network guard on every redirect hop), forwards byte
+  ranges, and refuses live streams (`icy-*` headers) and playlists. ffmpeg runs with `-max_redirects 0` and a demuxer
+  whitelist. A podcast plays to its natural EOF (never crossfaded); its duration is only the feed's claim
+  (`itunes:duration`) or an estimate, so now-playing always flags it `durationEstimated` — the dashboard switches to
+  elapsed time past it, and ASAP external streams wait for the episode to end instead of cutting it. Backstops: a
+  stall watchdog (25 s without audio), and `duration + max(10 min, 25 %)` (estimated durations: 3× within
+  90 min–4 h).
+- **Failures**: a stream that never produces audio (publisher 503, DNS failure, refused URL) is skipped at once (a
+  second failure in a row backs off), surfaced as an encoder warning, and reported back
+  (`POST /internal/playback/failed`): its history row is dropped and the queue row marked `SKIPPED`, so skip-if-played
+  rules don't treat it as aired.
+
 ## Configuration reference
 
 Most environment variables are documented in `.env.example`. Compose only forwards the variables it lists per service, so optional
@@ -788,7 +885,9 @@ effect from `.env` unless you add them to the service's `environment:` in `docke
 | `GARAGE_RPC_SECRET`, `GARAGE_ADMIN_TOKEN`                                     | garage, garage-init            | Garage's cluster RPC secret and admin-API bearer token (each `openssl rand -hex 32`); injected as env vars, never written into `garage.toml` |
 | `MUSICBRAINZ_USER_AGENT`                                                      | api                            | Sent on every song metadata search request; MusicBrainz asks for a descriptive value (ideally with a contact URL) instead of an API key                                                    |
 | `API_NATS_PASSWORD` / `ENCODER_NATS_PASSWORD` / `CONTROL_PANEL_NATS_PASSWORD` | nats, api, encoder             | Per-role NATS credentials; permissions enforced server-side in `infra/docker/nats/nats-server.conf.template`                                                                               |
-| `ENCODER_CALLBACK_TOKEN`                                                      | api, encoder                   | Shared secret guarding `GET /internal/playback/next`                                                                                                                                       |
+| `ENCODER_CALLBACK_TOKEN`                                                      | api, encoder                   | Shared secret guarding `GET /internal/playback/next` (and HMAC key of the encoder's signed podcast stream URLs)                                                                            |
+| `PODCAST_ALLOW_PRIVATE_NETWORKS`                                              | api                            | `false` (default): every podcast fetch (feed, cover image, episode audio — on air and in previews) is refused when any hop resolves to a private/loopback/link-local address. `true` only if you subscribe to feeds hosted on your LAN — it also lets a feed reach the stack's internal services |
+| `INTERNAL_API_URL`                                                            | api                            | Optional (default `http://api:3000`): the api's base URL as the encoder reaches it, used in podcast stream URLs. Only change it if you rename the `api` service; not wired through compose |
 | `JWT_SECRET`                                                                  | api                            | Signs the httpOnly access/refresh cookies issued on login                                                                                                                                  |
 | `PUBLIC_BASE_URL`                                                             | api                            | Public origin; drives the NATS-ws URL handed to the control panel and (by its scheme) the auth cookies' `Secure` flag. The SPAs' `env-config.js` is same-origin (`/api`) and no longer uses it |
 | `COOKIE_SECURE`                                                               | api                            | Optional `true`/`false` override for the auth cookies' `Secure` flag (default: follows `PUBLIC_BASE_URL`'s scheme)                                                                          |
@@ -805,7 +904,7 @@ Defined once in `packages/shared-types/src/nats/subjects.ts` and enforced at the
 | Namespace                | Publisher | Subscribers                    | Purpose                                                                                                   |
 | ------------------------ | --------- | ------------------------------ | --------------------------------------------------------------------------------------------------------- |
 | `radio.encoder.cmd.*`    | api       | encoder                        | Commands: advance/skip, set mode, play/stop jingle, start/stop live mic + set music-duck volume, start/stop/cancel external relay |
-| `radio.encoder.status.*` | encoder   | api, control-panel (read-only) | Telemetry: now-playing, queue-advanced, jingle/relay start-stop, `live.state` (live-mic session + music volume, also embedded in the heartbeat), `monitor` (the mix state for the panel's Realtime monitor: primary track/relay/silence, crossfade, jingle overlay, mic flag + music volume; sent on every change and again on every heartbeat tick; the api also caches the latest one for `GET /status/monitor`), errors, heartbeat, command acks |
+| `radio.encoder.status.*` | encoder   | api, control-panel (read-only) | Telemetry: now-playing (`durationEstimated: true` = no reliable end — every podcast episode, which plays to its natural EOF), queue-advanced, jingle/relay start-stop, `live.state` (live-mic session + music volume, also embedded in the heartbeat), `monitor` (the mix state for the panel's Realtime monitor: primary track/relay/silence, crossfade, jingle overlay, mic flag + music volume; sent on every change and again on every heartbeat tick; the api also caches the latest one for `GET /status/monitor`), errors, heartbeat, command acks |
 | `radio.control.*`        | api       | control-panel (read-only)      | API-originated broadcasts not sourced from the encoder: mode confirmation, queue-updated signal, alerts   |
 
 The control panel's browser NATS credential is **subscribe-only** across the board — every command flows
@@ -919,7 +1018,10 @@ The project started as an infrastructure-first scaffold; every feature below has
   websocket, a disposable ffmpeg decoder per connection) with LiveSport's parameters; v3 returns to the v1
   architecture. Wire contract (constants, Zod schemas, container magic check) lives in
   `packages/shared-types/src/live-mic/protocol.ts` and is imported by both ends. Measured end to end in headless
-  Chrome against the dev stack on 2026-12-06 (numbers and method at the end of this entry).
+  Chrome against the dev stack on 2026-12-06 with 2 s chunks (numbers and method at the end of this entry); the
+  250 ms timeslice, the Safari warm-up and the song-start wait of [ADR-0011](docs/adr/0011-live-mic-250-ms-timeslice-with-600-ms-hold-0-9-s-latency-safari-5-5-s-capture.md)
+  (2026-12-07) were measured off-stack (WebKit and headless Chrome recordings replayed through the encoder's own
+  decoder, playout buffer and duck; see "Latency pass" below). A full-stack run with Safari is still pending.
   - *Browser* (`apps/control-panel/src/lib/liveMicBroadcast.ts`, `lib/audio/broadcastAudioEngine.ts`,
     `lib/audio/micLimiterWorklet.js`): a single `BroadcastAudioEngine` owns the microphone and the Web Audio graph
     (one `getUserMedia` for the mic test, the broadcast and the header Monitor's "Hear my mic"; the capture is shared
@@ -930,8 +1032,19 @@ The project started as an infrastructure-first scaffold; every feature below has
     attack, ~200 ms release, bit-exact below the ceiling; it also posts the input peak for the level meter) →
     a `MediaRecorder` on a fresh tap of that signal. The tap keeps the default stereo channel count, so the recording
     is dual mono. The recorder uses the first format the browser supports, in this order: `opus-webm`
-    (`audio/webm;codecs=opus`), then `opus-ogg` (`audio/ogg;codecs=opus`) at 96 kbit/s with a 2 s timeslice
-    (`LIVE_MIC_OPUS_BITRATE`, `LIVE_MIC_TIMESLICE_MS`). There is no PCM, mp3 or mp4 fallback: a browser that can record
+    (`audio/webm;codecs=opus`), then `opus-ogg` (`audio/ogg;codecs=opus`) at 96 kbit/s with a 250 ms timeslice
+    (`LIVE_MIC_OPUS_BITRATE`, `LIVE_MIC_TIMESLICE_MS`; Safari emits exactly 250 ms chunks, Chrome 300 ms ones because
+    it rounds up to whole 60 ms Opus packets). **Safari only:** a microphone opened less than 5.5 s ago
+    (`WEBKIT_CAPTURE_WARMUP_MS`, `lib/audio/captureConstraints.ts`) is not put on air yet: ON AIR counts down
+    ("Mic in 5… 4… 3…", cancellable) until the capture is that old and then goes on air by itself, because WebKit
+    delivers it ~25-30 dB too quiet for its first ~4.9 s (see Troubleshooting). A capture that is already open (Mic
+    ready, an earlier broadcast, the mic test or the header Monitor) counts from its own open, so it is usually warm
+    and ON AIR is instant. **Mic ready** (ADR-0011 amendment): by default the microphone is off; the Mic ready button
+    next to ON AIR opens it under its own `mic-ready` hold without going on air ("Warming up… ready in N s", then
+    "Mic ready ✓"), and it stays open until the presenter clicks it again (Release), leaves/reloads the page or logs
+    out -- no inactivity timeout (the OS microphone indicator stays on meanwhile). Going OFF AIR (or cancelling a
+    countdown, or a failed start, once the mic was open) also leaves it ready, so the next ON AIR is instant. A device
+    switch while ready re-warms it with a new countdown. It exists in every browser; outside WebKit it is ready at once. There is no PCM, mp3 or mp4 fallback: a browser that can record
     neither gets an "unsupported browser" reason before any session is created. Each chunk is **one binary websocket
     message with no header of our own**. The recorder starts only after `ready`, and every connection (including
     every reconnect) gets a fresh recorder, because a WebM chunk after the first carries no container header and
@@ -945,7 +1058,7 @@ The project started as an infrastructure-first scaffold; every feature below has
     `targetMs`, `levelDb`, `underruns`) and `ending {reason}` before it closes a session. The first binary message
     must start with the container magic of the announced format (`1a 45 df a3` for WebM, `OggS` for Ogg). The client
     ends gracefully by waiting up to 1.5 s for the recorder's final chunk, then sending `bye`. Messages over 512 KiB
-    close with 1009 (a 2 s chunk at 96 kbit/s is about 24 KiB). Close codes: **4001** unauthorized / no hello /
+    close with 1009 (a 250 ms chunk at 96 kbit/s is about 3-4 KiB). Close codes: **4001** unauthorized / no hello /
     protocol version other than 3, **4008** session ended or expired, **4009** replaced by a newer socket for the
     same session (the newer one wins), **4400** bad stream (first message not binary, or it fails the magic check
     for the announced format) -- all four terminal (a path naming a session the encoder does not know gets 4001 at
@@ -968,18 +1081,21 @@ The project started as an infrastructure-first scaffold; every feature below has
     to keep the level for both a true mono recording and Chrome's dual-mono one; the real-ffmpeg tests generate a mono
     and a stereo fixture at test time and check that the level is preserved. A decoder is never reused: it is
     ended on a graceful stop or a dropped socket (what it already decoded still plays) and aborted on takeover or
-    session end. If ffmpeg exits unexpectedly, produces no PCM for 6 s (three timeslices) after a chunk was written
+    session end. If ffmpeg exits unexpectedly, produces no PCM for 6 s (`LIVE_MIC_DECODER_STALL_MS`, a fixed value,
+    not a multiple of the timeslice; a healthy decoder answers a chunk within 2-8 ms) after a chunk was written
     to it (stuck, or reading without decoding), or lets more than 1 MiB pile up in its stdin pipe (a memory bound),
     the connection is closed with 4500. All decoders of a session feed one **fixed playout buffer**: playback starts
     600 ms (`LIVE_MIC_PLAYOUT_HOLD_MS`) after the first decoded samples arrive, and again after an underrun, which
-    fades the frame out and re-holds once (no gradual target growth). If the buffer's minimum depth stays more than
-    1.5 s above the hold for a whole 10 s window, the excess is cut with a 5 ms crossfade (a stall followed by a
+    fades the frame out and re-holds once (no gradual target growth). The hold is the margin by which a chunk may be
+    late, whatever the chunk length (the depth floor just before each chunk is the hold), so it stayed 600 ms when the
+    timeslice went from 2 s to 250 ms. If the buffer's minimum depth stays more than
+    1 s above the hold for a whole 10 s window (1.5 s before ADR-0011), the excess is cut with a 5 ms crossfade (a stall followed by a
     burst costs latency for at most one window). The mic duplicates to stereo at unity gain (the level is set in the
     browser). A new connection's decoder is spliced in after the previous one's tail (old tail faded out, new audio
-    faded in). **Expected latency**: about 2.6 s from the speaker to the mixer by design (up to 2 s waiting for the
-    recorder to emit a chunk plus the 600 ms hold), plus the limiter's ~5 ms; this is the price of the codec
-    path, and the presenter hears the music bed up to ~2.6 s ahead of their own voice. Liveness: ws ping every 5 s and a 5 s
-    no-audio watchdog (more than twice the timeslice); a dropped socket puts the session into `reconnecting`, and it
+    faded in). **Expected latency**: about 0.85 s (Safari) to 0.95 s (Chrome) from the speaker to the mixer by design
+    (one chunk interval -- 250 ms, Chrome 300 ms plus its ~60 ms encoder delay -- plus the 600 ms hold), plus the
+    limiter's ~5 ms; it was ~2.6 s with 2 s chunks. Liveness: ws ping every 5 s and a 5 s
+    no-audio watchdog (many timeslices); a dropped socket puts the session into `reconnecting`, and it
     ends ("reconnect timeout") unless audio flows again within 20 s of that drop -- neither a reconnect's hello
     nor a received chunk resets the deadline, only the first samples decoded from the new connection (ADR-0005,
     tightened in ADR-0007), so a stream ffmpeg cannot decode ends the session after 20 s instead of looping on
@@ -994,6 +1110,18 @@ The project started as an infrastructure-first scaffold; every feature below has
     added latency, 150 ms release, bit-transparent below the ceiling) — the old `Math.tanh` soft clip is gone, here
     and in the song crossfade. A throwing mic source is unmounted; any other tick error writes silence but never
     stops the audio clock.
+  - *Song start after the presenter* (`controllers/queueController.ts`, `LiveMicController.micPlayoutLagMs`,
+    `MicSource.playoutLagMs`): because the mic reaches the mix ~0.9 s after it is spoken, a song started the moment
+    the presenter clicks would play over their last words. A presenter's own song change -- Skip / Start
+    (`AdvanceCommand` reason `skip` or `manual-start`) -- therefore waits until the mic audio captured up to the
+    click has played: the playout hold still to run + the buffered audio + (while a socket is attached) the audio
+    recorded since the newest chunk arrived (capped at 1 s), over the live session and any session still draining,
+    plus 100 ms (`MIC_TAIL_MARGIN_MS`), and never more than 3 s (`MAX_MIC_TAIL_WAIT_MS`). That covers both "clicked
+    next while still ON AIR" (it waits ~0.95 s) and "went OFF AIR, then clicked next" (it waits only for the draining
+    tail). Natural song ends, mix-out triggers and `scheduled` advances never wait. The duck needs nothing special:
+    it follows the mic's delivery, so it holds while the presenter keeps talking and releases (1 s) when the drained
+    mic is unmounted, while the new song fades in. The wait is logged ("song change waits for the live mic's words
+    ...") and delays the command's ack, not the command router.
   - *Session control* (encoder is the source of truth): states `connecting` (authorized, no socket yet, not ducked,
     ends after 30 s) → `live` ⇄ `reconnecting` → `ending` (draining). Every change is published on
     `radio.encoder.status.live.state` and embedded in each heartbeat (`live`). The session expires after 6 h (encoder
@@ -1016,15 +1144,24 @@ The project started as an infrastructure-first scaffold; every feature below has
     creates the session, then does the hello/ready handshake. Every tab shows "ON AIR by <user> since <time>" (from
     `/live-mic/state` + `live.state` + heartbeat) with **Stop broadcast** / **Take over** for non-broadcasting tabs, a
     global on-air strip in the sidebar, a `beforeunload` confirm while live and `bye` on `pagehide`. Input level
-    meter with clip indicator, **Test microphone** (meter only, no session), device picker that never prompts on page
+    meter with clip indicator, **Mic ready** (keeps the mic open and warm between broadcasts, see *Browser* above;
+    the meter runs while ready), **Test microphone** (meter only, no session), device picker that never prompts on page
     load (`enumerateDevices` + `devicechange`, falls back to the default input when the saved one vanished, locked
-    on air), and the encoder-reported buffer/underrun stats. Mic capture needs a secure context (HTTPS or
-    `localhost`); the panel checks this before creating a session.
+    on air), and the encoder-reported buffer/underrun stats. On the Dashboard, ON AIR, Mic ready, the level meter,
+    the on-air banner and the warnings are always visible; the mic settings (device, mic volume, voice processing,
+    music-under-mic volume, Test microphone) sit in a **Mic settings** block that is collapsed by default and, while
+    closed, shows a one-line summary ("<device or System default> · Mic 120% · Music 30% · Voice processing on").
+    Open/closed is remembered per browser (`spectado.liveMic.settingsOpen`, `lib/audio/micPreferences.ts`). "Hear
+    my mic" is in the header Monitor, not here. Mic capture needs a secure context (HTTPS or `localhost`); the panel
+    checks this before creating a session.
   - *Tests*: vitest suites cover the protocol (constants, schemas, magic check), the decoder (with the real `ffmpeg`
     binary for the filter, on mono and stereo fixtures generated at test time, and with a fake process for the
-    lifecycle), the playout buffer (hold, underrun, trim, splice, end), the mic source, the controller, the websocket
+    lifecycle), the playout buffer (hold, underrun, trim, splice, end; 2 s and 250 ms chunks, clock drift), the mic
+    source (including its playout lag), the controller, the queue's wait for the mic tail, the websocket
     server (real `ws` client on an ephemeral port), the command router, the api mirror/routes, and in the panel the
-    link, the audio engine (fake `AudioContext`) and the limiter worklet.
+    link, the audio engine (fake `AudioContext`, Safari capture warm-up, holds), the live-mic store's Mic ready /
+    countdown state machine (`liveMicStore.test.ts`), the mic-settings summary and its remembered open/closed
+    state (`micPreferences.test.ts`) and the limiter worklet.
   - *Measured end-to-end (2026-12-06, dev stack on Docker Desktop for macOS, headless Chrome 158 with a fake-mic
     WAV, real CDP clicks on the panel at `:8000/manage/`, music volume 0 while the mic plays).* Method: the WAV is a
     60 s loop of a 1 kHz tone at -12 dBFS (10 s steady, then 0.4 s on / 0.6 s off); a hook in the page timestamps the
@@ -1066,8 +1203,36 @@ The project started as an infrastructure-first scaffold; every feature below has
       - No mic ffmpeg was left running after either test.
     - **Safari:** three sessions from Safari 27.2 (macOS, real mic, run by hand during the check) each logged 1
       underrun. Each also had about 1.1-1.2 s less decoded audio than wall time, against about 0.1 s for Chrome.
-      The cause is not determined. A short first `MediaRecorder` chunk (under 1.4 s) would explain both; it needs a
-      capture of Safari's chunk timing.
+      Explained on 2026-12-07 (below): WebKit's microphone warm-up stalls the AudioContext, so the first chunks hold
+      less audio than wall time.
+  - *Latency pass (2026-12-07, ADR-0011; off-stack because the dev stack was busy).* Method: a small WKWebView app
+    (the system WebKit of Safari 27.2) and headless Chrome 158 ran the panel's graph (getUserMedia with the panel's
+    constraints, or a 1 kHz tone with a 30 ms gap every 500 ms; the real `micLimiterWorklet.js`; a
+    `MediaStreamAudioDestinationNode` tap; `MediaRecorder` WebM Opus 96 kbit/s), saved every chunk with its arrival
+    time, and the recordings were replayed in real time through the encoder's own `MicSource` (one real ffmpeg
+    `MicDecoder` per line + `MicPlayoutBuffer`) and `MicDuck` on a 20 ms tick; ffmpeg's per-chunk output delay was
+    also checked on the encoder image's ffmpeg 5.1.9. Results:
+    - **Safari microphone warm-up (root cause of "the first ~2.5 s are quiet, then the volume jumps").** With
+      `echoCancellation: false`, WebKit delivers the built-in microphone ~25-30 dB too quiet (the room floor at -93
+      instead of -70 dBFS RMS; a 1 kHz test tone at -110..-120 instead of -80..-96 dB) from getUserMedia until
+      +4.89..4.99 s (five runs), then switches to the real signal. The AudioContext stalls for ~0.35 s at +0.4..0.9 s
+      and ~0.5 s at +4.0..4.6 s, so a recorder started at +0.3 s gets ~1.0 s less audio than wall time (8.0 s for a
+      9.0 s recording), which is the one underrun per Safari session in the logs. Every open (also a re-open) does
+      it; no track/context event marks it; with echo cancellation on, the capture is digital silence for ~1.2 s
+      instead. A recorder started at +5.5 s had full-length chunks, no level jump and no underrun.
+    - **Chunking:** WebKit 100/250/500 ms timeslices gave chunks every 100/250/500 ms (p95 +2 ms, also in a hidden
+      view), each fully decodable on arrival; Chrome gave 300 ms (250) and 540 ms (500) chunks, p95 jitter 5 ms. The
+      decoder's first output followed each write by 2 ms (p50; max 8 ms) on ffmpeg 5.1.9 and 0-1 ms on ffmpeg 9.
+    - **Latency** (recorder emit -> mixer, replay): 2 s chunks + 600 ms hold: 2.2-2.4 s with Safari's mic (1
+      underrun), 2.64 s in Chrome (2026-12-06 e2e). 250 ms + 600 ms: 0.86 s (WebKit, p05-p95 0.857-0.861 s), 0.85 s
+      in Chrome (+ ~60 ms Chrome encoder delay, so ~0.91 s capture -> mixer), 0 underruns, 0 trims. Click -> first mic
+      audio in the mixer: ~0.9 s with a warm capture; in Safari with a fresh capture 6.6 s (5.5 s warm-up + 0.25 s +
+      0.6 s) instead of 3.1 s, but without the quiet start.
+    - **Duck and level:** the music duck (-10.5 dB at volume 0.3) engages on the first delivered mic frame in both
+      cases; before the fix it engaged on Safari's quiet warm-up audio, so the music dropped ~1 s before the voice
+      became audible. The mic level is unity once warm.
+    - **Still to run on the full stack:** a real Safari session (warm-up gate, ~0.9 s latency, 0 underruns over
+      10 min, Skip while ON AIR and after OFF AIR), Chrome with a hardware mic, and a background tab in Chrome.
     - **Not measured:** a Chrome hardware mic, Firefox, HTTPS/remote networks, and real packet loss (only the
       stalls above).
 
@@ -1256,6 +1421,15 @@ The project started as an infrastructure-first scaffold; every feature below has
     supported format and releases the mic on failure. The player rebuilds its hls.js instance on manifest-level
     errors (a `master.m3u8` 404 during an encoder restart used to leave it "reconnecting…" forever). The generated
     `env-config.js` uses a same-origin `/api` base, so the SPAs work from any hostname the site is reached by.
+
+- **Podcasts** ([ADR-0010](docs/adr/0010-podcast-episodes-are-streamed-directly-from-the-publisher-s-enclosure-url-not.md)) — RSS feeds with scheduled refresh, latest / second-latest / random / fixed
+  episodes in clock-wheel steps, schedule rules and the manual queue, per-item skip-if-already-played, on-air
+  streaming through the api's guarded proxy (nothing cached), preview + Realtime monitor through the same proxy, and
+  a failed stream reported back so it doesn't count as aired. Verified end to end on the running stack over the API
+  (feed add/refresh/delete, manual and play-next adds, clock-wheel LATEST/SECOND_LATEST/RANDOM steps, schedule
+  rules with skip-if-played, a 404 enclosure falling through in under 0.5 s). Not yet click-tested in a browser:
+  the Podcasts page, the pickers and the "not in feed" toggle are covered by unit tests and API checks only. See
+  [Podcasts](#podcasts).
 
 **Stubbed:** nothing, as of this pass — see the **Live Mic** and **Voice Track** entries above.
 
@@ -1486,19 +1660,32 @@ context — `https://…` or `http://localhost`. Opening the panel as `http://19
 machine can never capture a mic. Set `SITE_ADDRESS` to a real domain for automatic HTTPS (see Deployment), or use
 `localhost` (e.g. via an SSH tunnel).
 
-**Live mic: the mic is 2-3 s behind the music (or "my voice comes late").** Expected in v3: the browser's
-`MediaRecorder` hands over a chunk every 2 s and the encoder holds playback for 600 ms after the first decoded
-samples, so the mic reaches the mixer about 2.6 s after it was spoken (measured 2026-12-06 in Chrome: 2.64 s
-median, see Live Mic), and the music ducks only once it arrives. The
-presenter should talk to the music, not wait for it. This is a design trade-off of the codec transport (ADR-0007), not a
-fault; to hear yourself without the delay, use the Monitor's "Hear my mic" with headphones.
+**Live mic: the mic is about 1 s behind the music (or "my voice comes late").** Expected: the browser's
+`MediaRecorder` hands over a chunk every 250 ms (Chrome: 300 ms) and the encoder holds playback for 600 ms after the
+first decoded samples, so the mic reaches the mixer about 0.85-0.95 s after it was spoken (2.6 s with the 2 s chunks
+used before ADR-0011), and the music ducks only once it arrives. The presenter should talk to the music, not wait
+for it. This is a design trade-off of the codec transport (ADR-0007), not a fault; to hear yourself without the
+delay, use the Monitor's "Hear my mic" with headphones. When you click Skip/Start (ON AIR, or right after going off
+air), the next song deliberately starts about that much later, once your last words are on air (see "Song start after
+the presenter").
+
+**Live mic in Safari: ON AIR counts down "Mic in 5… 4…" before going on air (earlier builds: "Starting mic…"), or
+(before ADR-0011) the first seconds on air are quiet and then the volume jumps.** Safari (WebKit, macOS 27) delivers a
+freshly opened microphone ~25-30 dB too quiet for its first ~4.9 s when echo cancellation is off, and briefly stalls
+audio processing when it switches to the real signal (measured 2026-12-07; see the Live Mic "Latency pass"). Going
+live therefore waits until the capture is 5.5 s old. To skip the wait -- e.g. to start talking right over the end of
+a song -- click **Mic ready** at least ~6 s before (it shows "Warming up… ready in N s", then "Mic ready ✓"): ON AIR is
+then instant, and the mic stays ready (also after OFF AIR) until you click it again to release it or leave the page.
+"Test microphone" or the header Monitor's "Hear my mic" warm the capture the same way while they are on. If the start of a Safari broadcast is still quiet,
+the warm-up on that machine/microphone is longer than 5.5 s: compare the panel's level meter during the first seconds
+and raise `WEBKIT_CAPTURE_WARMUP_MS`.
 
 **Live mic: choppy audio, gaps, or "weak connection".** Look at the panel's buffer/underrun line and the encoder's
 per-session summary log line (`mic source` ... `underruns`/`trims`/`maxDepthMs`/`droppedChunks`). An underrun means the
 next chunk was more than the 600 ms hold late: the buffer fades out, goes silent and re-holds once, so a stall shows as
 a gap, not as lasting extra delay. "Weak connection" appears when the browser's send buffer passed 64 KiB (the panel
 then reconnects with a fresh recorder, so a second or two of speech around the reconnect is lost) or the encoder
-reported a new underrun. After a stall followed by a burst, latency above hold + 1.5 s is trimmed within a 10 s
+reported a new underrun. After a stall followed by a burst, latency above hold + 1 s is trimmed within a 10 s
 window (logged as a trim). Audio spoken while the socket was down is not replayed.
 
 **Live mic: the socket closes with 4400, or "bad stream".** The first binary message did not start with the container
@@ -1588,6 +1775,44 @@ tokens minted before that are rejected. Log in again.
 **A weekly/interval rule or clock-wheel slot fires at the "wrong" hour.** Those times are UTC wall-clock (labeled
 "UTC" in the editors); a ONE_TIME date/time, by contrast, is entered in your browser's local time. There's no station
 timezone setting yet — enter UTC.
+
+**Adding a podcast feed returns `422 feed URL points to a private/internal address`.** This is the SSRF guard
+(`apps/api/src/lib/safeFetch.ts`). It refuses any feed, cover image or episode URL that resolves to a private,
+loopback or link-local address on any redirect hop, including the stack's own services (`postgres`, `nats`, …) and
+`169.254.169.254`. If the feed really is hosted on your LAN, set `PODCAST_ALLOW_PRIVATE_NETWORKS=true` for the api and
+recreate it (`docker compose up -d --no-deps api`). A plain restart doesn't re-read `.env`. Keep in mind that this
+also lets any feed reach the internal services.
+
+**A podcast "latest" step or rule never airs, or "Play latest" returns `422 no episode matches (… already aired)`.**
+That is "skip if already played" working as intended. Once the newest episode has aired, a LATEST (or SECOND_LATEST)
+pick with the toggle on is skipped. It never falls back to an older episode. A schedule rule logs "item skipped" and
+the encoder gets no advance. Turn the toggle off to replay, or use RANDOM, which with the toggle on only picks
+unplayed episodes. A row that is only *planned* in the queue doesn't count as aired, and neither does an episode
+whose stream failed before any audio. The encoder reports that failure (`POST /internal/playback/failed`), the api
+drops the history row and marks the queue row `SKIPPED`.
+
+**A podcast episode was skipped right away and the encoder logged an error.** The publisher's URL failed (404/503,
+DNS, a live stream or a playlist, or an address the guard refused). The api's stream proxy returns 502, ffmpeg ends
+within a fraction of a second and the next item starts. Check `docker compose logs api` for the `UnsafeUrlError` or
+the upstream status. Nothing is cached, so on-air playback depends on the publisher's CDN (ADR-0010).
+
+**The dashboard shows a podcast running past its end / "durationEstimated" is true although the feed has
+`itunes:duration`.** This is by design. A podcast always plays to its natural end of file, and its duration is only
+the feed's claim, so every podcast is flagged `durationEstimated`. The dashboard and the Realtime monitor treat it as
+open-ended, and an ASAP external stream waits for it (the relay starts at the end of the item *after* the podcast).
+The backstop ends an episode that overruns by `max(10 min, 25 %)`, or after 3× the estimate (90 min to 4 h) when the
+feed gave no duration.
+
+**Queue "planned" times or wheel-slot boundaries are off by up to one podcast episode.** The rotation fill starts its
+plan at *now* plus the pending queue. It does not count the remaining time of the item on air. This is older
+behaviour, not new with podcasts, but a 30-60-minute episode makes it visible. The rows still air in order, only
+their planned start times are early.
+
+**Adding or queueing a podcast returns `400 podcast is not active`, or a planned podcast row turns `SKIPPED`.** The
+podcast was deactivated. Manual adds and schedule rules are refused, and pending rotation rows are skipped when the
+encoder claims them. Deleting a podcast returns `409` while a clock-wheel step, a schedule rule or a pending queue item
+still uses it. Delete is a soft delete, so history keeps its rows, and adding the same feed URL again restores it with
+the same id.
 
 ## Releases
 

@@ -56,8 +56,22 @@ export function msUntilFileStarts(track: Pick<MonitorTrack, "startedAt">, encode
   return Math.max(0, ENCODER_START_LAG_MS - trackElapsedMs(track, encoderNowMs));
 }
 
-/** The encoder has played this file to its end (the deck should stop). */
+/**
+ * `fileDurationMs` is no bound on the real file: every podcast episode (the encoder plays it to its natural EOF;
+ * itunes:duration is only the feed's claim and dynamic ad insertion makes the real file longer), and any track
+ * the encoder flags `durationEstimated`.
+ */
+export function hasOpenEnd(track: Pick<MonitorTrack, "mediaKind" | "durationEstimated">): boolean {
+  return track.durationEstimated === true || track.mediaKind === "PODCAST";
+}
+
+/**
+ * The encoder has played this file to its end (the deck should stop). Never true for an open-ended track
+ * (hasOpenEnd -- a podcast episode): the deck then stops on the `<audio>` element's own `ended` or when the next
+ * monitor state replaces the track.
+ */
 export function isPastEnd(track: MonitorTrack, encoderNowMs: number): boolean {
+  if (hasOpenEnd(track)) return false;
   return expectedPositionMs(track, encoderNowMs) >= track.fileDurationMs;
 }
 

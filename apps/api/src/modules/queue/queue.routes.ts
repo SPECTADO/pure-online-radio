@@ -11,6 +11,7 @@ import {
 } from "@spectado/shared-types";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { findMedia } from "../../lib/media.js";
+import { resolvePodcastEpisodeForAir } from "../../lib/podcastEpisodeSelection.js";
 import { logger } from "../../logger.js";
 import { UPCOMING_TRIGGER_WINDOW_MS } from "../../scheduler/constants.js";
 import { computeNextOccurrence } from "../../scheduler/triggerEngine.js";
@@ -31,6 +32,7 @@ export const queueEntryInclude = {
   jingle: true,
   ad: true,
   voiceTrack: true,
+  podcastEpisode: { include: { podcast: { select: { id: true, title: true } } } },
   scheduleRule: { select: { name: true } },
   clockWheelStep: { select: { clockWheel: { select: { name: true } } } },
 } satisfies Prisma.ScheduledItemInclude;
@@ -38,22 +40,28 @@ export const queueEntryInclude = {
 export type QueueEntryWithIncludes = Prisma.ScheduledItemGetPayload<{ include: typeof queueEntryInclude }>;
 
 export function toQueueEntryDTO(item: QueueEntryWithIncludes): QueueEntryDTO {
-  const media = item.song ?? item.jingle ?? item.ad ?? item.voiceTrack;
+  const media = item.song ?? item.jingle ?? item.ad ?? item.voiceTrack ?? item.podcastEpisode;
   if (!media) {
-    throw new Error(`ScheduledItem ${item.id} has no song/jingle/ad/voiceTrack attached`);
+    throw new Error(`ScheduledItem ${item.id} has no song/jingle/ad/voiceTrack/podcastEpisode attached`);
   }
+  const episode = item.podcastEpisode;
   return {
     id: item.id,
     mediaKind: item.mediaKind,
-    mediaId: item.songId ?? item.jingleId ?? item.adId ?? item.voiceTrackId ?? "",
+    // PODCAST: the planned/resolved episode (may still be re-resolved at play time when podcastSelection is set).
+    mediaId: item.songId ?? item.jingleId ?? item.adId ?? item.voiceTrackId ?? item.podcastEpisodeId ?? "",
     title: media.title,
-    artist: item.song?.artist ?? null,
+    artist: item.song?.artist ?? episode?.podcast.title ?? null,
     durationMs: media.durationMs,
     scheduledFor: item.scheduledFor?.toISOString() ?? null,
     status: item.status,
     addedAt: item.createdAt.toISOString(),
     scheduleRuleName: item.scheduleRule?.name ?? null,
     clockWheelName: item.clockWheelStep?.clockWheel.name ?? null,
+    podcastId: episode?.podcast.id ?? null,
+    podcastSelection: episode ? item.podcastSelection : null,
+    skipIfAlreadyPlayed: episode ? item.skipIfAlreadyPlayed : false,
+    durationEstimated: episode?.durationEstimated ?? false,
   };
 }
 
@@ -63,7 +71,7 @@ export function toQueueEntryDTO(item: QueueEntryWithIncludes): QueueEntryDTO {
 export function toQueueEntryDTOs(items: QueueEntryWithIncludes[]): QueueEntryDTO[] {
   const dtos: QueueEntryDTO[] = [];
   for (const item of items) {
-    if (!(item.song ?? item.jingle ?? item.ad ?? item.voiceTrack)) {
+    if (!(item.song ?? item.jingle ?? item.ad ?? item.voiceTrack ?? item.podcastEpisode)) {
       logger.warn({ scheduledItemId: item.id }, "queue item has no media attached (deleted?) -- omitting from response");
       continue;
     }
@@ -164,14 +172,56 @@ queueRoutes.post("/items", async (req, res) => {
   }
 
   const { mediaKind, mediaId, playNext } = parsed.data;
-  const media = await findMedia(mediaKind, mediaId);
-  if (!media) {
-    res.status(404).json({ error: `${mediaKind.toLowerCase()} not found` });
-    return;
-  }
-  if (!media.isActive) {
-    res.status(400).json({ error: `${mediaKind.toLowerCase()} is not active` });
-    return;
+
+  // PODCAST: mediaId is the podcast; the episode is either fixed (podcastEpisodeId) or dynamic
+  // (podcastSelection -- resolved now for display/planning and again at play time, so "queue latest"
+  // still plays the newest episode if one was published meanwhile).
+  let podcastEpisodeId: string | undefined;
+  if (mediaKind === "PODCAST") {
+    const podcast = await prisma.podcast.findFirst({ where: { id: mediaId, deletedAt: null } });
+    if (!podcast) {
+      res.status(404).json({ error: "podcast not found" });
+      return;
+    }
+    if (!podcast.isActive) {
+      res.status(400).json({ error: "podcast is not active" });
+      return;
+    }
+    const { podcastSelection, skipIfAlreadyPlayed } = parsed.data;
+    if (podcastSelection === null) {
+      const episode = await prisma.podcastEpisode.findFirst({
+        where: { id: parsed.data.podcastEpisodeId ?? "", podcastId: podcast.id },
+        select: { id: true },
+      });
+      if (!episode) {
+        res.status(404).json({ error: "episode not found" });
+        return;
+      }
+      podcastEpisodeId = episode.id;
+    } else {
+      // Skip = "has aired": an episode only planned later (pending row) still queues -- see
+      // resolvePodcastEpisodeForAir.
+      const episode = await resolvePodcastEpisodeForAir(prisma, {
+        podcastId: podcast.id,
+        selection: podcastSelection,
+        skipIfAlreadyPlayed,
+      });
+      if (!episode) {
+        res.status(422).json({ error: "no episode matches (no available episodes, or it has already aired)" });
+        return;
+      }
+      podcastEpisodeId = episode.id;
+    }
+  } else {
+    const media = await findMedia(mediaKind, mediaId);
+    if (!media) {
+      res.status(404).json({ error: `${mediaKind.toLowerCase()} not found` });
+      return;
+    }
+    if (!media.isActive) {
+      res.status(400).json({ error: `${mediaKind.toLowerCase()} is not active` });
+      return;
+    }
   }
 
   // "Play next" prepends (lowest position - 1) instead of appending
@@ -201,6 +251,9 @@ queueRoutes.post("/items", async (req, res) => {
       jingleId: mediaKind === "JINGLE" ? mediaId : undefined,
       adId: mediaKind === "AD" ? mediaId : undefined,
       voiceTrackId: mediaKind === "VOICE_TRACK" ? mediaId : undefined,
+      podcastEpisodeId,
+      podcastSelection: mediaKind === "PODCAST" ? parsed.data.podcastSelection : undefined,
+      skipIfAlreadyPlayed: mediaKind === "PODCAST" ? parsed.data.skipIfAlreadyPlayed : false,
       status: "PENDING",
       createdById: req.user!.id,
     },

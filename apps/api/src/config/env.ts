@@ -51,6 +51,20 @@ const EnvSchema = z.object({
   // Overrides the auth cookies' Secure flag, which otherwise follows PUBLIC_BASE_URL's scheme
   // (see `cookieSecure` below). Empty = unset.
   COOKIE_SECURE: z.preprocess((v) => (v === "" ? undefined : v), z.stringbool().optional()),
+
+  // Podcast feeds / cover images / the episode audio proxy are fetched by the api, which sits on the
+  // internal `data` network (Postgres/Redis/Garage/NATS) -- so by default every URL that resolves to a
+  // private/loopback/link-local address is refused (lib/safeFetch.ts). "true" allows feeds hosted on
+  // the LAN. Not z.coerce.boolean() (see S3_FORCE_PATH_STYLE).
+  PODCAST_ALLOW_PRIVATE_NETWORKS: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
+  ),
+
+  // This api's base URL as the ENCODER reaches it (Compose service name). Podcast episodes go on air
+  // through the api's guarded stream proxy at <this>/internal/podcast-episodes/:id/stream (ADR-0010), so
+  // the encoder never fetches a feed-supplied URL itself. Only change it if the api service is renamed.
+  INTERNAL_API_URL: z.preprocess((v) => (v === "" ? undefined : v), z.string().url().default("http://api:3000")),
 });
 
 function loadEnv() {
@@ -114,4 +128,7 @@ export const config = {
   },
 
   encoderCallbackToken: env.ENCODER_CALLBACK_TOKEN,
+
+  podcastAllowPrivateNetworks: env.PODCAST_ALLOW_PRIVATE_NETWORKS,
+  internalApiUrl: env.INTERNAL_API_URL.replace(/\/+$/, ""),
 } as const;

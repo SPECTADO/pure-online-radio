@@ -1,3 +1,6 @@
+---
+spoor_id: 27223710-34eb-4743-9181-dd7e722cfa6c
+---
 # ADR-0008: Control panel header Monitor (Stream, Realtime, own mic)
 
 - **Date:** 2026-12-06

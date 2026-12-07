@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { publicSongCoverArtUrl } from "../../lib/publicCoverArt.js";
 import { Router } from "express";
 import { Prisma, prisma } from "@spectado/database";
 import {
   PlaybackDirectiveSchema,
+  PlaybackFailedReportSchema,
   StreamSettingsSchema,
   resolveMixPoints,
   type PlaybackDirectiveDTO,
@@ -10,13 +12,35 @@ import {
   type TrackDirectiveDTO,
 } from "@spectado/shared-types";
 import { internalOnly } from "../../middleware/internalOnly.js";
+import { isEpisodePlayed, resolvePodcastEpisodeForAir } from "../../lib/podcastEpisodeSelection.js";
 import { getPresignedGetUrl } from "../../lib/storage.js";
+import { proxyEpisodeAudio, signedEpisodeStreamUrl, verifyEpisodeStreamSignature } from "../podcasts/enclosureProxy.js";
 import { logger } from "../../logger.js";
 import { incrementSongPlayCountAndFire } from "../../scheduler/scheduleRuleScheduler.js";
 import { ensureStreamSettings, toStreamSettingsDTO } from "../settings/streamSettings.js";
 import { ensureStationSettings } from "../settings/stationSettings.js";
 
 export const internalRoutes = Router();
+
+// The encoder's on-air podcast stream (a plain ffmpeg input, so it can't send the bearer token): guarded
+// by its own HMAC signature instead, hence registered BEFORE internalOnly. The webserver refuses
+// /api/internal/* outright, so only the compose network reaches it. See enclosureProxy.ts (ADR-0010).
+internalRoutes.get("/podcast-episodes/:episodeId/stream", async (req, res) => {
+  const { episodeId } = req.params;
+  if (!verifyEpisodeStreamSignature(episodeId, req.query.exp, req.query.sig)) {
+    res.status(403).json({ error: "invalid or expired stream signature" });
+    return;
+  }
+  const episode = await prisma.podcastEpisode.findUnique({
+    where: { id: episodeId },
+    select: { id: true, enclosureUrl: true, mimeType: true },
+  });
+  if (!episode) {
+    res.status(404).json({ error: "episode not found" });
+    return;
+  }
+  await proxyEpisodeAudio(episode, req, res, "encoder");
+});
 
 internalRoutes.use(internalOnly);
 
@@ -25,18 +49,80 @@ const claimInclude = {
   jingle: true,
   ad: true,
   voiceTrack: true,
+  podcastEpisode: { include: { podcast: true } },
 } satisfies Prisma.ScheduledItemInclude;
 type ClaimedItem = Prisma.ScheduledItemGetPayload<{ include: typeof claimInclude }>;
 
 const TRACK_URL_BUFFER_SECONDS = 120;
+/** Bounds the cancelled (media-less) + skipped (podcast no longer eligible) rows per claim. */
 const MAX_ORPHANS_CANCELLED_PER_CLAIM = 20;
+/** Lifetime of a PODCAST directive's signed stream URL beyond the episode's own length -- ffmpeg reconnects
+ * mid-episode reuse it, and the encoder's backstop can outlast durationMs (dynamic ad insertion). */
+const PODCAST_STREAM_URL_EXTRA_TTL_MS = 24 * 3_600_000;
 
-const PLAYBACK_MEDIA_KIND: Record<ClaimedItem["mediaKind"], "SONG" | "JINGLE" | "AD" | "VOICE_TRACK"> = {
+const PLAYBACK_MEDIA_KIND: Record<
+  ClaimedItem["mediaKind"],
+  "SONG" | "JINGLE" | "AD" | "VOICE_TRACK" | "PODCAST"
+> = {
   SONG: "SONG",
   JINGLE: "JINGLE",
   AD: "AD",
   VOICE_TRACK: "VOICE_TRACK",
+  PODCAST: "PODCAST",
 };
+
+function mediaOf(item: ClaimedItem) {
+  return item.song ?? item.jingle ?? item.ad ?? item.voiceTrack ?? item.podcastEpisode;
+}
+
+/**
+ * Claim-time re-validation of a PODCAST row (ADR-0010): the fill engine / schedule rule / manual add
+ * planned a concrete episode, but "latest" must mean latest at air time and skipIfAlreadyPlayed must
+ * catch an episode that aired via another path since planning. Returns the (possibly re-pointed) row,
+ * or null = skip it.
+ *  - podcast deactivated/deleted -> skip (fixed and dynamic alike)
+ *  - fixed episode: skip only when skipIfAlreadyPlayed and it has aired (an unavailable one still plays)
+ *  - RANDOM: keep the planned episode while it is still available (and unplayed under skip), else re-draw
+ *  - LATEST / SECOND_LATEST: always re-resolve
+ */
+async function revalidatePodcastItem(tx: Prisma.TransactionClient, item: ClaimedItem): Promise<ClaimedItem | null> {
+  const episode = item.podcastEpisode;
+  if (!episode) return null;
+  const podcast = episode.podcast;
+  if (!podcast.isActive || podcast.deletedAt) return null;
+
+  const selection = item.podcastSelection;
+  if (selection === null) {
+    if (item.skipIfAlreadyPlayed && (await isEpisodePlayed(tx, episode.id))) return null;
+    return item;
+  }
+
+  if (
+    selection === "RANDOM" &&
+    episode.isAvailable &&
+    !(item.skipIfAlreadyPlayed && (await isEpisodePlayed(tx, episode.id)))
+  ) {
+    return item;
+  }
+
+  const resolved = await resolvePodcastEpisodeForAir(tx, {
+    podcastId: podcast.id,
+    selection,
+    skipIfAlreadyPlayed: item.skipIfAlreadyPlayed,
+  });
+  if (!resolved) return null;
+  if (resolved.id === episode.id) return item;
+
+  logger.info(
+    { scheduledItemId: item.id, plannedEpisodeId: episode.id, episodeId: resolved.id, selection },
+    "podcast item re-resolved at play time",
+  );
+  return tx.scheduledItem.update({
+    where: { id: item.id },
+    data: { podcastEpisodeId: resolved.id },
+    include: claimInclude,
+  });
+}
 
 /**
  * Atomically pops the next item to play and marks it PLAYED. There is no
@@ -83,21 +169,39 @@ async function findClaimCandidate(tx: Prisma.TransactionClient): Promise<Claimed
 
 async function claimNextQueueItem(): Promise<ClaimedItem | null> {
   return prisma.$transaction(async (tx) => {
-    let next = await findClaimCandidate(tx);
-    let media = next && (next.song ?? next.jingle ?? next.ad ?? next.voiceTrack);
     // A media-less row (its Song/Jingle/Ad/VoiceTrack was deleted out from under it -- the FK is
     // ON DELETE SET NULL) must not be thrown on: that rolls back and leaves it PENDING as the queue
-    // head forever (permanent dead air). Cancel it and move on to the next candidate instead.
-    // Bounded so a pile of orphans can't blow the interactive-transaction timeout -- past the cap
-    // the encoder just gets silence and retries, which cancels the next batch.
-    for (let cancelled = 0; next && !media; cancelled++) {
-      logger.warn({ scheduledItemId: next.id }, "queue item has no media attached (deleted?) -- cancelling it");
-      await tx.scheduledItem.update({ where: { id: next.id }, data: { status: "CANCELLED" } });
-      if (cancelled + 1 >= MAX_ORPHANS_CANCELLED_PER_CLAIM) return null;
-      next = await findClaimCandidate(tx);
-      media = next && (next.song ?? next.jingle ?? next.ad ?? next.voiceTrack);
+    // head forever (permanent dead air). Cancel it and move on to the next candidate instead. A PODCAST
+    // row that is no longer eligible (podcast deactivated, skip-if-already-played, no episode left) is
+    // marked SKIPPED the same way. Bounded so a pile of them can't blow the interactive-transaction
+    // timeout -- past the cap the encoder just gets silence and retries, which handles the next batch.
+    let next: ClaimedItem | null = null;
+    for (let dropped = 0; ; dropped++) {
+      const candidate = await findClaimCandidate(tx);
+      if (!candidate) return null;
+      if (!mediaOf(candidate)) {
+        logger.warn({ scheduledItemId: candidate.id }, "queue item has no media attached (deleted?) -- cancelling it");
+        await tx.scheduledItem.update({ where: { id: candidate.id }, data: { status: "CANCELLED" } });
+      } else if (candidate.mediaKind === "PODCAST") {
+        next = await revalidatePodcastItem(tx, candidate);
+        if (next) break;
+        logger.info(
+          {
+            scheduledItemId: candidate.id,
+            podcastId: candidate.podcastEpisode?.podcastId,
+            selection: candidate.podcastSelection,
+            skipIfAlreadyPlayed: candidate.skipIfAlreadyPlayed,
+          },
+          "podcast item skipped at play time (podcast inactive / already played / no episode)",
+        );
+        await tx.scheduledItem.update({ where: { id: candidate.id }, data: { status: "SKIPPED" } });
+      } else {
+        next = candidate;
+        break;
+      }
+      if (dropped + 1 >= MAX_ORPHANS_CANCELLED_PER_CLAIM) return null;
     }
-    if (!next || !media) return null;
+    const media = mediaOf(next)!;
 
     const now = new Date();
     await tx.scheduledItem.update({
@@ -117,6 +221,7 @@ async function claimNextQueueItem(): Promise<ClaimedItem | null> {
         jingleId: next.jingleId,
         adId: next.adId,
         voiceTrackId: next.voiceTrackId,
+        podcastEpisodeId: next.podcastEpisodeId,
         source: next.clockWheelStepId ? "CLOCK_WHEEL" : next.scheduleRuleId ? "SCHEDULED_ITEM" : "MANUAL",
         clockWheelStepId: next.clockWheelStepId,
         scheduledItemId: next.id,
@@ -124,7 +229,7 @@ async function claimNextQueueItem(): Promise<ClaimedItem | null> {
         endedAt: new Date(now.getTime() + media.durationMs),
         durationMs: media.durationMs,
         titleSnapshot: media.title,
-        artistSnapshot: next.song?.artist ?? null,
+        artistSnapshot: next.song?.artist ?? next.podcastEpisode?.podcast.title ?? null,
       },
     });
 
@@ -140,6 +245,32 @@ async function toTrackDirective(
   item: ClaimedItem,
   settings: Awaited<ReturnType<typeof ensureStationSettings>>,
 ): Promise<TrackDirectiveDTO> {
+  // PODCAST: a signed URL of this api's guarded stream proxy (pure HMAC, no I/O) -- never the publisher's
+  // URL itself, so the encoder can't be pointed at an internal host (ADR-0010). Never crossfaded (hard
+  // cut, like jingles/ads/voice tracks), so no mix points.
+  if (item.mediaKind === "PODCAST" && item.podcastEpisode) {
+    const episode = item.podcastEpisode;
+    const expiresAt = new Date(Date.now() + 2 * episode.durationMs + PODCAST_STREAM_URL_EXTRA_TTL_MS);
+    return {
+      type: "track",
+      requestId: randomUUID(),
+      mediaKind: "PODCAST",
+      mediaId: episode.id,
+      title: episode.title,
+      artist: episode.podcast.title,
+      coverArtUrl: episode.podcast.imageKey ? `/public/podcasts/${episode.podcast.id}/image` : null,
+      durationMs: episode.durationMs,
+      durationEstimated: episode.durationEstimated,
+      url: signedEpisodeStreamUrl(episode.id, expiresAt),
+      urlExpiresAt: expiresAt.toISOString(),
+      scheduledItemId: item.id,
+      mixInPointMs: null,
+      mixInDurationMs: null,
+      mixOutPointMs: null,
+      mixOutDurationMs: null,
+    };
+  }
+
   const media = item.song ?? item.jingle ?? item.ad ?? item.voiceTrack;
   if (!media) {
     throw new Error(`ScheduledItem ${item.id} has no song/jingle/ad/voiceTrack attached`);
@@ -171,18 +302,48 @@ async function toTrackDirective(
     mediaId: item.songId ?? item.jingleId ?? item.adId ?? item.voiceTrackId ?? "",
     title: media.title,
     artist: item.song?.artist ?? null,
-    // Only songs carry cover art in the schema -- streamed (not a direct
-    // S3 URL) same as the library's own cover-art route.
-    coverArtUrl: item.song?.coverArtKey ? `/library/songs/${item.songId}/cover-art` : null,
+    // Only songs carry cover art in the schema -- streamed (not a direct S3 URL). This ends up in the
+    // public now-playing, so it must be the public route: the library's /library/songs/:id/cover-art
+    // needs a manager login and the player got a 401 for it.
+    coverArtUrl: item.song?.coverArtKey && item.songId ? publicSongCoverArtUrl(item.songId) : null,
     durationMs: media.durationMs,
     url,
     urlExpiresAt: new Date(Date.now() + ttlSeconds * 1000).toISOString(),
+    scheduledItemId: item.id,
     mixInPointMs: mixPoints?.mixInPointMs ?? null,
     mixInDurationMs: mixPoints?.mixInDurationMs ?? null,
     mixOutPointMs: mixPoints?.mixOutPointMs ?? null,
     mixOutDurationMs: mixPoints?.mixOutDurationMs ?? null,
   };
 }
+
+/**
+ * The encoder reports a claimed PODCAST item whose stream never produced audio (QueueSource "ended" with
+ * failed=true: publisher 503, DNS failure, the proxy refusing a live stream, ...). The claim already wrote
+ * a history row, which would make every later skip-if-already-played rule treat the episode as aired --
+ * and LATEST never falls back, so the newest episode would never air. Undo it: delete the row's history
+ * entry and mark it SKIPPED. Idempotent; anything but a PLAYED PODCAST row is ignored.
+ */
+internalRoutes.post("/playback/failed", async (req, res) => {
+  const parsed = PlaybackFailedReportSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "invalid request", details: parsed.error.issues });
+    return;
+  }
+  const { scheduledItemId } = parsed.data;
+  const undone = await prisma.$transaction(async (tx) => {
+    const item = await tx.scheduledItem.findUnique({
+      where: { id: scheduledItemId },
+      select: { mediaKind: true, status: true },
+    });
+    if (!item || item.mediaKind !== "PODCAST" || item.status !== "PLAYED") return false;
+    await tx.playbackHistoryEntry.deleteMany({ where: { scheduledItemId } });
+    await tx.scheduledItem.update({ where: { id: scheduledItemId }, data: { status: "SKIPPED" } });
+    return true;
+  });
+  if (undone) logger.info({ scheduledItemId }, "podcast item never produced audio -- history row dropped, marked SKIPPED");
+  res.status(204).end();
+});
 
 // Fetched once at encoder boot (apps/encoder/src/api/apiClient.ts) to build
 // its ffmpeg HLS argv -- there is no live-reload path, so this is a

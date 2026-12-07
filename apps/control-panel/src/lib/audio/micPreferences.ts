@@ -12,6 +12,7 @@ const STORAGE_KEYS = {
   deviceId: "spectado.liveMic.deviceId",
   micGain: "spectado.liveMic.micGain",
   voiceProcessing: "spectado.liveMic.voiceProcessing",
+  settingsOpen: "spectado.liveMic.settingsOpen",
 } as const;
 
 export interface MicPreferences {
@@ -64,4 +65,49 @@ export function saveMicGain(gain: number): void {
 
 export function saveVoiceProcessing(enabled: boolean): void {
   writeStorage(STORAGE_KEYS.voiceProcessing, String(enabled));
+}
+
+/** Whether the Dashboard's collapsible mic-settings block is expanded. Closed unless the presenter opened it. */
+export function loadMicSettingsOpen(): boolean {
+  return readStorage(STORAGE_KEYS.settingsOpen) === "true";
+}
+
+export function saveMicSettingsOpen(open: boolean): void {
+  writeStorage(STORAGE_KEYS.settingsOpen, String(open));
+}
+
+/** The collapsed mic-settings block's one-line summary, in parts so the UI can drop the least important on narrow screens. */
+export interface MicSettingsSummary {
+  /** Selected input's label, or "System default". */
+  device: string;
+  /** e.g. "Mic 120%". */
+  mic: string;
+  /** e.g. "Music 30%" (the music-under-mic volume). */
+  music: string;
+  /** "Voice processing on" / "Voice processing off". */
+  voice: string;
+}
+
+export function summarizeMicSettings(input: {
+  deviceId: string | undefined;
+  devices: ReadonlyArray<{ deviceId: string; label: string }>;
+  micGain: number;
+  musicVolume: number;
+  voiceProcessing: boolean;
+}): MicSettingsSummary {
+  const device =
+    input.deviceId === undefined
+      ? "System default"
+      : (input.devices.find((d) => d.deviceId === input.deviceId)?.label ?? "Selected microphone");
+  return {
+    device,
+    mic: `Mic ${Math.round(input.micGain * 100)}%`,
+    music: `Music ${Math.round(input.musicVolume * 100)}%`,
+    voice: `Voice processing ${input.voiceProcessing ? "on" : "off"}`,
+  };
+}
+
+/** The summary as one string (accessible name / tooltip). */
+export function formatMicSettingsSummary(summary: MicSettingsSummary): string {
+  return [summary.device, summary.mic, summary.music, summary.voice].join(" · ");
 }

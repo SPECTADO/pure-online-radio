@@ -29,7 +29,8 @@ async function fireExternalStream(stream: ExternalStream, now: Date): Promise<vo
 }
 
 /** Checked on every scheduler tick. ASAP waits for the currently-playing item to be about
- * to finish (per the Redis-backed now-playing cache) before switching the primary source;
+ * to finish (per the Redis-backed now-playing cache) before switching the primary source -- never during
+ * an item whose end is unknown (a podcast episode), which is let play out;
  * AT_TIME fires immediately, interrupting whatever's on air. */
 export async function evaluateExternalStreams(now: Date): Promise<void> {
   const candidates = await prisma.externalStream.findMany({
@@ -46,6 +47,11 @@ export async function evaluateExternalStreams(now: Date): Promise<void> {
       }
 
       const nowPlaying = await getNowPlaying();
+      // durationEstimated = the current item has no reliable end (every PODCAST: it plays to its natural
+      // EOF; durationMs is only the feed's claim or an estimate). Firing at startedAt + durationMs would cut
+      // the episode mid-way (the relay takes the primary slot), so wait: the next tick after the item
+      // changes re-evaluates against the new one.
+      if (nowPlaying?.durationEstimated) continue;
       const currentEndsAtMs =
         nowPlaying?.startedAt && nowPlaying.durationMs
           ? new Date(nowPlaying.startedAt).getTime() + nowPlaying.durationMs

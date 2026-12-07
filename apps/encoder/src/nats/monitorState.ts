@@ -75,6 +75,9 @@ export class MonitorStateTracker {
         startOffsetMs: Math.max(0, Math.round(options.startOffsetMs)),
         fileDurationMs: directive.durationMs,
         fadeInMs: Math.max(0, Math.round(options.fadeInMs)),
+        // PODCAST without itunes:duration: fileDurationMs is an estimate, so the panel must not treat the
+        // track as over once it passes it. Omitted (= false) when the directive doesn't say.
+        ...(directive.durationEstimated !== undefined ? { durationEstimated: directive.durationEstimated } : {}),
       },
       outgoing: options.outgoing,
     };

@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ClockWheelDTO } from "@spectado/shared-types";
+import { PODCAST_SELECTION_LABELS, type ClockWheelDTO } from "@spectado/shared-types";
 import { apiClient, ApiError } from "../lib/apiClient";
 import { showToast } from "../lib/toastStore";
 import { ComingSoon } from "../components/ComingSoon";
 import { Modal } from "../components/Modal";
 import { ClockWheelModal } from "../components/ClockWheelModal";
 import { rowActionButton, rowActionButtonDanger } from "../lib/buttonStyles";
+import { usePodcasts } from "../lib/podcasts";
 
 export function ClockWheelEditorPage() {
   const { id } = useParams<{ id: string }>();
@@ -15,6 +16,9 @@ export function ClockWheelEditorPage() {
   const queryClient = useQueryClient();
   const [showEdit, setShowEdit] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
+  const podcastsQuery = usePodcasts();
+  const podcastTitle = (podcastId: string | null) =>
+    podcastsQuery.data?.find((p) => p.id === podcastId)?.title ?? "(unknown podcast)";
 
   const query = useQuery({
     queryKey: ["clock-wheels", id],
@@ -118,8 +122,18 @@ export function ClockWheelEditorPage() {
                   .map((step) => (
                     <li key={step.id} className="rounded-md bg-slate-50 px-3 py-2 text-sm">
                       <span className="font-medium text-slate-900">{step.order + 1}.</span>{" "}
-                      {step.mediaKind} &middot; {step.selectionStrategy}
-                      {step.tag && <span className="text-slate-500"> &middot; tag: {step.tag}</span>}
+                      {step.mediaKind === "PODCAST" ? (
+                        <>
+                          PODCAST &middot; {podcastTitle(step.podcastId)} &middot;{" "}
+                          {step.podcastSelection ? PODCAST_SELECTION_LABELS[step.podcastSelection] : "—"}
+                          {step.skipIfAlreadyPlayed && <span className="text-slate-500"> &middot; skip played</span>}
+                        </>
+                      ) : (
+                        <>
+                          {step.mediaKind} &middot; {step.selectionStrategy}
+                          {step.tag && <span className="text-slate-500"> &middot; tag: {step.tag}</span>}
+                        </>
+                      )}
                     </li>
                   ))}
               </ol>

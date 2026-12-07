@@ -17,16 +17,32 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { AdDTO, JingleDTO, MediaKind, SongDTO, VoiceTrackDTO } from "@spectado/shared-types";
+import {
+  PODCAST_FALLBACK_DURATION_MS,
+  PODCAST_SELECTION_LABELS,
+  type AdDTO,
+  type JingleDTO,
+  type MediaKind,
+  type PodcastDTO,
+  type PodcastEpisodeDTO,
+  type PodcastEpisodeSelection,
+  type SongDTO,
+  type VoiceTrackDTO,
+} from "@spectado/shared-types";
 import { apiClient } from "../lib/apiClient";
 import { formatDuration } from "../lib/format";
+import { rowActionButton } from "../lib/buttonStyles";
+import { formatItemDuration, usePodcasts } from "../lib/podcasts";
 import { MediaKindBadge } from "./MediaKindBadge";
+import { PodcastChip } from "./PodcastChip";
+import { PodcastEpisodePickerModal } from "./PodcastEpisodePickerModal";
 import { newId } from "../lib/id";
 
 const MAX_SEARCH_RESULTS = 10;
 
 /** Client-side only -- `key` is a stable id for dnd-kit/list rendering, never sent to the
- * API (only mediaKind/mediaId are). */
+ * API (only mediaKind/mediaId and the podcast fields are). For PODCAST, `mediaId` is the PODCAST id and exactly one
+ * of podcastEpisodeId (a fixed episode) / podcastSelection (resolved when the rule fires) is set. */
 export interface PickedScheduleItem {
   key: string;
   mediaKind: MediaKind;
@@ -34,7 +50,15 @@ export interface PickedScheduleItem {
   title: string;
   artist: string | null;
   durationMs: number;
+  podcastEpisodeId?: string | null;
+  podcastSelection?: PodcastEpisodeSelection | null;
+  skipIfAlreadyPlayed?: boolean;
+  durationEstimated?: boolean;
 }
+
+/** Mode select of the "Add podcast" row: a dynamic selection, or a specific episode picked in a modal. */
+type PodcastAddMode = PodcastEpisodeSelection | "EPISODE";
+const PODCAST_SELECTIONS = Object.keys(PODCAST_SELECTION_LABELS) as PodcastEpisodeSelection[];
 
 interface SearchResult {
   mediaKind: MediaKind;
@@ -160,8 +184,12 @@ export function ScheduleItemPicker({
         </div>
       )}
 
+      <PodcastAddRow onAdd={(item) => onChange([...items, item])} />
+
       {items.length === 0 ? (
-        <p className="text-sm text-slate-500">No items yet -- search above to add songs, jingles, ads, or voice tracks.</p>
+        <p className="text-sm text-slate-500">
+          No items yet -- search above to add songs, jingles, ads, or voice tracks, or add a podcast.
+        </p>
       ) : (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
           <SortableContext items={items.map((i) => i.key)} strategy={verticalListSortingStrategy}>
@@ -190,16 +218,26 @@ function PickedItemRow({ item, onRemove }: { item: PickedScheduleItem; onRemove:
         isDragging ? "relative z-10 opacity-50" : ""
       }`}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <span aria-hidden="true" className="text-slate-300">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <span aria-hidden="true" className="shrink-0 text-slate-300">
           ⠿
         </span>
         <MediaKindBadge kind={item.mediaKind} />
-        <span className="truncate text-sm font-medium text-slate-900">{item.title}</span>
-        {item.artist && <span className="truncate text-xs text-slate-500">{item.artist}</span>}
-        <span className="shrink-0 text-xs text-slate-400">{formatDuration(item.durationMs)}</span>
+        <span className="min-w-0 truncate text-sm font-medium text-slate-900" title={item.title}>
+          {item.title}
+        </span>
+        {item.artist && (
+          <span className="min-w-0 truncate text-xs text-slate-500" title={item.artist}>
+            {item.artist}
+          </span>
+        )}
+        {item.podcastSelection && <PodcastChip label="resolved when it fires" />}
+        {item.skipIfAlreadyPlayed && <PodcastChip label="skip played" />}
+        <span className="shrink-0 text-xs text-slate-400">
+          {formatItemDuration(item)}
+        </span>
       </div>
-      <div onPointerDown={(e) => e.stopPropagation()}>
+      <div className="shrink-0" onPointerDown={(e) => e.stopPropagation()}>
         <button
           type="button"
           onClick={onRemove}
@@ -209,5 +247,107 @@ function PickedItemRow({ item, onRemove }: { item: PickedScheduleItem; onRemove:
         </button>
       </div>
     </li>
+  );
+}
+
+/** "Add podcast" row: an active podcast, how to pick its episode (latest / latest − 1 / random, resolved when the
+ * rule fires and again at play time; or one specific episode), and the per-item "skip if already played" toggle.
+ * Hidden when there are no active podcasts. */
+function PodcastAddRow({ onAdd }: { onAdd: (item: PickedScheduleItem) => void }) {
+  const podcastsQuery = usePodcasts();
+  const activePodcasts = useMemo(() => (podcastsQuery.data ?? []).filter((p) => p.isActive), [podcastsQuery.data]);
+  const [selectedId, setSelectedId] = useState("");
+  const [mode, setMode] = useState<PodcastAddMode>("LATEST");
+  const [skipIfAlreadyPlayed, setSkipIfAlreadyPlayed] = useState(false);
+  const [showPicker, setShowPicker] = useState(false);
+
+  if (activePodcasts.length === 0) return null;
+  const podcast = activePodcasts.find((p) => p.id === selectedId) ?? activePodcasts[0]!;
+
+  function addDynamic(selection: PodcastEpisodeSelection) {
+    setSkipIfAlreadyPlayed(false); // back to the default (off) after every add
+    onAdd({
+      key: newId(),
+      mediaKind: "PODCAST",
+      mediaId: podcast.id,
+      title: PODCAST_SELECTION_LABELS[selection],
+      artist: podcast.title,
+      durationMs: PODCAST_FALLBACK_DURATION_MS,
+      durationEstimated: true,
+      podcastEpisodeId: null,
+      podcastSelection: selection,
+      skipIfAlreadyPlayed,
+    });
+  }
+
+  function addEpisode(episode: PodcastEpisodeDTO, owner: PodcastDTO) {
+    setSkipIfAlreadyPlayed(false);
+    onAdd({
+      key: newId(),
+      mediaKind: "PODCAST",
+      mediaId: owner.id,
+      title: episode.title,
+      artist: owner.title,
+      durationMs: episode.durationMs,
+      durationEstimated: episode.durationEstimated,
+      podcastEpisodeId: episode.id,
+      podcastSelection: null,
+      skipIfAlreadyPlayed,
+    });
+  }
+
+  const selectClass =
+    "rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500";
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-md border border-slate-100 px-3 py-2">
+      <MediaKindBadge kind="PODCAST" />
+      <select
+        value={podcast.id}
+        onChange={(e) => setSelectedId(e.target.value)}
+        aria-label="Podcast"
+        title={podcast.title}
+        className={`min-w-[12rem] max-w-full flex-1 truncate ${selectClass}`}
+      >
+        {activePodcasts.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.title}
+          </option>
+        ))}
+      </select>
+      <select
+        value={mode}
+        onChange={(e) => setMode(e.target.value as PodcastAddMode)}
+        aria-label="Episode"
+        className={`shrink-0 ${selectClass}`}
+      >
+        {PODCAST_SELECTIONS.map((selection) => (
+          <option key={selection} value={selection}>
+            {PODCAST_SELECTION_LABELS[selection]}
+          </option>
+        ))}
+        <option value="EPISODE">Specific episode…</option>
+      </select>
+      <label className="flex items-center gap-1.5 text-xs text-slate-600">
+        <input type="checkbox" checked={skipIfAlreadyPlayed} onChange={(e) => setSkipIfAlreadyPlayed(e.target.checked)} />
+        Skip if already played
+      </label>
+      <button
+        type="button"
+        disabled={podcast.episodeCount === 0 && mode !== "EPISODE"}
+        onClick={() => (mode === "EPISODE" ? setShowPicker(true) : addDynamic(mode))}
+        className={`ml-auto ${rowActionButton}`}
+      >
+        {mode === "EPISODE" ? "Pick…" : "Add"}
+      </button>
+      {showPicker && (
+        <PodcastEpisodePickerModal
+          podcastId={podcast.id}
+          mode="pick"
+          onPick={addEpisode}
+          onClose={() => setShowPicker(false)}
+        />
+      )}
+    </div>
   );
 }

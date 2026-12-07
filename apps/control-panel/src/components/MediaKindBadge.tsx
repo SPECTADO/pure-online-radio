@@ -5,6 +5,7 @@ const MEDIA_KIND_STYLES: Record<MediaKind, string> = {
   JINGLE: "bg-blue-600 text-white",
   AD: "bg-red-600 text-white",
   VOICE_TRACK: "bg-purple-600 text-white",
+  PODCAST: "bg-orange-600 text-white",
 };
 
 export function MediaKindBadge({ kind }: { kind: MediaKind }) {

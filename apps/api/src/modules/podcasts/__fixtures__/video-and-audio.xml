@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Mixed show</title>
+    <item>
+      <title>Video only</title>
+      <guid>video</guid>
+      <enclosure url="https://cdn.example.com/video.mp4" type="video/mp4"/>
+    </item>
+    <item>
+      <title>Video first, then audio</title>
+      <guid>both</guid>
+      <enclosure url="https://cdn.example.com/both.mp4" type="video/mp4"/>
+      <enclosure url="https://cdn.example.com/both.mp3" type="audio/mpeg"/>
+    </item>
+    <item>
+      <title>Untyped audio</title>
+      <guid>untyped</guid>
+      <enclosure url="https://cdn.example.com/untyped.opus"/>
+    </item>
+    <item>
+      <title>Octet stream non-audio</title>
+      <guid>octet</guid>
+      <enclosure url="https://cdn.example.com/file.bin" type="application/octet-stream"/>
+    </item>
+    <item>
+      <title>Relative URL</title>
+      <guid>relative</guid>
+      <enclosure url="/relative.mp3" type="audio/mpeg"/>
+    </item>
+    <item>
+      <title>No enclosure</title>
+      <guid>none</guid>
+    </item>
+  </channel>
+</rss>

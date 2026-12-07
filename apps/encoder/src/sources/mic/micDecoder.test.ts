@@ -7,7 +7,14 @@ import { Writable } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { LiveMicFormat } from "@spectado/shared-types";
 import { FfmpegProcess } from "../../process/ffmpegProcess.js";
-import { MicDecoder, micDecoderArgs, type DecoderProcess, type MicDecoderOptions } from "./micDecoder.js";
+import { LIVE_MIC_RECONNECT_GRACE_MS, LIVE_MIC_TIMESLICE_MS } from "@spectado/shared-types";
+import {
+  DEFAULT_MIC_DECODER_STALL_MS,
+  MicDecoder,
+  micDecoderArgs,
+  type DecoderProcess,
+  type MicDecoderOptions,
+} from "./micDecoder.js";
 import { rms, seededRandom, silentLogger, toDb } from "../../__tests__/helpers.js";
 
 /** A child process stand-in: stdin is a Writable whose callbacks the test controls. */
@@ -133,6 +140,12 @@ describe("MicDecoder (fake process)", () => {
     proc.emit("close", null, "SIGKILL");
     expect(closed).toEqual([false]);
     expect(decoder.stats).toMatchObject({ chunksIn: 4, droppedChunks: 1 });
+  });
+
+  it("the default output watchdog is a fixed 6 s, not a few (now 250 ms) timeslices", () => {
+    expect(DEFAULT_MIC_DECODER_STALL_MS).toBe(6_000);
+    expect(DEFAULT_MIC_DECODER_STALL_MS).toBeGreaterThanOrEqual(10 * LIVE_MIC_TIMESLICE_MS);
+    expect(DEFAULT_MIC_DECODER_STALL_MS).toBeLessThan(LIVE_MIC_RECONNECT_GRACE_MS);
   });
 
   it("fails a decoder that was given chunks but produced no PCM for stallMs (stuck or swallowing its input)", () => {

@@ -12,13 +12,22 @@
  *    and `error`.
  *
  * Go-live order: microphone and audio graph first (permission/device errors surface before any server state exists),
- * then POST /live-mic/session, then the websocket hello/ready (the link starts its MediaRecorder only after `ready`).
+ * then -- in Safari, for a capture opened less than WEBKIT_CAPTURE_WARMUP_MS ago -- the capture's warm-up (its first
+ * seconds are far too quiet; `warmingUp`), then POST /live-mic/session, then the websocket hello/ready (the link
+ * starts its MediaRecorder only after `ready`).
  * Every await in that chain is followed by a cancellation check, so a stop issued mid-start can never leave a
  * capture hold, socket or server session behind.
  *
  * The microphone itself belongs to the shared BroadcastAudioEngine (audio/broadcastAudioEngine.ts). This store holds
  * it under the MIC_HOLDER name while testing or broadcasting; the header monitor may hold the same capture at the
  * same time, so releasing ours never closes a microphone the monitor still uses (and vice versa).
+ *
+ * "Mic ready" (`micReady`, ADR-0011 amendment): a second hold, READY_HOLDER, that keeps the capture open and warm
+ * without going on air, so ON AIR is instant (Safari's warm-up is already over). The presenter takes it with the
+ * Mic ready button; going OFF AIR (or cancelling a start whose mic was already open) takes it too, so the next ON
+ * AIR is instant as well. It is released only by the presenter (Release), by leaving the page, by logging out or
+ * when the microphone is lost -- there is no inactivity timeout. `warmupRemainingMs` counts down the warm-up of the
+ * capture we hold (ON AIR's "Mic in 3…" and the Mic ready button's "ready in 3 s").
  */
 import { create } from "zustand";
 import {
@@ -40,6 +49,7 @@ import { ApiError, apiClient, apiUrl } from "./apiClient";
 import { natsClient } from "./natsClient";
 import { notifyAudioPermissionGranted } from "./useAudioInputDevices";
 import { getBroadcastEngine, type BroadcastAudioEngine } from "./audio/broadcastAudioEngine";
+import { waitForCaptureWarmup } from "./audio/captureConstraints";
 import {
   MIC_GAIN_MAX,
   loadMicPreferences,
@@ -65,11 +75,19 @@ export type LiveMicPhase =
   | "stopping"
   | "error";
 
+/** "Mic ready" hold: off, opening (permission prompt / device), or on (open; warm once warmupRemainingMs is 0). */
+export type MicReadyState = "off" | "opening" | "on";
+
 /** Phases in which this tab holds (or is acquiring) the encoder's mic slot. */
 const BROADCASTING_PHASES: ReadonlySet<LiveMicPhase> = new Set(["acquiring", "connecting", "live", "reconnecting"]);
 
 export function isBroadcastingPhase(phase: LiveMicPhase): boolean {
   return BROADCASTING_PHASES.has(phase);
+}
+
+/** Whole seconds shown for a warm-up countdown ("Mic in 3…"): rounded up, so it never reads 0 while still warming. */
+export function warmupCountdownSeconds(remainingMs: number): number {
+  return remainingMs > 0 ? Math.ceil(remainingMs / 1000) : 0;
 }
 
 interface LiveMicStoreState {
@@ -94,6 +112,12 @@ interface LiveMicStoreState {
   inputMuted: boolean;
   /** The AudioContext is not running (tab suspended/interrupted) so no audio is being captured. */
   captureSuspended: boolean;
+  /** Going live waits for a fresh capture's warm-up (Safari; see waitForCaptureWarmup). */
+  warmingUp: boolean;
+  /** "Mic ready": the READY_HOLDER hold keeps the capture open (and warm) without going on air. */
+  micReady: MicReadyState;
+  /** How long until the capture this tab holds is past the browser's warm-up (0 when warm, or no capture). */
+  warmupRemainingMs: number;
   /** Container/codec the local broadcast records (set while connecting/broadcasting). */
   format: LiveMicFormat | null;
   /** Persisted preferences. */
@@ -112,6 +136,10 @@ interface LiveMicStoreState {
   stopLocal: () => Promise<void>;
   /** Ends whatever broadcast is on air: the local one, or another tab's/user's via POST /live-mic/stop. */
   stopAny: () => Promise<void>;
+  /** Opens the microphone and keeps it warm without going on air ("Mic ready"). */
+  startMicReady: () => Promise<void>;
+  /** Drops the Mic ready hold; the microphone closes unless a test, broadcast or the monitor still holds it. */
+  releaseMicReady: () => void;
   setDeviceId: (deviceId: string | undefined) => void;
   setMicGain: (gain: number) => void;
   setVoiceProcessing: (enabled: boolean) => void;
@@ -122,6 +150,10 @@ export { MIC_GAIN_MAX };
 
 /** Name of this store's hold on the shared engine's capture (see BroadcastAudioEngine.acquireInput). */
 export const MIC_HOLDER = "live-mic";
+/** Name of the "Mic ready" hold: keeps the capture open and warm between broadcasts (see startMicReady). */
+export const READY_HOLDER = "mic-ready";
+/** How often the warm-up countdown (`warmupRemainingMs`) updates. */
+export const WARMUP_TICK_MS = 250;
 
 const MUSIC_VOLUME_DEBOUNCE_MS = 300;
 const MUSIC_VOLUME_ERROR = "Couldn't update the music volume.";
@@ -146,6 +178,9 @@ let endingReason: string | null = null;
 let clipTimer: ReturnType<typeof setTimeout> | null = null;
 let weakTimer: ReturnType<typeof setTimeout> | null = null;
 let musicTimer: ReturnType<typeof setTimeout> | null = null;
+let warmupTimer: ReturnType<typeof setInterval> | null = null;
+/** Bumped by every Mic ready start/release; an opening that finds it changed was released meanwhile. */
+let readyRun = 0;
 
 /** Incremented when a NATS snapshot arrives; lets a slower GET response know it is already stale. */
 let serverRevision = 0;
@@ -161,13 +196,20 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     if (clipTimer) clearTimeout(clipTimer);
     if (weakTimer) clearTimeout(weakTimer);
     clipTimer = weakTimer = null;
-    set({ levelDb: LIVE_MIC_LEVEL_FLOOR_DB, clipping: false, weakConnection: false, inputMuted: false, captureSuspended: false });
+    set({
+      levelDb: LIVE_MIC_LEVEL_FLOOR_DB,
+      clipping: false,
+      weakConnection: false,
+      inputMuted: false,
+      captureSuspended: false,
+      warmingUp: false,
+    });
   }
 
   /** The limiter worklet's pre-limit peak, ~15 times per second (it already does the meter's peak-hold). */
   function handleLevel(peak: number): void {
-    const phase = get().phase;
-    if (phase !== "testing" && !isBroadcastingPhase(phase)) return;
+    const { phase, micReady } = get();
+    if (phase !== "testing" && !isBroadcastingPhase(phase) && micReady !== "on") return;
     set({ levelDb: peakToDb(peak) });
     if (peak >= 0.999) {
       set({ clipping: true });
@@ -184,24 +226,47 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
 
   // --- capture ---
 
+  /** Whether this store holds the shared capture (testing/broadcasting, or Mic ready). */
+  function holdsCapture(engine: BroadcastAudioEngine): boolean {
+    return engine.hasHold(MIC_HOLDER) || engine.hasHold(READY_HOLDER);
+  }
+
+  /**
+   * Re-reads the warm-up of the capture this store holds into `warmupRemainingMs`, and keeps re-reading it every
+   * WARMUP_TICK_MS while it is above 0. Called whenever a hold or the capture changes (a device switch opens a new
+   * capture, whose warm-up starts over).
+   */
+  function updateWarmup(): void {
+    const engine = getBroadcastEngine();
+    const remaining = holdsCapture(engine) ? engine.captureWarmupRemainingMs() : 0;
+    if (get().warmupRemainingMs !== remaining) set({ warmupRemainingMs: remaining });
+    if (remaining > 0 && !warmupTimer) {
+      warmupTimer = setInterval(updateWarmup, WARMUP_TICK_MS);
+    } else if (!(remaining > 0) && warmupTimer) {
+      clearInterval(warmupTimer);
+      warmupTimer = null;
+    }
+  }
+
   function wireEngine(engine: BroadcastAudioEngine): void {
     if (engineWired) return;
     engineWired = true;
     engine.on("level", ({ peak }) => {
-      if (engine.hasHold(MIC_HOLDER)) handleLevel(peak);
+      if (holdsCapture(engine)) handleLevel(peak);
     });
     engine.on("input", (detail) => {
-      if (!engine.hasHold(MIC_HOLDER)) return;
+      if (!holdsCapture(engine)) return;
       set({ inputMuted: detail.muted });
+      updateWarmup();
       if (detail.error?.name === "TrackEndedError") {
         handleCaptureLost("The microphone stopped delivering audio (disconnected?).");
-      } else if (detail.error && detail.active && get().phase === "testing") {
+      } else if (detail.error && detail.active && (get().phase === "testing" || get().micReady !== "off")) {
         // A device switch failed; the previous microphone is still live.
         set({ error: describeCaptureError(detail.error) });
       }
     });
     engine.on("state", ({ state }) => {
-      if (!engine.hasHold(MIC_HOLDER)) return;
+      if (!holdsCapture(engine)) return;
       set({ captureSuspended: state !== "running" && state !== "closed" });
       // Browsers suspend/interrupt contexts (OS audio session taken by a call, device change); try to continue.
       if (state !== "running" && state !== "closed") void engine.resume();
@@ -213,12 +278,13 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
    * and waits for the limiter insert. Throws the capture error; the caller's cancellation check decides whether it
    * still matters.
    */
-  async function openCapture(): Promise<void> {
+  async function openCapture(holder: string = MIC_HOLDER): Promise<void> {
     const engine = getBroadcastEngine();
     wireEngine(engine);
-    // An open capture (the header monitor's) is joined as it is: the device picker switches it live, so it already is
-    // the selected device -- or the system default the engine fell back to, which must not trigger a re-open.
-    const ok = await engine.acquireInput(MIC_HOLDER, engine.hasInput ? engine.deviceId : (get().deviceId ?? ""));
+    // An open capture (the header monitor's, or Mic ready's) is joined as it is: the device picker switches it live,
+    // so it already is the selected device -- or the system default the engine fell back to, which must not trigger
+    // a re-open.
+    const ok = await engine.acquireInput(holder, engine.hasInput ? engine.deviceId : (get().deviceId ?? ""));
     if (!ok) throw engine.inputError ?? new Error("Couldn't open the microphone.");
     notifyAudioPermissionGranted();
     if (engine.deviceFellBack && get().deviceId !== undefined) {
@@ -231,24 +297,58 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     set({ inputMuted: engine.inputMuted, captureSuspended: engine.contextState !== "running" });
     // Best effort for a mic test (the click's user activation usually still holds); going live insists on it.
     void engine.resume().then((state) => {
-      if (engine.hasHold(MIC_HOLDER)) set({ captureSuspended: state !== "running" });
+      if (engine.hasHold(holder)) set({ captureSuspended: state !== "running" });
     });
+    updateWarmup();
   }
 
-  /** Drops this store's hold; the engine closes the microphone unless the header monitor still holds it. */
+  /**
+   * Drops this store's test/broadcast hold; the engine closes the microphone unless Mic ready or the header monitor
+   * still holds it.
+   */
   function releaseCapture(): void {
     getBroadcastEngine().releaseHold(MIC_HOLDER);
+    updateWarmup();
   }
 
-  /** The input vanished underneath an active capture/broadcast: end it and say why. */
+  /**
+   * Going off air (or cancelling a start whose mic is already open): keep the capture open and warm under the Mic
+   * ready hold, so the next ON AIR is instant. Call it before releasing MIC_HOLDER, so the capture never closes in
+   * between. Does nothing when the capture is not open (it failed, or is still opening).
+   */
+  function keepCaptureWarm(): void {
+    const engine = getBroadcastEngine();
+    if (!engine.hasInput || !engine.hasHold(MIC_HOLDER)) return;
+    if (!engine.hasHold(READY_HOLDER)) {
+      readyRun++; // supersedes a Mic ready that is still opening
+      // Joins the open capture (same device: no getUserMedia); the hold itself is taken synchronously.
+      void engine.acquireInput(READY_HOLDER, engine.deviceId);
+    }
+    set({ micReady: "on" });
+  }
+
+  /** Drops the Mic ready hold (the capture closes unless another hold remains). */
+  function dropMicReady(): void {
+    readyRun++;
+    getBroadcastEngine().releaseHold(READY_HOLDER);
+    if (get().micReady !== "off") set({ micReady: "off" });
+    updateWarmup();
+  }
+
+  /** The input vanished underneath an active capture/broadcast/Mic ready: end it and say why. */
   function handleCaptureLost(message: string): void {
     const phase = get().phase;
+    const wasReady = get().micReady !== "off";
+    dropMicReady();
     if (phase === "testing") {
       releaseCapture();
       resetMeter();
       set({ phase: "error", error: message });
     } else if (isBroadcastingPhase(phase)) {
       void endLocalBroadcast({ error: message, notifyServer: true });
+    } else if (wasReady) {
+      resetMeter();
+      set({ error: message });
     }
   }
 
@@ -286,9 +386,12 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     notifyServer: boolean;
     /** Also drop this session from the mirrored server state (it is known to be ending; see onTerminal). */
     forgetServerSession?: boolean;
+    /** Keep the (still working) capture warm under Mic ready, as after OFF AIR. */
+    keepWarm?: boolean;
   }): Promise<void> {
     const sessionId = get().localSessionId;
     runId++;
+    if (options.keepWarm) keepCaptureWarm();
     releaseCapture();
     link?.close();
     link = null;
@@ -389,6 +492,7 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     const run = ++runId;
     const cancelled = () => run !== runId;
     let session: LiveMicSessionDTO | null = null;
+    let captureOpen = false;
     endingReason = null;
     set({ phase: "acquiring", error: null, stats: null, localSessionId: null });
 
@@ -410,6 +514,22 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
         throw new Error(AUDIO_SUSPENDED_ERROR);
       }
       if (cancelled()) return;
+      // From here on a failure keeps the open microphone warm (Mic ready), so a retry or a take-over is instant.
+      captureOpen = true;
+      // Safari: a capture opened just now is ~25-30 dB too quiet for its first ~4.9 s. Waiting here (before any
+      // session exists) keeps that quiet start -- and the AudioContext stalls that come with its end -- off the air.
+      // A warm capture (Mic ready, an earlier broadcast, the mic test or the monitor) goes on at once; otherwise the
+      // button counts down `warmupRemainingMs`. Short sleeps so a cancel (stopLocal) ends the wait promptly.
+      const waited = await waitForCaptureWarmup(
+        engine,
+        cancelled,
+        (warmingUp) => {
+          set({ warmingUp });
+          updateWarmup();
+        },
+        (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, WARMUP_TICK_MS))),
+      );
+      if (!waited) return;
 
       set({ phase: "connecting", format: picked.format });
       session = await apiClient.post<LiveMicSessionDTO>(
@@ -450,7 +570,8 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
           const { message, notifyServer } = describeTerminal(code, error);
           // Gave up after the reconnect grace: the encoder's own grace (the same length) has ended or is ending
           // the session, but while offline this tab hears no update -- don't keep showing it as on air.
-          void endLocalBroadcast({ error: message, notifyServer, forgetServerSession: code === null });
+          // The microphone itself is fine: keep it warm, as after OFF AIR.
+          void endLocalBroadcast({ error: message, notifyServer, forgetServerSession: code === null, keepWarm: true });
         },
       });
       link = newLink;
@@ -460,6 +581,7 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
         if (session) await stopSessionQuietly(session.sessionId);
         return;
       }
+      if (captureOpen) keepCaptureWarm();
       releaseCapture();
       link?.close();
       link = null;
@@ -506,6 +628,8 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     // until it resolves.
     let closedCleanly = false;
     if (activeLink?.isReady) closedCleanly = await activeLink.bye();
+    // OFF AIR (or a cancelled start whose mic is open): the capture stays warm, so the next ON AIR is instant.
+    keepCaptureWarm();
     releaseCapture();
     activeLink?.close();
     if (link === activeLink) link = null;
@@ -516,6 +640,31 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     resetMeter();
     set({ phase: "idle", localSessionId: null, stats: null, format: null });
     void refreshServerState();
+  }
+
+  async function startMicReady(): Promise<void> {
+    if (get().micReady !== "off") return;
+    const run = ++readyRun;
+    set({ micReady: "opening", error: null });
+    try {
+      const unsupported = liveMicUnsupportedReason();
+      if (unsupported) throw new Error(unsupported);
+      await openCapture(READY_HOLDER);
+      if (run !== readyRun) return; // released (or taken over by keepCaptureWarm) meanwhile
+      set({ micReady: "on" });
+      updateWarmup();
+    } catch (err) {
+      if (run !== readyRun) return;
+      dropMicReady();
+      set({ error: describeCaptureError(err) });
+    }
+  }
+
+  function releaseMicReady(): void {
+    if (get().micReady === "off") return;
+    dropMicReady();
+    const phase = get().phase;
+    if (phase !== "testing" && !isBroadcastingPhase(phase)) resetMeter();
   }
 
   async function stopAny(): Promise<void> {
@@ -545,6 +694,9 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     weakConnection: false,
     inputMuted: false,
     captureSuspended: false,
+    warmingUp: false,
+    micReady: "off",
+    warmupRemainingMs: 0,
     format: null,
     ...loadMicPreferences(),
     musicVolume: LIVE_MIC_DEFAULT_MUSIC_VOLUME,
@@ -578,6 +730,8 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
       // `bye` could not be sent on a ready socket, a keepalive request still reaches the api after unload.
       const onPageHide = () => {
         const { phase, localSessionId } = get();
+        // Leaving the page ends Mic ready (the only way besides Release and logout).
+        releaseMicReady();
         if (phase === "testing") {
           stopTest();
           return;
@@ -615,6 +769,7 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
         window.removeEventListener("pagehide", onPageHide);
         window.removeEventListener("pageshow", onPageShow);
         // The shell unmounts on logout: don't leave a microphone or a session behind.
+        releaseMicReady();
         if (get().phase === "testing") stopTest();
         else if (isBroadcastingPhase(get().phase)) void stopLocal();
       };
@@ -625,12 +780,14 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     goLive,
     stopLocal,
     stopAny,
+    startMicReady,
+    releaseMicReady,
 
     setDeviceId: (deviceId) => {
       saveMicDeviceId(deviceId);
       set({ deviceId, error: null });
       const engine = getBroadcastEngine();
-      // An open capture (mic test or header monitor) follows the selection at once, crossfaded; otherwise the next
+      // An open capture (mic test, Mic ready or header monitor) follows the selection at once, crossfaded; otherwise the next
       // open uses it. The controls don't offer a change while broadcasting.
       if (engine.hasInput) {
         void engine.setInputDevice(deviceId ?? "").then((ok) => {

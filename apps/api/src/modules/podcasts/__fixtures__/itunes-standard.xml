@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Planet Money</title>
+    <link>https://www.npr.org/podcasts/510289/planet-money</link>
+    <atom:link href="https://feeds.npr.org/510289/podcast.xml" rel="self" type="application/rss+xml"/>
+    <description><![CDATA[<p>The <b>economy</b>, explained &amp; made fun.</p>]]></description>
+    <itunes:author>NPR</itunes:author>
+    <itunes:image href="https://media.npr.org/images/podcasts/planet-money.jpg"/>
+    <image><url>https://media.npr.org/images/fallback.jpg</url><title>Planet Money</title></image>
+    <item>
+      <title>Episode three</title>
+      <guid isPermaLink="false">ep-3</guid>
+      <pubDate>Fri, 04 Dec 2026 21:00:00 -0500</pubDate>
+      <description><![CDATA[<p>Third &lt;episode&gt; &#8212; <a href="https://example.com">link</a></p>]]></description>
+      <enclosure url="https://play.podtrac.com/npr-510289/ep3.mp3?d=1218" length="19499116" type="audio/mpeg"/>
+      <itunes:duration>1218</itunes:duration>
+    </item>
+    <item>
+      <title>Episode two</title>
+      <guid>ep-2</guid>
+      <pubDate>Wed, 02 Dec 2026 21:00:00 -0500</pubDate>
+      <description>Second episode</description>
+      <enclosure url="https://play.podtrac.com/npr-510289/ep2.m4a" length="1000" type="audio/x-m4a"/>
+      <itunes:duration>25:30</itunes:duration>
+    </item>
+    <item>
+      <itunes:title>Episode one</itunes:title>
+      <guid>ep-1</guid>
+      <pubDate>Mon, 30 Nov 2026 21:00:00 -0500</pubDate>
+      <itunes:summary>First episode summary</itunes:summary>
+      <enclosure url="https://play.podtrac.com/npr-510289/ep1.mp3" type="audio/mpeg"/>
+      <itunes:duration>1:02:03</itunes:duration>
+    </item>
+  </channel>
+</rss>
