@@ -10,6 +10,7 @@ import {
   CreateSongRequestSchema,
   MetadataSearchQuerySchema,
   MetadataSearchResultSchema,
+  SongMetadataRescanStartedSchema,
   SongSchema,
   UpdateSongRequestSchema,
   type SongDTO,
@@ -35,6 +36,7 @@ import {
 } from "./metadataProviders/musicBrainzProvider.js";
 import { requireUploadPermissionForAudioFile } from "../../middleware/auth.js";
 import { allow, authOnly } from "../../middleware/routeAccess.js";
+import { replacedFileRightsFill, startSongMetadataBackfillInBackground } from "./songMetadataBackfill.js";
 
 export const songsRoutes = Router();
 
@@ -71,7 +73,17 @@ function toSongDTO(song: SongWithIncludes): SongDTO {
     mixInDurationMs: song.mixInDurationMs,
     mixOutPointMs: song.mixOutPointMs,
     mixOutDurationMs: song.mixOutDurationMs,
+    composer: song.composer,
+    lyricist: song.lyricist,
+    publisher: song.publisher,
+    isrc: song.isrc,
+    year: song.year,
   };
+}
+
+/** A nullable text field of a multipart PATCH: absent = leave alone, "" = clear (null), else the value. */
+function nullableStringField(value: unknown): string | null | undefined {
+  return value === "" ? null : optionalStringField(value);
 }
 
 /** Always includes the "ALL" category alongside whatever the manager picked. */
@@ -148,6 +160,14 @@ songsRoutes.post("/batch-category", allow("library.music.edit"), async (req, res
 
 // Metadata search must be registered before "/:id" so "metadata-search" isn't
 // swallowed as a song id.
+// Idempotent rights-metadata backfill (v0.5.0): re-reads the tags of every song that still has an empty
+// composer/lyricist/publisher/isrc/year and fills only those empty fields. Answers 202 at once (a scan of the
+// whole library can take minutes); the run is queued behind any run in progress and logs its counts.
+songsRoutes.post("/rescan-metadata", allow("library.music.edit"), (_req, res) => {
+  startSongMetadataBackfillInBackground("missing");
+  res.status(202).json(SongMetadataRescanStartedSchema.parse({ started: true }));
+});
+
 songsRoutes.get("/metadata-search", allow("library.music.edit"), async (req, res) => {
   const parsed = MetadataSearchQuerySchema.safeParse(req.query);
   if (!parsed.success) {
@@ -278,6 +298,12 @@ songsRoutes.post("/", allow("library.music.upload"), songUpload, async (req, res
         fileMimeType: audioFile.mimetype,
         fileSizeBytes: audioFile.size,
         coverArtKey,
+        composer: id3.composer,
+        lyricist: id3.lyricist,
+        publisher: id3.publisher,
+        isrc: id3.isrc,
+        year: id3.year,
+        metadataScannedAt: new Date(),
         tags: parsed.data.tags,
         categories: { connect: categoryIds.map((categoryId) => ({ id: categoryId })) },
         createdById: req.user!.id,
@@ -319,6 +345,11 @@ songsRoutes.patch("/:id", allow("library.music.edit"), songUpload, requireUpload
     mixInDurationMs: optionalNumberField(req.body.mixInDurationMs),
     mixOutPointMs: optionalNumberField(req.body.mixOutPointMs),
     mixOutDurationMs: optionalNumberField(req.body.mixOutDurationMs),
+    composer: nullableStringField(req.body.composer),
+    lyricist: nullableStringField(req.body.lyricist),
+    publisher: nullableStringField(req.body.publisher),
+    isrc: nullableStringField(req.body.isrc),
+    year: optionalNumberField(req.body.year),
   });
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });
@@ -335,6 +366,12 @@ songsRoutes.patch("/:id", allow("library.music.edit"), songUpload, requireUpload
   if (parsed.data.mixInDurationMs !== undefined) data.mixInDurationMs = parsed.data.mixInDurationMs;
   if (parsed.data.mixOutPointMs !== undefined) data.mixOutPointMs = parsed.data.mixOutPointMs;
   if (parsed.data.mixOutDurationMs !== undefined) data.mixOutDurationMs = parsed.data.mixOutDurationMs;
+  // Trimmed by the schema; a value that trims to "" clears the field.
+  for (const field of ["composer", "lyricist", "publisher", "isrc"] as const) {
+    const value = parsed.data[field];
+    if (value !== undefined) data[field] = value || null;
+  }
+  if (parsed.data.year !== undefined) data.year = parsed.data.year;
   if (parsed.data.categoryIds !== undefined) {
     const categoryIds = await resolveCategoryIds(parsed.data.categoryIds);
     data.categories = { set: categoryIds.map((categoryId) => ({ id: categoryId })) };
@@ -355,6 +392,9 @@ songsRoutes.patch("/:id", allow("library.music.edit"), songUpload, requireUpload
     data.fileMimeType = audioFile.mimetype;
     data.fileSizeBytes = audioFile.size;
     data.durationMs = id3.durationMs;
+    // The new file's rights tags fill only fields that are empty and not set by this request.
+    Object.assign(data, replacedFileRightsFill(existing, id3, parsed.data));
+    data.metadataScannedAt = new Date();
   }
 
   // Validated against whichever duration will actually be in effect after
@@ -433,6 +473,8 @@ songsRoutes.post("/:id/apply-metadata", allow("library.music.edit"), async (req,
     title: parsed.data.title,
     artist: parsed.data.artist ?? existing.artist,
     album: parsed.data.album ?? existing.album,
+    // Rights metadata from MusicBrainz: only the year, and only when the song has none yet.
+    year: existing.year ?? parsed.data.year ?? null,
   };
 
   let newCoverArtKey: string | null = null;

@@ -1,11 +1,61 @@
-import { parseBuffer } from "music-metadata";
+import type { Readable } from "node:stream";
+import { parseBuffer, parseStream, type ICommonTagsResult } from "music-metadata";
 
-export interface ExtractedAudioMetadata {
+/** Rights & credits for the airplay report (v0.5.0). Every field null when the tags don't carry it. */
+export interface RightsMetadata {
+  composer: string | null;
+  lyricist: string | null;
+  publisher: string | null;
+  isrc: string | null;
+  year: number | null;
+}
+
+export interface ExtractedAudioMetadata extends RightsMetadata {
   title: string | null;
   artist: string | null;
   album: string | null;
   durationMs: number;
   picture: { data: Buffer; mimeType: string } | null;
+}
+
+/** Trimmed, de-duplicated, non-empty names joined with "; " -- or null when none are left. */
+function joinNames(values: readonly string[] | undefined): string | null {
+  const names = [...new Set((values ?? []).map((v) => v.trim()).filter(Boolean))];
+  return names.length > 0 ? names.join("; ") : null;
+}
+
+function firstNonEmpty(values: readonly string[] | undefined): string | null {
+  return (values ?? []).map((v) => v.trim()).find(Boolean) ?? null;
+}
+
+/**
+ * Maps `music-metadata`'s common tags to the rights fields (brief v0.5.0 section 1):
+ * composer <- composers; lyricist <- lyricists, else writers; publisher <- publishers, else labels
+ * (ID3 TPUB lands in `labels`); isrc <- first of isrcs; year <- year (1000..9999 only).
+ */
+export function mapRightsMetadata(common: Partial<ICommonTagsResult>): RightsMetadata {
+  const year = typeof common.year === "number" && Number.isInteger(common.year) ? common.year : null;
+  return {
+    composer: joinNames(common.composers),
+    lyricist: joinNames(common.lyricists) ?? joinNames(common.writers),
+    publisher: firstNonEmpty(common.publishers) ?? firstNonEmpty(common.labels),
+    isrc: firstNonEmpty(common.isrcs),
+    year: year !== null && year >= 1000 && year <= 9999 ? year : null,
+  };
+}
+
+/**
+ * Header-only parse for the metadata backfill: tags only, no cover art, no duration scan. The caller
+ * passes the object's body stream (from Garage) and must destroy it afterwards, since the parser stops
+ * reading once it has the tags and the rest of the object is never needed.
+ */
+export async function extractRightsMetadataFromStream(
+  stream: Readable,
+  mimeType: string,
+  size?: number,
+): Promise<RightsMetadata> {
+  const parsed = await parseStream(stream, { mimeType, size }, { duration: false, skipCovers: true });
+  return mapRightsMetadata(parsed.common);
 }
 
 /** Upload handlers reject a file whose duration came back as 0 (see extractAudioMetadata) with
@@ -36,5 +86,6 @@ export async function extractAudioMetadata(
     album: parsed.common.album?.trim() || null,
     durationMs: Math.round((parsed.format.duration ?? 0) * 1000),
     picture: picture ? { data: Buffer.from(picture.data), mimeType: picture.format } : null,
+    ...mapRightsMetadata(parsed.common),
   };
 }

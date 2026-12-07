@@ -42,6 +42,7 @@ export const ROUTE_PERMISSIONS: ReadonlyArray<readonly [method: string, path: st
 
   ["POST", "/library/songs/batch-delete", all("library.music.delete")],
   ["POST", "/library/songs/batch-category", all("library.music.edit")],
+  ["POST", "/library/songs/rescan-metadata", all("library.music.edit")],
   ["GET", "/library/songs/metadata-search", all("library.music.edit")],
   ["GET", "/library/songs", AUTH],
   ["GET", "/library/songs/:id/cover-art", AUTH],
@@ -141,6 +142,7 @@ export const ROUTE_PERMISSIONS: ReadonlyArray<readonly [method: string, path: st
 
   ["GET", "/status", all("system.view")],
   ["GET", "/status/monitor", AUTH],
+  ["GET", "/status/listeners", AUTH],
 
   // User management (users.routes.ts refines: only an ADMIN may touch ADMINs, change roles or grant
   // users.manage; others grant only keys they hold; no self-lockout; at least one active ADMIN remains).
@@ -150,6 +152,11 @@ export const ROUTE_PERMISSIONS: ReadonlyArray<readonly [method: string, path: st
   ["POST", "/users/:id/logout-everywhere", all("users.manage")],
 
   ["GET", "/audit", all("audit.view")],
+
+  // Monthly airplay report + listeners chart (v0.5.0, ADR-0021).
+  ["GET", "/reports/airplay", all("reports.view")],
+  ["GET", "/reports/airplay.csv", all("reports.view")],
+  ["GET", "/reports/listeners", all("reports.view")],
 
   // Presence (brief §3, amendment 9): every logged-in user, display only.
   ["GET", "/presence", AUTH],

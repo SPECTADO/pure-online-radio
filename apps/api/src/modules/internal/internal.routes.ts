@@ -15,6 +15,7 @@ import { isEpisodePlayed, resolvePodcastEpisodeForAir } from "../../lib/podcastE
 import { getPresignedGetUrl } from "../../lib/storage.js";
 import { proxyEpisodeAudio, signedEpisodeStreamUrl, verifyEpisodeStreamSignature } from "../podcasts/enclosureProxy.js";
 import { logger } from "../../logger.js";
+import { historySnapshot } from "./historySnapshot.js";
 import { incrementSongPlayCountAndFire } from "../../scheduler/scheduleRuleScheduler.js";
 import { ensureStreamSettings, toStreamSettingsDTO } from "../settings/streamSettings.js";
 import { ensureStationSettings } from "../settings/stationSettings.js";
@@ -226,8 +227,9 @@ async function claimNextQueueItem(): Promise<ClaimedItem | null> {
         startedAt: now,
         endedAt: new Date(now.getTime() + media.durationMs),
         durationMs: media.durationMs,
-        titleSnapshot: media.title,
-        artistSnapshot: next.song?.artist ?? next.podcastEpisode?.podcast.title ?? null,
+        // title/artist plus the rights snapshots for the airplay report and listenersAtStart
+        // (null until the listener collector registers -- see historySnapshot.ts).
+        ...historySnapshot(next, media.title),
       },
     });
 

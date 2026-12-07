@@ -2,6 +2,7 @@ import { Router } from "express";
 import { prisma } from "@spectado/database";
 import {
   HEARTBEAT_STALE_MS,
+  ListenerCountSchema,
   MonitorSnapshotResponseSchema,
   SystemStatusSchema,
   type CategoryLibraryStatsDTO,
@@ -17,6 +18,7 @@ import { getNatsUptimeSec, isNatsConnected } from "../../nats/client.js";
 import { getRedisUptimeSec, redis } from "../../redis/client.js";
 import { getLatestHeartbeat } from "./heartbeatCache.js";
 import { getMonitorState } from "./monitorCache.js";
+import { currentListeners } from "../listeners/listenerService.js";
 import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const statusRoutes = Router();
@@ -262,4 +264,13 @@ statusRoutes.get("/monitor", authOnly(), async (_req, res) => {
   };
   res.setHeader("Cache-Control", "no-store");
   res.json(MonitorSnapshotResponseSchema.parse(snapshot));
+});
+
+/**
+ * The live HLS listener count (v0.5.0, ADR-0020): distinct clients that fetched a playlist within the last 60 s.
+ * Auth-only like the panel's other header widgets; the panel loads it once, then follows `radio.control.listeners`.
+ */
+statusRoutes.get("/listeners", authOnly(), (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json(ListenerCountSchema.parse(currentListeners()));
 });

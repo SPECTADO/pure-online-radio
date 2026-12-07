@@ -5,6 +5,7 @@ import { evaluateAuditRetention } from "./auditRetention.js";
 import { evaluateClockWheelFill } from "./clockWheelEngine.js";
 import { SCHEDULER_TICK_MS } from "./constants.js";
 import { evaluateExternalStreams } from "./externalStreamScheduler.js";
+import { evaluateListenerSampleRetention } from "./listenerSampleRetention.js";
 import { evaluatePodcastRefresh } from "./podcastRefreshScheduler.js";
 import { evaluateScheduleRules } from "./scheduleRuleScheduler.js";
 
@@ -41,6 +42,8 @@ export function startScheduler(): NodeJS.Timeout {
   const podcastRefresh = nonOverlapping("podcast refresh", evaluatePodcastRefresh);
   // Hourly 90-day prune of the audit log (runs inside the tick, throttled by itself).
   const auditRetention = nonOverlapping("audit retention", evaluateAuditRetention);
+  // Hourly 25-month prune of the per-minute listener samples (v0.5.0, ADR-0020).
+  const listenerSampleRetention = nonOverlapping("listener sample retention", evaluateListenerSampleRetention);
   return setInterval(() => {
     const now = new Date();
     scheduleRules(now);
@@ -48,6 +51,7 @@ export function startScheduler(): NodeJS.Timeout {
     clockWheelFill(now);
     podcastRefresh(now);
     auditRetention(now);
+    listenerSampleRetention(now);
   }, SCHEDULER_TICK_MS);
 }
 

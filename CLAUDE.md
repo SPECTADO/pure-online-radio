@@ -31,6 +31,8 @@ mic", ADR-0018) are in. The live-mic contract still sends/accepts the legacy sin
 remove it in 0.5.0. A new panel action must be gated with the same key as its api route. A new api route must be registered with a
 guard from `apps/api/src/middleware/routeAccess.ts` and added to `apps/api/src/routePermissions.ts`, or the
 route-matrix test fails; writes behind `allow()`/`allowAny()` are audited automatically (`apps/api/src/lib/audit.ts`).
+v0.5.0 (reporting + listener counting, `docs/briefs/v0.5.0-reporting.md`; ADR-0020, ADR-0021) is released
+(verified by hand in the browser by the user).
 
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)

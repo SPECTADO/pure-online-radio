@@ -153,6 +153,8 @@ elements); browsers without it can only monitor on the system default output.
 - [Deployment](#deployment)
 - [Podcasts](#podcasts)
 - [Users and permissions](#users-and-permissions)
+- [Listener counting](#listener-counting)
+- [Reporting](#reporting)
 - [Configuration reference](#configuration-reference)
 - [NATS subject contract](#nats-subject-contract)
 - [Implementation status](#implementation-status)
@@ -360,6 +362,12 @@ erDiagram
         string coverArtKey
         string tags "array"
         boolean isActive
+        string composer
+        string lyricist
+        string publisher
+        string isrc
+        int year
+        datetime metadataScannedAt
         string createdById FK
     }
 
@@ -494,6 +502,7 @@ erDiagram
         string logoKey
         json links
         string timeFormat
+        string timeZone
         int queuePlanningHorizonMinutes
         float liveMusicVolume
         string updatedById FK
@@ -544,6 +553,19 @@ erDiagram
         int durationMs
         string titleSnapshot
         string artistSnapshot
+        string albumSnapshot
+        string composerSnapshot
+        string lyricistSnapshot
+        string publisherSnapshot
+        string isrcSnapshot
+        int listenersAtStart
+    }
+
+    ListenerSample {
+        string id PK
+        datetime at UK
+        int listeners
+        int peak
     }
 
     CommandAuditLog {
@@ -905,7 +927,8 @@ spec `docs/briefs/v0.4.0-multi-user.md`.
   `library.{music,jingles,ads,voicetracks}.{upload,edit,delete}`, `library.podcasts.{subscribe,edit,delete}`,
   `library.categories.manage`, `queue.manage`, `playout.control`, `scratchpad.play`, `scratchpad.edit`,
   `rules.manage`, `relays.manage`, `live.broadcast`, `live.manageOthers`, `settings.station`, `settings.stream`,
-  `system.view`, `users.manage`, `audit.view`.
+  `system.view`, `users.manage`, `audit.view`, `reports.view` (0.5.0: the airplay report; in the Admin and
+  Station manager templates; the 0.5.0 migration gives it to every MANAGER that holds `audit.view`).
 - **Reads are open** to every logged-in user (library, previews, queue, schedule, wheels, live-mic state,
   monitor), except `GET /settings/stream` (`settings.stream`) and `GET /status` (`system.view`).
 - **The route table.** Every route is registered with its guard as the first handler (`allow(...)`,
@@ -919,7 +942,7 @@ spec `docs/briefs/v0.4.0-multi-user.md`.
     `edit` (an edit-only user cannot swap the audio; cover art is an edit).
   - `POST /queue/jingle/play`: `queue.manage` fires any jingle, `scratchpad.play` only jingles on the scratch pad.
   - `PATCH /settings/station`: changed planning/default-mix fields need `rules.manage`, changed
-    name/description/links/logo/time format need `settings.station` (unchanged echoed values don't count).
+    name/description/links/logo/time format/time zone need `settings.station` (unchanged echoed values don't count).
   - Live mic: every write needs `live.broadcast`; replacing or stopping **someone else's** session also needs
     `live.manageOthers` (your own session, in any tab, needs only `live.broadcast`). Ownership comes from the api's
     own `sessionId → userId` map, filled when `POST /live-mic/session` issues the session, with the encoder-reported
@@ -935,6 +958,11 @@ spec `docs/briefs/v0.4.0-multi-user.md`.
 - **Upgrade from 0.3.x.** Every existing MANAGER was given every key except `users.manage`, `audit.view` and
   `settings.stream`; ADMINs need nothing. Tokens from before 0.4.0 carry no `sv` and are refused, so **everyone logs
   in once after the upgrade**.
+- **Upgrade to 0.5.0.** The migration gives the new `reports.view` only to existing MANAGER users that hold
+  `audit.view`; everyone else does not see Reports until an admin grants it in **Settings → Users**. Because the
+  Station manager template gained `reports.view`, a user created from the old template (without it) now shows as
+  **"Custom"** in the user dialog. Both are intended; applying the template again (or ticking `reports.view`) makes
+  them match.
 - **Lockout recovery.** Set `SEED_ADMIN_RESET_PASSWORD=true` for one start (deploy) or run the seed (dev, see
   Getting started): it resets the seeded admin's password, re-activates it, restores ADMIN and bumps its session
   version. Set it back to `false` afterwards.
@@ -982,7 +1010,7 @@ spec `docs/briefs/v0.4.0-multi-user.md`.
   `gateProps(allowed, key)` and the `RequirePermission` route element. The rules:
   - **Pages** the api refuses to read are hidden from the nav and replaced by a "No permission" panel if opened by
     URL: Stream Settings (`settings.stream`), System Status (`system.view`), Users (`users.manage`), Audit Log
-    (`audit.view`). A nav group with no visible entry disappears. Every other page stays readable.
+    (`audit.view`), Reports (`reports.view`). A nav group with no visible entry disappears. Every other page stays readable.
   - **Whole sections** the user can do nothing with are **hidden**: Quick Add (`queue.manage`), the podcast
     subscribe form (`library.podcasts.subscribe`), the voice-track recorder (`library.voicetracks.upload`), the
     category create forms incl. the inline one in the library dialogs (`library.categories.manage`), and the
@@ -1087,6 +1115,108 @@ Design and trade-offs: [ADR-0017](docs/adr/0017-presence-transport-http-heartbea
   chip (the sidebar's ON AIR box still shows it).
 - The panel loads `GET /presence` on start and after every NATS reconnect, and keeps the newest snapshot by `ts`.
 
+## Listener counting
+
+The top bar shows a headphone chip with the number of people listening; the airplay report (0.5.0) uses the same
+data per minute and per played item. Design and rejected alternatives:
+[ADR-0020](docs/adr/0020-listener-counting-via-caddy-playlist-log-file-tailed-by-the-api.md).
+
+- **Definition.** A *listener* is a distinct client (client IP + User-Agent) that fetched an HLS playlist
+  (`*.m3u8`, status 200/304) within the last 60 s. Every HLS player re-fetches its media playlist every segment
+  duration (a few seconds at most), so a playing client is never older than that; `master.m3u8` is fetched once per
+  session. This counts **all** HLS players — the public web player, VLC, apps, the panel's own Stream monitor — not
+  just the web player.
+- **Transport: a shared log file.** Caddy logs `.m3u8` requests (`log_name hls_listeners` in the `@m3u8` block) to a
+  named logger that appends one JSON line per request to `/var/log/listeners/playlists.log`, a rolling file
+  (≤ 1 MiB, one rolled backup, rolled at least every 10 min, response headers dropped) on the **`listener_log`
+  volume**: tmpfs (memory only, 16 MiB cap, never written to disk), mounted read-write on the webserver and read-only
+  on the api. The write is a local append, so a stopped, restarting, slow or recreated api never delays or fails a
+  playlist response (measured with the api stopped: playlists 200 in ~2 ms), and there is no address for Caddy to
+  resolve, so an api recreated onto a new IP keeps counting with no webserver restart. A network log writer was
+  rejected for exactly those two reasons: UDP resolved `api` once and silently lost every line after the api moved
+  to a new IP, and TCP blocks the request on a slow or vanished api (measured: every playlist request hung) — see
+  ADR-0020. Playlist requests therefore don't appear in the webserver's stdout access log; segments and everything
+  else still do.
+- **Collector** (`apps/api/src/modules/listeners/`). The api polls the file every second (`logTailer.ts`, like
+  `tail -F`): it starts at the file's **end** (older lines predate the process), follows a roll (drains the renamed
+  file, then reads the new one from its start), restarts at 0 after truncation, reads at most 4 MiB per poll and
+  drops lines over 64 KiB. It parses each line and keys the client as a truncated
+  `sha256(salt + client_ip + User-Agent)`. **IP addresses and User-Agents are never stored or logged by the api**
+  (the raw lines only live in Caddy's rolling tmpfs file, minutes at most while requests arrive); the salt is random,
+  lives only in memory and rotates every UTC day (a client spanning midnight is carried over to its new key, not
+  counted twice), so a key can't be linked across days or api restarts. At most 200 000 clients and 8 User-Agents per
+  client IP are tracked at once (see Known limits).
+- **Live count.** Every 10 s (aligned to :00/:10/…) the api reads the active count and publishes
+  `{listeners, at}` on `radio.control.listeners`; `GET /status/listeners` (any logged-in user) returns the same
+  shape computed on the spot. The panel loads it once (and after a NATS reconnect), then follows the subject
+  (`apps/control-panel/src/lib/listenerStore.ts`, `ListenerCountChip`).
+- **Minute samples.** On each minute boundary the api upserts a `ListenerSample {at (minute start, UTC), listeners,
+  peak}`: `listeners` = distinct clients seen during that minute, `peak` = the highest of that minute's 10-second
+  readings. Minutes with nobody listening are written as zeros, so a missing row means the api was down across that
+  minute boundary (a restart within a minute leaves an undercounted row instead, see Known limits). Samples older
+  than 25 months are deleted hourly by the api scheduler (`scheduler/listenerSampleRetention.ts`).
+- **History.** When the encoder claims the next item, the current count is stored in
+  `PlaybackHistoryEntry.listenersAtStart` (null when the collector isn't following the log file, e.g. the
+  `listener_log` volume isn't mounted or the webserver hasn't written it yet).
+- **Known limits.**
+  - **Reverse proxy / CDN in front of Caddy:** every request then comes from the proxy's address, so all listeners
+    with the same User-Agent collapse into one, unless Caddy's [`trusted_proxies`](https://caddyserver.com/docs/caddyfile/options#trusted-proxies)
+    is configured so `client_ip` is taken from `X-Forwarded-For` (see Troubleshooting).
+  - **NAT:** clients behind one public address with the same User-Agent (same browser on a shared office or home
+    network) count as one listener.
+  - **Api restart:** the state is in memory. After a restart the live count starts from zero and climbs back within
+    one playlist refresh (a few seconds). The minute the restart falls in is not a gap: the new process upserts that
+    minute's `ListenerSample` from only what it saw after starting, so the row exists but is **undercounted**
+    (`listeners` and `peak` too low). Only an api that is down across a whole minute boundary leaves missing rows.
+  - **Inflation by faked requests:** anyone can fetch a playlist with an invented User-Agent, so the count can be
+    inflated by clients faking requests. This is bounded: at most 8 distinct User-Agents are counted per client
+    IP (more from one address are ignored until some expire), and the total tracked set is capped at 200 000 — when
+    it is full, hits from new clients are dropped (never a scan per request, so a flood can't stall the api, whose
+    event loop also serves the encoder's queue claims). A flood from many addresses (e.g. a wide IPv6 range) can
+    still raise the count. Operators who need more can rate-limit `*.m3u8` per client at the edge (a CDN/proxy in
+    front, or a Caddy build with a rate-limit plugin; the stock image has none).
+  - **More than 8 players behind one address with different User-Agents** (a large office NAT) count as 8.
+  - **The panel's own Stream monitor counts as a listener**, as does any test client fetching playlists (one
+    `curl` of `master.m3u8` counts for 60 s).
+
+## Reporting
+
+**Reports** in the control panel (sidebar, above System Status) is the monthly airplay report for collecting
+societies, plus a listeners-over-time chart. It needs the **`reports.view`** permission (System group; in the
+Admin and Station manager templates) on the page and on all three api routes. Design and rejected alternatives:
+[ADR-0021](docs/adr/0021-airplay-report-history-snapshots-with-song-fallback-csv-station-time-zone.md).
+
+- **Month and time zone.** A month runs from local midnight on the 1st to local midnight on the 1st of the next
+  month in the **station time zone** (Settings → Station Settings → Display, `StationSettings.timeZone`), DST
+  included. A play belongs to the month it *started* in. Dates and times in the report are station-local. The page
+  defaults to the previous month.
+- **Kinds.** Checkboxes filter by kind (songs, jingles, ads, voice tracks, podcasts, external streams, live mic);
+  the default is songs only.
+- **Rights columns.** Title, artist, album, composer, lyricist, publisher and ISRC come from the snapshot taken
+  when the item aired; when a snapshot is empty and the song still exists, the song's current value is used (so
+  credits added later also show up for older plays). Year comes from the song. A deleted song keeps its snapshots.
+- **Plays view** — one row per play: Date, Time, Title, Artist, Album, Composer, Lyricist, Publisher, ISRC, Year,
+  Kind, Duration (played), Listeners at start, Avg listeners, Peak listeners. *Avg/peak listeners* come from the
+  per-minute listener samples overlapping the play: avg is the overlap-weighted mean of each minute's distinct
+  listeners, peak the highest minute peak; empty when no sample covers the play (the api wasn't running).
+- **Summary view** — one row per song (media item), or per title + artist once the song was deleted: the rights
+  columns, Kind, Plays, Total duration, Listeners at start (sum), Avg listeners per play (over plays with a known
+  count) and Peak listeners. Most-played first.
+- **Totals** above the table: plays, distinct songs (items), total duration, average listeners at start and
+  listener-hours (Σ avg listeners × played hours). The table shows the first 500 rows; the CSV has all of them.
+- **CSV** ("Download CSV", `GET /api/reports/airplay.csv?month=YYYY-MM&kinds=SONG,JINGLE&view=plays|summary`,
+  file `airplay-YYYY-MM-plays.csv` / `airplay-YYYY-MM-summary.csv`) is shaped for Excel with a Czech locale: UTF-8
+  with a BOM, `;` separator, CRLF, RFC 4180 quoting, the same English headers as the table, **decimal comma**
+  (`12,5`, no thousands separator), durations `h:mm:ss` (`0:03:25`), dates `YYYY-MM-DD`, times `HH:MM:SS`. Text cells
+  starting with `=`, `+`, `-` or `@` get a leading `'` so a crafted tag can't run as a formula. In other locales use
+  Excel's "Data → From Text/CSV" with `;` and `,` set explicitly.
+- **Listeners chart** — every station-local hour of the month: the mean of the minute samples' distinct listeners
+  and the hourly peak; hours without samples are gaps, not zeros (see [Listener counting](#listener-counting)).
+- **API** (all `reports.view`): `GET /reports/airplay?month=&kinds=&view=` (JSON: `rows` + `totals`, shapes in
+  `packages/shared-types/src/dto/reports.ts`), `GET /reports/airplay.csv` (same parameters) and
+  `GET /reports/listeners?month=` (`hours[]` with `avg`/`max`). Two queries per report, aggregation in memory
+  (`apps/api/src/modules/reports/`).
+
 ## Configuration reference
 
 Most environment variables are documented in `.env.example`. Compose only forwards the variables it lists per service, so optional
@@ -1122,7 +1252,7 @@ Defined once in `packages/shared-types/src/nats/subjects.ts` and enforced at the
 | ------------------------ | --------- | ------------------------------ | --------------------------------------------------------------------------------------------------------- |
 | `radio.encoder.cmd.*`    | api       | encoder                        | Commands: advance/skip, set mode, play/stop jingle, start/stop live mic + set music-duck volume, start/stop/cancel external relay |
 | `radio.encoder.status.*` | encoder   | api, control-panel (read-only) | Telemetry: now-playing (`durationEstimated: true` = no reliable end — every podcast episode, which plays to its natural EOF), queue-advanced, jingle/relay start-stop, `live.state` (every live-mic session as `sessions[]` — plus the deprecated single `session` for one release — and the music volume; also embedded in the heartbeat, whose `activeSlots.micSessions` counts the presenters on air), `live.levels` (who is talking: per-session `talking` flags, evaluated every 500 ms, sent on change only), `monitor` (the mix state for the panel's Realtime monitor: primary track/relay/silence, crossfade, jingle overlay, mic flag + music volume; sent on every change and again on every heartbeat tick; the api also caches the latest one for `GET /status/monitor`), errors, heartbeat, command acks |
-| `radio.control.*`        | api       | control-panel (read-only)      | API-originated broadcasts not sourced from the encoder: mode confirmation, queue-updated signal, alerts, `presence` (full snapshot of who is logged in to the panel — see [Presence](#presence-who-is-online)) |
+| `radio.control.*`        | api       | control-panel (read-only)      | API-originated broadcasts not sourced from the encoder: mode confirmation, queue-updated signal, alerts, `presence` (full snapshot of who is logged in to the panel — see [Presence](#presence-who-is-online)), `listeners` (`{listeners, at}`, the live HLS listener count, every 10 s — see [Listener counting](#listener-counting)) |
 
 The control panel's browser NATS credential is **subscribe-only** across the board — every command flows
 browser → authenticated HTTP → API → NATS, never browser → NATS directly, so every command is authorized and
@@ -1219,7 +1349,28 @@ phases below) and checked by hand in the browser.
   and what's deliberately not built (audio-fingerprint auto-identification via AcoustID/Chromaprint). The search
   spaces MusicBrainz requests ~1 s apart per api process, retries its frequent "busy" 503s (honouring
   `Retry-After`), drops placeholder artists ("Unknown Artist", "Various Artists", "Neznámý interpret", …) from the
-  query and falls back to a title-only search when title + artist finds nothing.
+  query and falls back to a title-only search when title + artist finds nothing. Applying a result also fills the
+  song's `year` when it is still empty.
+- **Song rights & credits (0.5.0, for the airplay report)** — `Song.composer`, `lyricist`, `publisher`, `isrc`,
+  `year`, read from the file's tags on upload (`apps/api/src/lib/audioMetadata.ts`, `mapRightsMetadata`):
+  composer ← `composers`, lyricist ← `lyricists` else `writers` (several names joined with "; "), publisher ←
+  `publishers` else `labels` (ID3 `TPUB` lands in `labels`), isrc ← first of `isrcs`, year ← `year`. Editable in
+  the song dialog's collapsible "Rights & credits" section. Replacing a song's audio file fills only fields that
+  are still empty. **Backfill of existing songs:** at every api start a one-shot job
+  (`modules/library/songMetadataBackfill.ts`) reads the tags of every song whose `metadataScannedAt` is null —
+  header only (`parseStream`, no cover art, no duration scan; the Garage stream is closed right after) — fills only
+  fields that are still null (one `COALESCE` update, so a manual edit is never overwritten) and stamps
+  `metadataScannedAt`; it logs `metadata backfill: filled rights metadata on N song(s)`. Later starts skip stamped
+  songs. A song whose object can't be read from storage stays unstamped and is retried next start; a file whose
+  tags can't be parsed is stamped. `POST /library/songs/rescan-metadata` (`library.music.edit`) re-reads every
+  song that still has an empty rights field, with the same only-fill-empty rule. It answers **202 `{started: true}`**
+  at once and runs in the background (a whole-library scan can take minutes); the counts are logged as
+  `metadata backfill (missing): filled rights metadata on N song(s)` with `{scanned, filled, failed}`. Scans run one
+  at a time: a rescan requested while another scan runs is queued after it (a second request while one is still
+  waiting joins it). In the song dialog only the rights fields you changed are sent, so a value the backfill filled
+  meanwhile is kept, and when you replace the audio file its tags fill the rights fields that are still empty and
+  that you did not edit. When a song is aired, `claimNextQueueItem` copies album and the rights fields into
+  `PlaybackHistoryEntry.*Snapshot` so history stays correct after later edits.
 - **Dashboard scratch pad** — a 2×5 grid of manager-assignable jingle shortcut buttons on the Dashboard (right
   panel), each triggering the same real jingle-overlay play as the quick search. Assignments are configured on the
   new Settings → Scratch Pad page and persist to a `ScratchPad` singleton row (`GET/PUT /settings/scratch-pad`,
@@ -1229,6 +1380,33 @@ phases below) and checked by hand in the browser.
 - **12h/24h clock format** — a station-wide display preference (`StationSettings.timeFormat`, Settings → Station
   Settings → Display), read via `useTimeFormat()` and applied everywhere a clock time is rendered (Dashboard,
   Queue, Schedule, Ads, External Streams, Separation Rules).
+- **Station time zone (0.5.0)** — `StationSettings.timeZone`, an IANA name (default `UTC`), edited in Settings →
+  Station Settings → Display (`settings.station`) with a one-click "Use browser time zone" fill. The api and the
+  panel validate it the same way (`isValidTimeZone` in `packages/shared-types/src/lib/timeZone.ts`: the runtime's
+  `Intl.DateTimeFormat` must accept it); an unknown name answers 400. The airplay report computes month
+  boundaries in this zone.
+- **Listener counting (0.5.0)** — Caddy's `.m3u8` access log written to a rolling file on the shared tmpfs
+  `listener_log` volume and tailed by the api's collector, salted-hash client
+  keys (no IPs/User-Agents stored), the live count on `GET /status/listeners` and `radio.control.listeners` every
+  10 s, the TopBar headphone chip, per-minute `ListenerSample` rows (distinct + peak, pruned after 25 months) and
+  `PlaybackHistoryEntry.listenersAtStart` — see [Listener counting](#listener-counting). Verified by tests
+  (`apps/api/src/modules/listeners/*.test.ts`: log parsing incl. malformed lines and non-playlist paths, dedupe,
+  60 s expiry, the per-IP User-Agent cap, the full-set drop without a per-hit scan, midnight salt rotation, minute
+  rollover + peak, the upsert, lines appended to a real log file, listenersAtStart; `logTailer.test.ts`: start at
+  the end, partial lines, a late file, roll, truncation, the per-poll budget, over-long lines,
+  the prune; panel `listenerStore.test.ts`) and on the dev stack (three curl clients with distinct User-Agents → 3,
+  back to 0 about 60 s after they stopped, one `ListenerSample` per minute, `listenersAtStart` on claimed items,
+  playlists still 200 in ~2 ms with the api stopped, and the count kept at 2 after the api was recreated onto a
+  new IP without restarting the webserver). The airplay
+  report reads this data (see the next entry).
+- **Airplay report (0.5.0)** — the Reports page (`reports.view`): month (station time zone, DST-correct), kind
+  filter, plays/summary views with the rights columns (snapshot first, the song's current value as fallback),
+  totals, listener avg/peak per play from the minute samples, the Czech-Excel CSV download and the hourly listeners
+  chart — see [Reporting](#reporting) and ADR-0021. Verified by tests (`apps/api/src/modules/reports/*.test.ts`:
+  snapshot fallback, deleted songs, summary grouping, Europe/Prague March/October and UTC month boundaries, avg/peak
+  window maths, CSV quoting and the injection guard; the route matrix; panel `ReportsPage.test.tsx`: gating and the
+  default month) and on the dev stack (December 2026: 1415 song plays / 8 distinct songs / total duration equal to
+  the `PlaybackHistoryEntry` table, CSV rows = plays + header, BOM/`;`/CRLF, 401 without a session).
 - **Schedule** (`ScheduleRule`/`ScheduleRuleItem`) — manager-defined blocks of one or more songs/jingles/ads,
   triggered by a specific date/time, a weekly day+time, a recurring interval (optionally within a daily window), or
   every N songs played, each with an `ASAP` (finish the current item first) or `AT_TIME` (interrupt immediately)
@@ -2130,6 +2308,23 @@ podcast was deactivated. Manual adds and schedule rules are refused, and pending
 encoder claims them. Deleting a podcast returns `409` while a clock-wheel step, a schedule rule or a pending queue item
 still uses it. Delete is a soft delete, so history keeps its rows, and adding the same feed URL again restores it with
 the same id.
+
+**The listener count looks too low (stuck at 1–2) behind a reverse proxy, CDN or tunnel.** Caddy keys listeners on
+the address it sees; behind another proxy that is the proxy's address, so everyone with the same browser collapses
+into one listener. Tell Caddy to trust the proxy so `client_ip` comes from `X-Forwarded-For`: add a global
+`servers { trusted_proxies static <proxy CIDR> }` block to `apps/webserver/Caddyfile` (for the published image, mount
+your edited copy over `/etc/caddy/Caddyfile`). Only trust addresses you control — a trusted proxy lets clients
+choose their own `client_ip`. The opposite symptom (a count that looks too high) is usually test clients or the
+panel's own Stream monitor, which count too; any client counts for 60 s after its last playlist fetch.
+
+**The listener count stays at 0 although the stream plays.** Check that the api logged `[listeners] following
+Caddy's playlist log` (it logs `playlist log not found yet` while the file is missing, and `listenersAtStart` stays
+null meanwhile), that both the webserver and the api mount the `listener_log` volume at `/var/log/listeners`
+(`docker compose exec api ls -l /var/log/listeners` shows `playlists.log` growing while someone listens), and that
+the `log hls_listeners` block in the Caddyfile still comes **before** the plain stdout `log` — Caddy makes the last
+`log` block the default logger. Playlist requests not showing in `docker compose logs webserver` is expected: they go
+to the listener log file. (Before 0.5.0 shipped, the transport was UDP to `api:5140`, which silently stopped counting
+when the api was recreated onto a new IP; the file transport has no address to go stale — ADR-0020.)
 
 ## Releases
 

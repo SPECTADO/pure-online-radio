@@ -8,6 +8,7 @@ import { Modal } from "./Modal";
 import { CategoryPicker } from "./CategoryPicker";
 import { WaveformEditor } from "./WaveformEditor";
 import { gateProps, useCan } from "../lib/permissions";
+import { changedRightsFields, rightsFormValues } from "../lib/songRights";
 
 const DEFAULT_MIX_DURATIONS_MS = { defaultMixInDurationMs: 5000, defaultMixOutDurationMs: 5000 };
 
@@ -21,6 +22,15 @@ export function SongEditModal({ song, onClose }: { song: SongDTO; onClose: () =>
   const [title, setTitle] = useState(song.title);
   const [artist, setArtist] = useState(song.artist);
   const [album, setAlbum] = useState(song.album ?? "");
+  // Rights & credits (v0.5.0 airplay report).
+  const [composer, setComposer] = useState(song.composer ?? "");
+  const [lyricist, setLyricist] = useState(song.lyricist ?? "");
+  const [publisher, setPublisher] = useState(song.publisher ?? "");
+  const [isrc, setIsrc] = useState(song.isrc ?? "");
+  const [year, setYear] = useState(song.year === null ? "" : String(song.year));
+  // What the server holds for the rights fields; only fields that differ from it are sent on save.
+  const [rightsBaseline, setRightsBaseline] = useState(() => rightsFormValues(song));
+  const hasRights = !!(song.composer || song.lyricist || song.publisher || song.isrc || song.year !== null);
   const [tags, setTags] = useState(song.tags.join(", "));
   const [categoryIds, setCategoryIds] = useState(song.categories.map((c) => c.id));
   const [isActive, setIsActive] = useState(song.isActive);
@@ -70,6 +80,8 @@ export function SongEditModal({ song, onClose }: { song: SongDTO; onClose: () =>
       setTitle(updated.title);
       setArtist(updated.artist);
       setAlbum(updated.album ?? "");
+      setYear(updated.year === null ? "" : String(updated.year));
+      setRightsBaseline(rightsFormValues(updated));
       setSearchResults(null);
       queryClient.invalidateQueries({ queryKey: ["library", "songs"] });
       showToast("success", `Applied metadata for "${updated.title}"`);
@@ -103,11 +115,20 @@ export function SongEditModal({ song, onClose }: { song: SongDTO; onClose: () =>
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    if (year.trim() !== "" && !/^\d{4}$/.test(year.trim())) {
+      setError("Year must be a four-digit year, e.g. 1998");
+      return;
+    }
 
     const formData = new FormData();
     formData.set("title", title.trim());
     formData.set("artist", artist.trim());
     formData.set("album", album.trim());
+    // Only the rights fields the user changed: a stale form must not wipe values the metadata backfill filled
+    // meanwhile, and on an audio replace the new file's tags fill the untouched empty ones (server side).
+    for (const [field, value] of changedRightsFields(rightsBaseline, { composer, lyricist, publisher, isrc, year })) {
+      formData.set(field, value);
+    }
     formData.set("categoryIds", JSON.stringify(categoryIds));
     formData.set(
       "tags",
@@ -199,6 +220,66 @@ export function SongEditModal({ song, onClose }: { song: SongDTO; onClose: () =>
             </ul>
           )}
         </div>
+
+        <details open={hasRights} className="group rounded-md border border-slate-200 p-3">
+          <summary className="cursor-pointer select-none text-sm font-medium text-slate-700">
+            Rights &amp; credits
+            <span className="ml-2 text-xs font-normal text-slate-500">
+              composer, lyricist, publisher, ISRC, year (used by the airplay report)
+            </span>
+          </summary>
+          <div className="mt-3 grid grid-cols-2 gap-4">
+            <label>
+              <span className={labelClass}>Composer</span>
+              <input
+                type="text"
+                value={composer}
+                onChange={(e) => setComposer(e.target.value)}
+                placeholder="Several names: separate with ;"
+                className={inputClass}
+              />
+            </label>
+            <label>
+              <span className={labelClass}>Lyricist</span>
+              <input
+                type="text"
+                value={lyricist}
+                onChange={(e) => setLyricist(e.target.value)}
+                placeholder="Several names: separate with ;"
+                className={inputClass}
+              />
+            </label>
+            <label>
+              <span className={labelClass}>Publisher</span>
+              <input type="text" value={publisher} onChange={(e) => setPublisher(e.target.value)} className={inputClass} />
+            </label>
+            <div className="grid grid-cols-2 gap-4">
+              <label>
+                <span className={labelClass}>ISRC</span>
+                <input
+                  type="text"
+                  value={isrc}
+                  onChange={(e) => setIsrc(e.target.value)}
+                  placeholder="CZA011800123"
+                  maxLength={32}
+                  className={inputClass}
+                />
+              </label>
+              <label>
+                <span className={labelClass}>Year</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={year}
+                  onChange={(e) => setYear(e.target.value)}
+                  placeholder="1998"
+                  maxLength={4}
+                  className={inputClass}
+                />
+              </label>
+            </div>
+          </div>
+        </details>
 
         <label>
           <span className={labelClass}>Tags (comma-separated)</span>

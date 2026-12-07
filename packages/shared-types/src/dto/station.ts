@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidTimeZone } from "../lib/timeZone.js";
 
 export const StationLinkPlatformSchema = z.enum([
   "WEBSITE",
@@ -23,6 +24,9 @@ export type StationLinkDTO = z.infer<typeof StationLinkSchema>;
 export const TimeFormatSchema = z.enum(["12h", "24h"]);
 export type TimeFormat = z.infer<typeof TimeFormatSchema>;
 
+/** IANA time zone name ("Europe/Prague", "UTC"), validated against the runtime's ICU data. */
+export const TimeZoneSchema = z.string().refine(isValidTimeZone, { message: "unknown IANA time zone" });
+
 export const StationSettingsSchema = z.object({
   name: z.string(),
   description: z.string().nullable(),
@@ -33,6 +37,8 @@ export const StationSettingsSchema = z.object({
   // Station-wide display preference (not per-manager) -- read by every clock
   // time shown in the control panel, e.g. lib/format.ts's formatTimeOfDay.
   timeFormat: TimeFormatSchema,
+  // Station time zone (IANA). The airplay report's month boundaries are computed in it (v0.5.0).
+  timeZone: z.string(),
   // How far ahead the clock-wheel fill engine keeps the queue planned -- see
   // apps/api/src/scheduler/clockWheelEngine.ts.
   queuePlanningHorizonMinutes: z.number().int().positive(),
@@ -51,6 +57,7 @@ export const UpdateStationSettingsRequestSchema = z.object({
   links: z.array(StationLinkSchema),
   removeLogo: z.boolean().optional(),
   timeFormat: TimeFormatSchema.default("12h"),
+  timeZone: TimeZoneSchema.default("UTC"),
   queuePlanningHorizonMinutes: z.coerce.number().int().positive().default(240),
   defaultMixInDurationMs: z.coerce.number().int().nonnegative().default(5000),
   defaultMixOutDurationMs: z.coerce.number().int().nonnegative().default(5000),

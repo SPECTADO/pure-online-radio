@@ -6,6 +6,7 @@ import { usePopover } from "../lib/usePopover";
 import { ApiError } from "../lib/apiClient";
 import { ChangePasswordModal } from "./ChangePasswordModal";
 import { EncoderStatusBadge } from "./EncoderStatusBadge";
+import { ListenerCountChip } from "./ListenerCountChip";
 import { MonitorControl } from "./MonitorControl";
 import { PresenceIndicator } from "./PresenceIndicator";
 
@@ -41,6 +42,7 @@ export function TopBar() {
         <MonitorControl />
       </div>
       <div className="flex items-center gap-4">
+        <ListenerCountChip />
         <PresenceIndicator />
         <EncoderStatusBadge />
         {user && (

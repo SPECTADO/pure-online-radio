@@ -1,0 +1,181 @@
+/**
+ * The listener sampler and its wiring (brief §2, ADR-0020): the minute rollover (one ListenerSample upsert per
+ * finished minute, distinct clients + peak of the 10-second readings), the `radio.control.listeners` publish, a
+ * real log file line reaching the collector, listenersAtStart on the claimed history row, and the 25-month prune.
+ */
+import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const db = vi.hoisted(() => ({
+  upserts: [] as Array<{ where: { at: Date }; create: { at: Date; listeners: number; peak: number }; update: unknown }>,
+  deleteMany: [] as Array<{ where: { at: { lt: Date } } }>,
+}));
+const published = vi.hoisted(() => [] as Array<{ subject: string; payload: unknown }>);
+
+vi.mock("@spectado/database", () => ({
+  prisma: {
+    listenerSample: {
+      upsert: vi.fn(async (args: (typeof db.upserts)[number]) => {
+        db.upserts.push(args);
+        return args.create;
+      }),
+      deleteMany: vi.fn(async (args: (typeof db.deleteMany)[number]) => {
+        db.deleteMany.push(args);
+        return { count: 0 };
+      }),
+    },
+  },
+}));
+vi.mock("../../logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
+vi.mock("../../nats/client.js", () => ({
+  isNatsConnected: () => true,
+  publish: (subject: string, schema: { parse: (v: unknown) => unknown }, payload: unknown) => {
+    published.push({ subject, payload: schema.parse(payload) });
+  },
+}));
+
+const { NATS_SUBJECTS, LISTENER_SAMPLE_RETENTION_MONTHS } = await import("@spectado/shared-types");
+const { ListenerTracker } = await import("./listenerCollector.js");
+const { ListenerSampler } = await import("./listenerSampler.js");
+const service = await import("./listenerService.js");
+const { historySnapshot } = await import("../internal/historySnapshot.js");
+const retention = await import("../../scheduler/listenerSampleRetention.js");
+
+function logLine(clientIp: string, userAgent: string, uri = "/high/stream.m3u8", status = 200): string {
+  return JSON.stringify({ request: { client_ip: clientIp, uri, headers: { "User-Agent": [userAgent] } }, status });
+}
+const hit = (clientIp: string, userAgent = "hls.js") => ({ clientIp, userAgent });
+
+const MINUTE = Date.UTC(2026, 11, 7, 12, 0, 0);
+
+beforeEach(() => {
+  db.upserts.length = 0;
+  db.deleteMany.length = 0;
+  published.length = 0;
+  service.resetListenerState();
+});
+afterEach(() => service.stopListenerCollector());
+
+describe("ListenerSampler", () => {
+  it("the peak is the highest 10-second reading of the minute; distinct counts everyone seen in it", () => {
+    const tracker = new ListenerTracker();
+    const sampler = new ListenerSampler(tracker);
+    // 12:00:00 one client, 12:00:20 three.
+    tracker.record(hit("a"), MINUTE);
+    expect(sampler.tick(MINUTE).listeners).toBe(1);
+    tracker.record(hit("b"), MINUTE + 15_000);
+    tracker.record(hit("c"), MINUTE + 18_000);
+    expect(sampler.tick(MINUTE + 20_000).listeners).toBe(3);
+    expect(sampler.tick(MINUTE + 50_000).finished).toEqual([]);
+
+    // 12:01:10: "a" expired (last seen 12:00:00), b and c still in the window, d new.
+    tracker.record(hit("d"), MINUTE + 65_000);
+    const reading = sampler.tick(MINUTE + 70_000);
+    expect(reading.listeners).toBe(3);
+    expect(reading.finished).toEqual([{ at: new Date(MINUTE), listeners: 3, peak: 3 }]);
+    // Closed once only.
+    expect(sampler.tick(MINUTE + 80_000).finished).toEqual([]);
+
+    // Nobody for a while: the next minute closes with its own distinct set and peak, then zero minutes follow.
+    const next = sampler.tick(MINUTE + 120_000);
+    expect(next.finished).toEqual([{ at: new Date(MINUTE + 60_000), listeners: 1, peak: 3 }]);
+    expect(next.listeners).toBe(1); // d, seen at 12:01:05
+    const later = sampler.tick(MINUTE + 180_000);
+    expect(later.listeners).toBe(0);
+    expect(later.finished).toEqual([{ at: new Date(MINUTE + 120_000), listeners: 0, peak: 1 }]);
+  });
+
+  it("a skipped minute (no tick in it) is still closed from its distinct set", () => {
+    const tracker = new ListenerTracker();
+    const sampler = new ListenerSampler(tracker);
+    sampler.tick(MINUTE);
+    tracker.record(hit("a"), MINUTE + 61_000);
+    const reading = sampler.tick(MINUTE + 125_000);
+    expect(reading.finished).toEqual([
+      { at: new Date(MINUTE), listeners: 0, peak: 0 },
+      { at: new Date(MINUTE + 60_000), listeners: 1, peak: 0 },
+    ]);
+  });
+});
+
+describe("listener service", () => {
+  it("each tick publishes {listeners, at}; the minute rollover upserts one ListenerSample", async () => {
+    service.ingestLines(`${logLine("1.1.1.1", "A")}\n${logLine("2.2.2.2", "B")}\n`, MINUTE + 1000);
+    service.ingestLines(logLine("1.1.1.1", "A"), MINUTE + 3000); // same client again
+    service.ingestLines(logLine("3.3.3.3", "C", "/high/segment_1.ts"), MINUTE + 3000); // not a playlist
+    service.ingestLines(logLine("4.4.4.4", "D", "/high/stream.m3u8", 404), MINUTE + 3000); // error
+    service.ingestLines("garbage\n{", MINUTE + 3000);
+    await service.listenerTick(MINUTE + 10_000);
+    expect(published).toEqual([
+      { subject: NATS_SUBJECTS.control.listeners, payload: { listeners: 2, at: new Date(MINUTE + 10_000).toISOString() } },
+    ]);
+    expect(db.upserts).toEqual([]);
+
+    await service.listenerTick(MINUTE + 60_000);
+    expect(db.upserts).toEqual([
+      {
+        where: { at: new Date(MINUTE) },
+        create: { at: new Date(MINUTE), listeners: 2, peak: 2 },
+        update: { listeners: 2, peak: 2 },
+      },
+    ]);
+    expect(service.currentListeners(MINUTE + 63_000)).toEqual({ listeners: 0, at: new Date(MINUTE + 63_000).toISOString() });
+  });
+
+  it("lines appended to the playlist log file are counted, and the claimed history row gets listenersAtStart", async () => {
+    // Not collecting: unknown, not zero.
+    expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBeNull();
+
+    const dir = await mkdtemp(join(tmpdir(), "listeners-"));
+    try {
+      const file = join(dir, "playlists.log");
+      // A line from before the api started is history: skipped.
+      await writeFile(file, `${logLine("9.9.9.9", "Old")}\n`);
+      await service.startListenerCollector(file, 20);
+      expect(service.currentListeners().listeners).toBe(0);
+      expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBe(0);
+
+      await appendFile(file, `${logLine("1.1.1.1", "A")}\n${logLine("2.2.2.2", "B")}\n`);
+      await vi.waitFor(() => expect(service.currentListeners().listeners).toBe(2));
+      expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBe(2);
+
+      service.stopListenerCollector();
+      expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a missing log file leaves listenersAtStart null until it appears", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "listeners-"));
+    try {
+      const file = join(dir, "playlists.log");
+      await service.startListenerCollector(file, 20);
+      expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBeNull();
+      await writeFile(file, `${logLine("1.1.1.1", "A")}\n`);
+      await vi.waitFor(() => expect(service.currentListeners().listeners).toBe(1));
+      expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBe(1);
+    } finally {
+      service.stopListenerCollector();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("listener sample retention", () => {
+  beforeEach(() => retention.resetListenerSampleRetentionClock());
+
+  it("deletes samples older than 25 months, at most once an hour", async () => {
+    const now = new Date("2026-12-07T10:00:00.000Z");
+    await retention.evaluateListenerSampleRetention(now);
+    expect(LISTENER_SAMPLE_RETENTION_MONTHS).toBe(25);
+    expect(db.deleteMany).toEqual([{ where: { at: { lt: new Date("2024-11-07T10:00:00.000Z") } } }]);
+
+    await retention.evaluateListenerSampleRetention(new Date(now.getTime() + 30 * 60_000));
+    expect(db.deleteMany).toHaveLength(1);
+    await retention.evaluateListenerSampleRetention(new Date(now.getTime() + 60 * 60_000));
+    expect(db.deleteMany).toHaveLength(2);
+  });
+});

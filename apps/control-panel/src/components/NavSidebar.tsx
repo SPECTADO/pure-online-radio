@@ -27,8 +27,11 @@ const NAV_TOP: NavLeaf[] = [
   { to: "/queue", label: "Queue" },
 ];
 
-// Rendered after NAV_GROUPS -- always the last entry in the sidebar.
-const NAV_BOTTOM: NavLeaf[] = [{ to: "/system-status", label: "System Status", requires: "system.view" }];
+// Rendered after NAV_GROUPS -- always the last entries in the sidebar.
+const NAV_BOTTOM: NavLeaf[] = [
+  { to: "/reports", label: "Reports", requires: "reports.view" },
+  { to: "/system-status", label: "System Status", requires: "system.view" },
+];
 
 const NAV_GROUPS: NavGroup[] = [
   {

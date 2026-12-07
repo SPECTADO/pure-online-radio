@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { CategorySchema } from "./category.js";
 
+/** Release year as stored on Song.year. */
+export const SongYearSchema = z.number().int().min(1000).max(9999);
+
 export const SongSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -22,6 +25,13 @@ export const SongSchema = z.object({
   mixInDurationMs: z.number().int().nonnegative().nullable(),
   mixOutPointMs: z.number().int().nonnegative().nullable(),
   mixOutDurationMs: z.number().int().nonnegative().nullable(),
+  // Rights & credits for the airplay report (v0.5.0). From the file's tags on upload / by the metadata
+  // backfill; editable. composer/lyricist hold several names joined with "; ".
+  composer: z.string().nullable(),
+  lyricist: z.string().nullable(),
+  publisher: z.string().nullable(),
+  isrc: z.string().nullable(),
+  year: z.number().int().nullable(),
 });
 export type SongDTO = z.infer<typeof SongSchema>;
 
@@ -55,5 +65,26 @@ export const UpdateSongRequestSchema = z.object({
   mixInDurationMs: z.number().int().nonnegative().nullable().optional(),
   mixOutPointMs: z.number().int().nonnegative().nullable().optional(),
   mixOutDurationMs: z.number().int().nonnegative().nullable().optional(),
+  // Rights & credits -- explicit null clears the field; omitted leaves it alone.
+  composer: z.string().trim().max(500).nullable().optional(),
+  lyricist: z.string().trim().max(500).nullable().optional(),
+  publisher: z.string().trim().max(500).nullable().optional(),
+  isrc: z.string().trim().max(32).nullable().optional(),
+  year: SongYearSchema.nullable().optional(),
 });
 export type UpdateSongRequestDTO = z.infer<typeof UpdateSongRequestSchema>;
+
+/** Counts of one run of the idempotent rights-metadata backfill (logged by the api when a run ends). */
+export const SongMetadataRescanResultSchema = z.object({
+  /** Songs whose file was parsed in this run. */
+  scanned: z.number().int().nonnegative(),
+  /** Songs where at least one empty field was filled from the tags. */
+  filled: z.number().int().nonnegative(),
+  /** Songs whose object could not be read or parsed (left unstamped, retried next run). */
+  failed: z.number().int().nonnegative(),
+});
+export type SongMetadataRescanResultDTO = z.infer<typeof SongMetadataRescanResultSchema>;
+
+/** Response (202) of `POST /library/songs/rescan-metadata`: the run was queued; its counts go to the api log. */
+export const SongMetadataRescanStartedSchema = z.object({ started: z.literal(true) });
+export type SongMetadataRescanStartedDTO = z.infer<typeof SongMetadataRescanStartedSchema>;

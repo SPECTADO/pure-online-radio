@@ -15,6 +15,7 @@ export function toStationSettingsDTO(row: {
   logoKey: string | null;
   links: unknown;
   timeFormat: string;
+  timeZone: string;
   queuePlanningHorizonMinutes: number;
   defaultMixInDurationMs: number;
   defaultMixOutDurationMs: number;
@@ -26,6 +27,7 @@ export function toStationSettingsDTO(row: {
     logoUrl: row.logoKey ? "/public/station/logo" : null,
     links: (row.links as StationLinkDTO[] | null) ?? [],
     timeFormat: row.timeFormat === "24h" ? "24h" : "12h",
+    timeZone: row.timeZone,
     queuePlanningHorizonMinutes: row.queuePlanningHorizonMinutes,
     defaultMixInDurationMs: row.defaultMixInDurationMs,
     defaultMixOutDurationMs: row.defaultMixOutDurationMs,

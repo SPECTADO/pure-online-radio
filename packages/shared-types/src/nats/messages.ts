@@ -2,6 +2,7 @@ import { z } from "zod";
 import { PlaybackModeSchema } from "../dto/common.js";
 import { NowPlayingSchema } from "../dto/now-playing.js";
 import { PresenceSnapshotSchema } from "../dto/presence.js";
+import { ListenerCountSchema } from "../dto/listeners.js";
 import { LiveSessionStateSchema } from "../live-mic/protocol.js";
 
 /** Every command/status/control payload agreed on by api <-> encoder <-> control-panel. */
@@ -281,3 +282,8 @@ export type AlertBroadcast = z.infer<typeof AlertBroadcastSchema>;
 // every change (join, leave/expiry, Mic ready, a user's abilities or name).
 export const PresenceControlBroadcastSchema = PresenceSnapshotSchema;
 export type PresenceControlBroadcast = z.infer<typeof PresenceControlBroadcastSchema>;
+
+// `radio.control.listeners` -- the api's live HLS listener count (same shape as GET /status/listeners), published
+// every LISTENER_READING_INTERVAL_MS (10 s) whether or not it changed. See dto/listeners.ts and ADR-0020.
+export const ListenersControlBroadcastSchema = ListenerCountSchema;
+export type ListenersControlBroadcast = z.infer<typeof ListenersControlBroadcastSchema>;
