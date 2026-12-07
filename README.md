@@ -1147,15 +1147,21 @@ The project started as an infrastructure-first scaffold; every feature below has
     meter with clip indicator, **Mic ready** (keeps the mic open and warm between broadcasts, see *Browser* above;
     the meter runs while ready), **Test microphone** (meter only, no session), device picker that never prompts on page
     load (`enumerateDevices` + `devicechange`, falls back to the default input when the saved one vanished, locked
-    on air), and the encoder-reported buffer/underrun stats. Mic capture needs a secure context (HTTPS or
-    `localhost`); the panel checks this before creating a session.
+    on air), and the encoder-reported buffer/underrun stats. On the Dashboard, ON AIR, Mic ready, the level meter,
+    the on-air banner and the warnings are always visible; the mic settings (device, mic volume, voice processing,
+    music-under-mic volume, Test microphone) sit in a **Mic settings** block that is collapsed by default and, while
+    closed, shows a one-line summary ("<device or System default> · Mic 120% · Music 30% · Voice processing on").
+    Open/closed is remembered per browser (`spectado.liveMic.settingsOpen`, `lib/audio/micPreferences.ts`). "Hear
+    my mic" is in the header Monitor, not here. Mic capture needs a secure context (HTTPS or `localhost`); the panel
+    checks this before creating a session.
   - *Tests*: vitest suites cover the protocol (constants, schemas, magic check), the decoder (with the real `ffmpeg`
     binary for the filter, on mono and stereo fixtures generated at test time, and with a fake process for the
     lifecycle), the playout buffer (hold, underrun, trim, splice, end; 2 s and 250 ms chunks, clock drift), the mic
     source (including its playout lag), the controller, the queue's wait for the mic tail, the websocket
     server (real `ws` client on an ephemeral port), the command router, the api mirror/routes, and in the panel the
     link, the audio engine (fake `AudioContext`, Safari capture warm-up, holds), the live-mic store's Mic ready /
-    countdown state machine (`liveMicStore.test.ts`) and the limiter worklet.
+    countdown state machine (`liveMicStore.test.ts`), the mic-settings summary and its remembered open/closed
+    state (`micPreferences.test.ts`) and the limiter worklet.
   - *Measured end-to-end (2026-12-06, dev stack on Docker Desktop for macOS, headless Chrome 158 with a fake-mic
     WAV, real CDP clicks on the panel at `:8000/manage/`, music volume 0 while the mic plays).* Method: the WAV is a
     60 s loop of a 1 kHz tone at -12 dBFS (10 s steady, then 0.4 s on / 0.6 s off); a hook in the page timestamps the
