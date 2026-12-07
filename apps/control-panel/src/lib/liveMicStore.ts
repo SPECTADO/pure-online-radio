@@ -12,7 +12,9 @@
  *    and `error`.
  *
  * Go-live order: microphone and audio graph first (permission/device errors surface before any server state exists),
- * then POST /live-mic/session, then the websocket hello/ready (the link starts its MediaRecorder only after `ready`).
+ * then -- in Safari, for a capture opened less than WEBKIT_CAPTURE_WARMUP_MS ago -- the capture's warm-up (its first
+ * seconds are far too quiet; `warmingUp`), then POST /live-mic/session, then the websocket hello/ready (the link
+ * starts its MediaRecorder only after `ready`).
  * Every await in that chain is followed by a cancellation check, so a stop issued mid-start can never leave a
  * capture hold, socket or server session behind.
  *
@@ -40,6 +42,7 @@ import { ApiError, apiClient, apiUrl } from "./apiClient";
 import { natsClient } from "./natsClient";
 import { notifyAudioPermissionGranted } from "./useAudioInputDevices";
 import { getBroadcastEngine, type BroadcastAudioEngine } from "./audio/broadcastAudioEngine";
+import { waitForCaptureWarmup } from "./audio/captureConstraints";
 import {
   MIC_GAIN_MAX,
   loadMicPreferences,
@@ -94,6 +97,8 @@ interface LiveMicStoreState {
   inputMuted: boolean;
   /** The AudioContext is not running (tab suspended/interrupted) so no audio is being captured. */
   captureSuspended: boolean;
+  /** Going live waits for a fresh capture's warm-up (Safari; see waitForCaptureWarmup). */
+  warmingUp: boolean;
   /** Container/codec the local broadcast records (set while connecting/broadcasting). */
   format: LiveMicFormat | null;
   /** Persisted preferences. */
@@ -161,7 +166,14 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     if (clipTimer) clearTimeout(clipTimer);
     if (weakTimer) clearTimeout(weakTimer);
     clipTimer = weakTimer = null;
-    set({ levelDb: LIVE_MIC_LEVEL_FLOOR_DB, clipping: false, weakConnection: false, inputMuted: false, captureSuspended: false });
+    set({
+      levelDb: LIVE_MIC_LEVEL_FLOOR_DB,
+      clipping: false,
+      weakConnection: false,
+      inputMuted: false,
+      captureSuspended: false,
+      warmingUp: false,
+    });
   }
 
   /** The limiter worklet's pre-limit peak, ~15 times per second (it already does the meter's peak-hold). */
@@ -410,6 +422,9 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
         throw new Error(AUDIO_SUSPENDED_ERROR);
       }
       if (cancelled()) return;
+      // Safari: a capture opened just now is ~25-30 dB too quiet for its first ~4.9 s. Waiting here (before any
+      // session exists) keeps that quiet start -- and the AudioContext stalls that come with its end -- off the air.
+      if (!(await waitForCaptureWarmup(engine, cancelled, (warmingUp) => set({ warmingUp })))) return;
 
       set({ phase: "connecting", format: picked.format });
       session = await apiClient.post<LiveMicSessionDTO>(
@@ -545,6 +560,7 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
     weakConnection: false,
     inputMuted: false,
     captureSuspended: false,
+    warmingUp: false,
     format: null,
     ...loadMicPreferences(),
     musicVolume: LIVE_MIC_DEFAULT_MUSIC_VOLUME,

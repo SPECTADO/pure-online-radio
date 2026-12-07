@@ -285,7 +285,7 @@ describe("LiveMicController", () => {
     // session out within one frame, losing the last ~180 ms of what the presenter said before stopping.
     await controller.handleLiveStart(startCommand());
     controller.attach("sess-1", "opus-webm");
-    controller.audio("sess-1", chunk(3_000)); // a normal tail: up to one 2 s chunk on top of the hold, < 3.5 s
+    controller.audio("sess-1", chunk(1_500)); // a normal tail: one 250 ms chunk on top of the hold (+ jitter), < 2 s
     const old = [...mixer.sources][0]!;
     vi.advanceTimersByTime(600);
     expect(old.getFrame()).not.toBeNull();
@@ -312,7 +312,7 @@ describe("LiveMicController", () => {
       }
     }
     expect(newStarted).toBe(true);
-    expect(oldFrames).toBe(150);
+    expect(oldFrames).toBe(75);
     await flushMicrotasks();
     expect(mixer.sources.has(old)).toBe(false);
     expect(controller.snapshot().session?.sessionId).toBe("sess-2");
@@ -321,7 +321,7 @@ describe("LiveMicController", () => {
   it("a new session fades out a previous session's unusually long backlog instead of waiting for it", async () => {
     await controller.handleLiveStart(startCommand());
     controller.attach("sess-1", "opus-webm");
-    controller.audio("sess-1", chunk(4_000)); // 4 s buffered (> 3.5 s): a stall backlog
+    controller.audio("sess-1", chunk(4_000)); // 4 s buffered (> 2 s): a stall backlog
     const old = [...mixer.sources][0]!;
     vi.advanceTimersByTime(600);
     expect(old.getFrame()).not.toBeNull();
@@ -406,17 +406,39 @@ describe("LiveMicController", () => {
     const source = [...mixer.sources][0]! as MicSource;
     vi.advanceTimersByTime(600);
     decoders[0]!.hold();
-    controller.audio("sess-1", chunk(2_000)); // the final chunk, flushed just before bye
+    controller.audio("sess-1", chunk(240)); // the final chunk (<= one 250 ms timeslice), flushed just before bye
     controller.bye("sess-1");
     // The drain deadline allows for the buffered audio plus one chunk still being decoded.
-    vi.advanceTimersByTime(2_500);
+    vi.advanceTimersByTime(2_000);
     expect(mixer.sources.has(source)).toBe(true);
     decoders[0]!.finish();
     let frames = 0;
     while (source.getFrame()) frames += 1;
-    expect(frames).toBe(150);
+    expect(frames).toBe(62);
     await flushMicrotasks();
     expect(mixer.sources.size).toBe(0);
+  });
+
+  it("micPlayoutLagMs: 0 without a session, the live session's lag while on air, the draining tail after bye", async () => {
+    expect(controller.micPlayoutLagMs()).toBe(0);
+    await controller.handleLiveStart(startCommand());
+    expect(controller.micPlayoutLagMs()).toBe(0); // connecting: nothing captured has reached the encoder
+    controller.attach("sess-1", "opus-webm");
+    controller.audio("sess-1", chunk(250));
+    const source = [...mixer.sources][0]! as MicSource;
+    expect(controller.micPlayoutLagMs()).toBe(600 + 250); // the hold still to run + the buffered chunk
+    vi.advanceTimersByTime(600);
+    expect(source.getFrame()).not.toBeNull();
+    vi.advanceTimersByTime(100);
+    // 230 ms buffered + the 700 ms recorded since the chunk arrived (still in the browser or on the way).
+    expect(controller.micPlayoutLagMs()).toBeCloseTo(230 + 700, 5);
+    controller.bye("sess-1");
+    // Draining: only the buffered tail is left to play.
+    expect(controller.micPlayoutLagMs()).toBeCloseTo(230, 5);
+    while (source.getFrame());
+    await flushMicrotasks();
+    expect(mixer.sources.size).toBe(0);
+    expect(controller.micPlayoutLagMs()).toBe(0);
   });
 
   it("applies and publishes music volume changes", async () => {

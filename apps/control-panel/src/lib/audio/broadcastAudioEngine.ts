@@ -55,7 +55,12 @@
  *   "level"   - input peak (linear, before the limiter) about 15 times per second: { peak }
  * `subscribe()`/`getSnapshot()` give the same state as one immutable snapshot (useSyncExternalStore-ready).
  */
-import { NOISE_SUPPRESSION_DEFAULT, PREFERRED_SAMPLE_RATE, buildCaptureConstraints } from "./captureConstraints";
+import {
+  NOISE_SUPPRESSION_DEFAULT,
+  PREFERRED_SAMPLE_RATE,
+  buildCaptureConstraints,
+  captureWarmupMsFor,
+} from "./captureConstraints";
 import { MIC_GAIN_MAX, loadMicPreferences } from "./micPreferences";
 import { canSelectOutputDevice } from "./outputDevices";
 // `?url` serves/emits the file as-is (no worker wrapper: the dev server would prepend `importScripts`, which
@@ -154,6 +159,8 @@ export interface EngineCapture {
   fader: GainNode;
   deviceId: string;
   monitor: MonitorSource | null;
+  /** performance.now() when getUserMedia delivered this capture (see captureWarmupRemainingMs). */
+  openedAt: number;
 }
 
 /** Highpass + compressor ("wet") crossfaded with the unprocessed signal ("dry"); both always run. */
@@ -251,6 +258,11 @@ export interface BroadcastAudioEngineOptions {
   limiterUrl?: string;
   /** Initial input device ("" = system default), gain and voice processing. */
   preferences?: { deviceId?: string; micVolume?: number; voiceProcessing?: boolean };
+  /**
+   * How long a fresh capture needs before its audio is usable on air; defaults to the browser's
+   * (`captureWarmupMsFor(navigator.userAgent)`: 5.5 s in WebKit, 0 elsewhere).
+   */
+  captureWarmupMs?: number;
 }
 
 export class BroadcastAudioEngine extends EventTarget {
@@ -282,6 +294,8 @@ export class BroadcastAudioEngine extends EventTarget {
   private pendingInput: { deviceId: string; promise: Promise<boolean> } | null = null;
   private readonly holds = new Set<string>();
 
+  /** See BroadcastAudioEngineOptions.captureWarmupMs. */
+  readonly captureWarmupMs: number;
   micVolume = 1;
   muted = false;
   voiceProcessing = true;
@@ -312,9 +326,15 @@ export class BroadcastAudioEngine extends EventTarget {
   private readonly listeners = new Set<() => void>();
   private snapshot: BroadcastEngineSnapshot;
 
-  constructor({ debug = false, limiterUrl = limiterWorkletUrl, preferences = {} }: BroadcastAudioEngineOptions = {}) {
+  constructor({
+    debug = false,
+    limiterUrl = limiterWorkletUrl,
+    preferences = {},
+    captureWarmupMs = typeof navigator === "undefined" ? 0 : captureWarmupMsFor(navigator.userAgent ?? ""),
+  }: BroadcastAudioEngineOptions = {}) {
     super();
     this.debug = debug;
+    this.captureWarmupMs = captureWarmupMs;
     this.limiterUrl = limiterUrl;
     this.deviceId = preferences.deviceId ?? "";
     this.micVolume = clamp(preferences.micVolume ?? 1, MIC_GAIN_MAX);
@@ -383,6 +403,18 @@ export class BroadcastAudioEngine extends EventTarget {
   get hasInput(): boolean {
     const track = this.capture?.track;
     return !!track && track.readyState === "live";
+  }
+
+  /**
+   * How long until the current capture is past the browser's warm-up (WEBKIT_CAPTURE_WARMUP_MS in Safari: the
+   * microphone is ~25-30 dB too quiet for its first ~4.9 s), so its audio can go on air; 0 when it is warm or there
+   * is no capture. Counted from the capture's own getUserMedia, so a capture opened earlier by the mic test or the
+   * header monitor is already warm.
+   */
+  captureWarmupRemainingMs(now: number = performance.now()): number {
+    const capture = this.capture;
+    if (!capture || !(this.captureWarmupMs > 0)) return 0;
+    return Math.max(0, this.captureWarmupMs - (now - capture.openedAt));
   }
 
   get inputMuted(): boolean {
@@ -760,7 +792,7 @@ export class BroadcastAudioEngine extends EventTarget {
     source.connect(fader);
     fader.connect(this.voice!.input);
 
-    const capture: EngineCapture = { stream, track, source, fader, deviceId, monitor: null };
+    const capture: EngineCapture = { stream, track, source, fader, deviceId, monitor: null, openedAt: performance.now() };
     this.capture = capture;
 
     if (old) {

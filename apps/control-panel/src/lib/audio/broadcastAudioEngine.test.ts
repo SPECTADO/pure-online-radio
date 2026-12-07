@@ -1,5 +1,11 @@
 // Unit tests for BroadcastAudioEngine with fake Web Audio / getUserMedia (ported from LiveSport's
 // BroadcastAudioEngine.test.mjs, plus the radio's insert, holds and snapshot).
+import {
+  WEBKIT_CAPTURE_WARMUP_MS,
+  captureWarmupMsFor,
+  isWebKitUserAgent,
+  waitForCaptureWarmup,
+} from "./captureConstraints";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BroadcastAudioEngine as Engine } from "./broadcastAudioEngine";
 
@@ -886,5 +892,73 @@ describe("BroadcastAudioEngine: holds and fallback", () => {
     unsubscribe();
     engine.setMonitorVolume(0.1);
     expect(listener).toHaveBeenCalledTimes(calls);
+  });
+});
+
+// ---------------------------------------------------------------- Safari capture warm-up
+describe("BroadcastAudioEngine: capture warm-up (Safari)", () => {
+  const SAFARI =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15";
+  const CHROME =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+  const FIREFOX = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:150.0) Gecko/20100101 Firefox/150.0";
+  const IOS_CHROME =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/158.0 Mobile/15E148 Safari/604.1";
+
+  it("only WebKit browsers (Safari, any iOS browser) get a warm-up", () => {
+    expect(isWebKitUserAgent(SAFARI)).toBe(true);
+    expect(isWebKitUserAgent(IOS_CHROME)).toBe(true);
+    expect(isWebKitUserAgent(CHROME)).toBe(false);
+    expect(isWebKitUserAgent(FIREFOX)).toBe(false);
+    expect(captureWarmupMsFor(SAFARI)).toBe(WEBKIT_CAPTURE_WARMUP_MS);
+    expect(captureWarmupMsFor(CHROME)).toBe(0);
+    expect(WEBKIT_CAPTURE_WARMUP_MS).toBeGreaterThan(4_990); // last measured switch: gUM + 4.99 s
+  });
+
+  it("counts from each capture's own getUserMedia; 0 without a capture or without a warm-up", async () => {
+    const engine = new BroadcastAudioEngine({ limiterUrl: "limiter.js", captureWarmupMs: 5_500 });
+    expect(engine.captureWarmupRemainingMs()).toBe(0);
+    await engine.setInputDevice("dev-1");
+    const openedAt = engine.capture!.openedAt;
+    expect(engine.captureWarmupRemainingMs(openedAt)).toBe(5_500);
+    expect(engine.captureWarmupRemainingMs(openedAt + 2_000)).toBe(3_500);
+    expect(engine.captureWarmupRemainingMs(openedAt + 6_000)).toBe(0);
+    // A device switch opens a new capture: its warm-up starts over.
+    await wait(5);
+    await engine.setInputDevice("dev-2");
+    expect(engine.capture!.openedAt).toBeGreaterThan(openedAt);
+    expect(engine.captureWarmupRemainingMs(openedAt + 5_500)).toBeGreaterThan(0);
+
+    const chrome = new BroadcastAudioEngine({ limiterUrl: "limiter.js", captureWarmupMs: 0 });
+    await chrome.setInputDevice("dev-1");
+    expect(chrome.captureWarmupRemainingMs(chrome.capture!.openedAt)).toBe(0);
+  });
+
+  it("waitForCaptureWarmup waits out the remaining warm-up (re-checking after a device switch) and can be cancelled", async () => {
+    const slept: number[] = [];
+    let remaining = [3_000, 1_200, 0];
+    const flags: boolean[] = [];
+    const engine = { captureWarmupRemainingMs: () => remaining.shift() ?? 0 };
+    const sleep = async (ms: number) => void slept.push(ms);
+    expect(await waitForCaptureWarmup(engine, () => false, (w) => flags.push(w), sleep)).toBe(true);
+    expect(slept).toEqual([3_000, 1_200]);
+    expect(flags).toEqual([true, false]);
+
+    // Warm already: no wait, no "warming up" flag.
+    slept.length = 0;
+    flags.length = 0;
+    remaining = [0];
+    expect(await waitForCaptureWarmup(engine, () => false, (w) => flags.push(w), sleep)).toBe(true);
+    expect(slept).toEqual([]);
+    expect(flags).toEqual([]);
+
+    // Cancelled (Stop clicked) while waiting.
+    remaining = [3_000, 3_000];
+    let cancelled = false;
+    const cancelSleep = async (ms: number) => {
+      slept.push(ms);
+      cancelled = true;
+    };
+    expect(await waitForCaptureWarmup(engine, () => cancelled, () => {}, cancelSleep)).toBe(false);
   });
 });

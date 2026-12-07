@@ -79,10 +79,11 @@ interface Session {
 const MAX_TIMER_MS = 2_147_483_647;
 const RECENTLY_ENDED_LIMIT = 32;
 /**
- * See LiveMicControllerOptions.maxTailWaitMs: above the playout buffer's normal depth (one 2 s chunk on top of the
- * 0.6 s hold, so a normal tail is up to about 2.6 s), below a stall backlog.
+ * See LiveMicControllerOptions.maxTailWaitMs: above the playout buffer's normal depth (one 250 ms chunk on top of
+ * the 0.6 s hold, so a normal tail is up to about 0.85 s, plus jitter), below a stall backlog. Was 3.5 s with 2 s
+ * chunks.
  */
-const DEFAULT_MAX_TAIL_WAIT_MS = 3_500;
+const DEFAULT_MAX_TAIL_WAIT_MS = 2_000;
 
 function digest(token: string): Buffer {
   return createHash("sha256").update(token, "utf8").digest();
@@ -160,6 +161,19 @@ export class LiveMicController implements LiveMicSessionHandler {
     return { session, musicVolume: this.musicVolume };
   }
 
+  /**
+   * How long until the mic audio captured up to now has been played into the mix: the largest
+   * `MicSource.playoutLagMs()` of the active session and of every session still draining (0 when no mic is on air or
+   * the active session has not delivered audio yet). QueueController waits this long before a presenter-initiated
+   * song change, so the next song never starts over the presenter's last words.
+   */
+  micPlayoutLagMs(): number {
+    let lag = 0;
+    if (this.current) lag = Math.max(lag, this.current.source.playoutLagMs());
+    for (const s of this.draining) lag = Math.max(lag, s.source.playoutLagMs());
+    return lag;
+  }
+
   /** Publishes the current snapshot (also called once at startup so subscribers learn the encoder's state). */
   publish(): void {
     try {
@@ -194,7 +208,7 @@ export class LiveMicController implements LiveMicSessionHandler {
     }
 
     // A session still draining (stopped or taken over a moment ago) plays its tail out -- normally up to the
-    // playout buffer's ~2.6 s -- and the new session starts playing only after it, so the last words are never cut and
+    // playout buffer's ~0.85 s -- and the new session starts playing only after it, so the last words are never cut and
     // the two never overlap. Only an unusually long backlog (after an uplink stall) is faded out within one
     // frame instead, so the new presenter is not held back by it.
     if (this.current) this.retireCurrent();

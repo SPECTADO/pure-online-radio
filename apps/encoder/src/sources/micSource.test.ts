@@ -170,4 +170,51 @@ describe("MicSource", () => {
     expect(h.decoders[0]!.aborted).toBe(true);
     expect(h.source.done).toBe(true);
   });
+
+  it("playoutLagMs: in steady state it is the capture-to-mix latency (chunk interval + hold), whatever the tick phase", () => {
+    const h = setup();
+    h.source.beginStream("opus-webm");
+    expect(h.source.playoutLagMs()).toBe(0); // nothing received yet
+    // 240 ms chunks every 12 ticks (Chrome-like), for 10 s.
+    const lags: number[] = [];
+    for (let chunk = 0; chunk < 42; chunk++) {
+      h.source.pushChunk(f32Chunk(toneSamples(240, 0.5, chunk * 240 * 48)));
+      for (let t = 0; t < 12; t++) {
+        h.tick();
+        if (chunk >= 5) lags.push(h.source.playoutLagMs());
+      }
+    }
+    expect(h.source.stats().underruns).toBe(0);
+    for (const lag of lags) {
+      expect(lag).toBeGreaterThanOrEqual(820);
+      expect(lag).toBeLessThanOrEqual(860);
+    }
+    // During the hold the lag counts the hold still to run.
+    const fresh = setup();
+    fresh.source.beginStream("opus-webm");
+    fresh.source.pushChunk(f32Chunk(toneSamples(240, 0.5)));
+    expect(fresh.source.playoutLagMs()).toBe(600 + 240);
+    h.source.destroy();
+    fresh.source.destroy();
+  });
+
+  it("playoutLagMs: after the socket dropped only what is buffered counts; in-flight time is capped; 0 when drained", async () => {
+    const h = setup();
+    h.source.beginStream("opus-webm");
+    h.source.pushChunk(f32Chunk(toneSamples(2_000, 0.5)));
+    h.tick(30); // hold done, first frame played
+    h.tick(50); // a stalled link: 1.6 s since the last audio arrived
+    expect(h.source.bufferedMs).toBeCloseTo(2_000 - 51 * 20, 5);
+    // The in-flight part is capped at 1 s.
+    expect(h.source.playoutLagMs()).toBeCloseTo(980 + 1_000, 5);
+    h.source.endStream(); // the socket dropped: nothing more is coming on this line
+    expect(h.source.playoutLagMs()).toBeCloseTo(980, 5);
+    let drained = false;
+    h.source.drain(() => (drained = true));
+    h.decoders[0]!.finish();
+    h.tick(200);
+    await Promise.resolve();
+    expect(drained).toBe(true);
+    expect(h.source.playoutLagMs()).toBe(0);
+  });
 });

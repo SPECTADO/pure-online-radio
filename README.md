@@ -166,9 +166,9 @@ elements); browsers without it can only monitor on the system default output.
 3. **Encoding**: the encoder mixes whatever should currently be audible (queue track, jingle overlay, live mic
    overlay, or an external relay) into a single continuous PCM bus behind one look-ahead peak limiter, which a
    persistent ffmpeg process encodes into two HLS variants (low/high bitrate AAC) written to a shared volume. Live mic
-   audio arrives as Opus chunks (browser `MediaRecorder`, 2 s per websocket message) from the manager's browser; the
-   encoder decodes each websocket connection with its own short-lived ffmpeg process into a fixed playout buffer, so
-   the mic is about 2.6 s behind real time by design (see Live Mic).
+   audio arrives as Opus chunks (browser `MediaRecorder`, 250 ms per websocket message) from the manager's browser;
+   the encoder decodes each websocket connection with its own short-lived ffmpeg process into a fixed playout buffer,
+   so the mic is about 0.85-0.95 s behind real time by design (see Live Mic).
 4. **Delivery**: Caddy is the _only_ public entry point. It serves the built control panel and player SPAs, reverse
    proxies the API, serves the HLS output directly from the shared volume, and proxies both the NATS websocket
    (realtime status) and the encoder's live-mic ingestion websocket. TLS is optional and built in — see Deployment.
@@ -919,7 +919,10 @@ The project started as an infrastructure-first scaffold; every feature below has
   websocket, a disposable ffmpeg decoder per connection) with LiveSport's parameters; v3 returns to the v1
   architecture. Wire contract (constants, Zod schemas, container magic check) lives in
   `packages/shared-types/src/live-mic/protocol.ts` and is imported by both ends. Measured end to end in headless
-  Chrome against the dev stack on 2026-12-06 (numbers and method at the end of this entry).
+  Chrome against the dev stack on 2026-12-06 with 2 s chunks (numbers and method at the end of this entry); the
+  250 ms timeslice, the Safari warm-up and the song-start wait of [ADR-0011](docs/adr/0011-live-mic-250-ms-timeslice-with-600-ms-hold-0-9-s-latency-safari-5-5-s-capture.md)
+  (2026-12-07) were measured off-stack (WebKit and headless Chrome recordings replayed through the encoder's own
+  decoder, playout buffer and duck; see "Latency pass" below). A full-stack run with Safari is still pending.
   - *Browser* (`apps/control-panel/src/lib/liveMicBroadcast.ts`, `lib/audio/broadcastAudioEngine.ts`,
     `lib/audio/micLimiterWorklet.js`): a single `BroadcastAudioEngine` owns the microphone and the Web Audio graph
     (one `getUserMedia` for the mic test, the broadcast and the header Monitor's "Hear my mic"; the capture is shared
@@ -930,8 +933,12 @@ The project started as an infrastructure-first scaffold; every feature below has
     attack, ~200 ms release, bit-exact below the ceiling; it also posts the input peak for the level meter) →
     a `MediaRecorder` on a fresh tap of that signal. The tap keeps the default stereo channel count, so the recording
     is dual mono. The recorder uses the first format the browser supports, in this order: `opus-webm`
-    (`audio/webm;codecs=opus`), then `opus-ogg` (`audio/ogg;codecs=opus`) at 96 kbit/s with a 2 s timeslice
-    (`LIVE_MIC_OPUS_BITRATE`, `LIVE_MIC_TIMESLICE_MS`). There is no PCM, mp3 or mp4 fallback: a browser that can record
+    (`audio/webm;codecs=opus`), then `opus-ogg` (`audio/ogg;codecs=opus`) at 96 kbit/s with a 250 ms timeslice
+    (`LIVE_MIC_OPUS_BITRATE`, `LIVE_MIC_TIMESLICE_MS`; Safari emits exactly 250 ms chunks, Chrome 300 ms ones because
+    it rounds up to whole 60 ms Opus packets). **Safari only:** a microphone opened less than 5.5 s ago
+    (`WEBKIT_CAPTURE_WARMUP_MS`, `lib/audio/captureConstraints.ts`) is not put on air yet: going live shows
+    "Starting mic…" until the capture is that old, because WebKit delivers it ~25-30 dB too quiet for its first
+    ~4.9 s (see Troubleshooting). A capture that the mic test or the header Monitor opened earlier is already warm. There is no PCM, mp3 or mp4 fallback: a browser that can record
     neither gets an "unsupported browser" reason before any session is created. Each chunk is **one binary websocket
     message with no header of our own**. The recorder starts only after `ready`, and every connection (including
     every reconnect) gets a fresh recorder, because a WebM chunk after the first carries no container header and
@@ -945,7 +952,7 @@ The project started as an infrastructure-first scaffold; every feature below has
     `targetMs`, `levelDb`, `underruns`) and `ending {reason}` before it closes a session. The first binary message
     must start with the container magic of the announced format (`1a 45 df a3` for WebM, `OggS` for Ogg). The client
     ends gracefully by waiting up to 1.5 s for the recorder's final chunk, then sending `bye`. Messages over 512 KiB
-    close with 1009 (a 2 s chunk at 96 kbit/s is about 24 KiB). Close codes: **4001** unauthorized / no hello /
+    close with 1009 (a 250 ms chunk at 96 kbit/s is about 3-4 KiB). Close codes: **4001** unauthorized / no hello /
     protocol version other than 3, **4008** session ended or expired, **4009** replaced by a newer socket for the
     same session (the newer one wins), **4400** bad stream (first message not binary, or it fails the magic check
     for the announced format) -- all four terminal (a path naming a session the encoder does not know gets 4001 at
@@ -968,18 +975,21 @@ The project started as an infrastructure-first scaffold; every feature below has
     to keep the level for both a true mono recording and Chrome's dual-mono one; the real-ffmpeg tests generate a mono
     and a stereo fixture at test time and check that the level is preserved. A decoder is never reused: it is
     ended on a graceful stop or a dropped socket (what it already decoded still plays) and aborted on takeover or
-    session end. If ffmpeg exits unexpectedly, produces no PCM for 6 s (three timeslices) after a chunk was written
+    session end. If ffmpeg exits unexpectedly, produces no PCM for 6 s (`LIVE_MIC_DECODER_STALL_MS`, a fixed value,
+    not a multiple of the timeslice; a healthy decoder answers a chunk within 2-8 ms) after a chunk was written
     to it (stuck, or reading without decoding), or lets more than 1 MiB pile up in its stdin pipe (a memory bound),
     the connection is closed with 4500. All decoders of a session feed one **fixed playout buffer**: playback starts
     600 ms (`LIVE_MIC_PLAYOUT_HOLD_MS`) after the first decoded samples arrive, and again after an underrun, which
-    fades the frame out and re-holds once (no gradual target growth). If the buffer's minimum depth stays more than
-    1.5 s above the hold for a whole 10 s window, the excess is cut with a 5 ms crossfade (a stall followed by a
+    fades the frame out and re-holds once (no gradual target growth). The hold is the margin by which a chunk may be
+    late, whatever the chunk length (the depth floor just before each chunk is the hold), so it stayed 600 ms when the
+    timeslice went from 2 s to 250 ms. If the buffer's minimum depth stays more than
+    1 s above the hold for a whole 10 s window (1.5 s before ADR-0011), the excess is cut with a 5 ms crossfade (a stall followed by a
     burst costs latency for at most one window). The mic duplicates to stereo at unity gain (the level is set in the
     browser). A new connection's decoder is spliced in after the previous one's tail (old tail faded out, new audio
-    faded in). **Expected latency**: about 2.6 s from the speaker to the mixer by design (up to 2 s waiting for the
-    recorder to emit a chunk plus the 600 ms hold), plus the limiter's ~5 ms; this is the price of the codec
-    path, and the presenter hears the music bed up to ~2.6 s ahead of their own voice. Liveness: ws ping every 5 s and a 5 s
-    no-audio watchdog (more than twice the timeslice); a dropped socket puts the session into `reconnecting`, and it
+    faded in). **Expected latency**: about 0.85 s (Safari) to 0.95 s (Chrome) from the speaker to the mixer by design
+    (one chunk interval -- 250 ms, Chrome 300 ms plus its ~60 ms encoder delay -- plus the 600 ms hold), plus the
+    limiter's ~5 ms; it was ~2.6 s with 2 s chunks. Liveness: ws ping every 5 s and a 5 s
+    no-audio watchdog (many timeslices); a dropped socket puts the session into `reconnecting`, and it
     ends ("reconnect timeout") unless audio flows again within 20 s of that drop -- neither a reconnect's hello
     nor a received chunk resets the deadline, only the first samples decoded from the new connection (ADR-0005,
     tightened in ADR-0007), so a stream ffmpeg cannot decode ends the session after 20 s instead of looping on
@@ -994,6 +1004,18 @@ The project started as an infrastructure-first scaffold; every feature below has
     added latency, 150 ms release, bit-transparent below the ceiling) — the old `Math.tanh` soft clip is gone, here
     and in the song crossfade. A throwing mic source is unmounted; any other tick error writes silence but never
     stops the audio clock.
+  - *Song start after the presenter* (`controllers/queueController.ts`, `LiveMicController.micPlayoutLagMs`,
+    `MicSource.playoutLagMs`): because the mic reaches the mix ~0.9 s after it is spoken, a song started the moment
+    the presenter clicks would play over their last words. A presenter's own song change -- Skip / Start
+    (`AdvanceCommand` reason `skip` or `manual-start`) -- therefore waits until the mic audio captured up to the
+    click has played: the playout hold still to run + the buffered audio + (while a socket is attached) the audio
+    recorded since the newest chunk arrived (capped at 1 s), over the live session and any session still draining,
+    plus 100 ms (`MIC_TAIL_MARGIN_MS`), and never more than 3 s (`MAX_MIC_TAIL_WAIT_MS`). That covers both "clicked
+    next while still ON AIR" (it waits ~0.95 s) and "went OFF AIR, then clicked next" (it waits only for the draining
+    tail). Natural song ends, mix-out triggers and `scheduled` advances never wait. The duck needs nothing special:
+    it follows the mic's delivery, so it holds while the presenter keeps talking and releases (1 s) when the drained
+    mic is unmounted, while the new song fades in. The wait is logged ("song change waits for the live mic's words
+    ...") and delays the command's ack, not the command router.
   - *Session control* (encoder is the source of truth): states `connecting` (authorized, no socket yet, not ducked,
     ends after 30 s) → `live` ⇄ `reconnecting` → `ending` (draining). Every change is published on
     `radio.encoder.status.live.state` and embedded in each heartbeat (`live`). The session expires after 6 h (encoder
@@ -1022,9 +1044,10 @@ The project started as an infrastructure-first scaffold; every feature below has
     `localhost`); the panel checks this before creating a session.
   - *Tests*: vitest suites cover the protocol (constants, schemas, magic check), the decoder (with the real `ffmpeg`
     binary for the filter, on mono and stereo fixtures generated at test time, and with a fake process for the
-    lifecycle), the playout buffer (hold, underrun, trim, splice, end), the mic source, the controller, the websocket
+    lifecycle), the playout buffer (hold, underrun, trim, splice, end; 2 s and 250 ms chunks, clock drift), the mic
+    source (including its playout lag), the controller, the queue's wait for the mic tail, the websocket
     server (real `ws` client on an ephemeral port), the command router, the api mirror/routes, and in the panel the
-    link, the audio engine (fake `AudioContext`) and the limiter worklet.
+    link, the audio engine (fake `AudioContext`, Safari capture warm-up) and the limiter worklet.
   - *Measured end-to-end (2026-12-06, dev stack on Docker Desktop for macOS, headless Chrome 158 with a fake-mic
     WAV, real CDP clicks on the panel at `:8000/manage/`, music volume 0 while the mic plays).* Method: the WAV is a
     60 s loop of a 1 kHz tone at -12 dBFS (10 s steady, then 0.4 s on / 0.6 s off); a hook in the page timestamps the
@@ -1066,8 +1089,36 @@ The project started as an infrastructure-first scaffold; every feature below has
       - No mic ffmpeg was left running after either test.
     - **Safari:** three sessions from Safari 27.2 (macOS, real mic, run by hand during the check) each logged 1
       underrun. Each also had about 1.1-1.2 s less decoded audio than wall time, against about 0.1 s for Chrome.
-      The cause is not determined. A short first `MediaRecorder` chunk (under 1.4 s) would explain both; it needs a
-      capture of Safari's chunk timing.
+      Explained on 2026-12-07 (below): WebKit's microphone warm-up stalls the AudioContext, so the first chunks hold
+      less audio than wall time.
+  - *Latency pass (2026-12-07, ADR-0011; off-stack because the dev stack was busy).* Method: a small WKWebView app
+    (the system WebKit of Safari 27.2) and headless Chrome 158 ran the panel's graph (getUserMedia with the panel's
+    constraints, or a 1 kHz tone with a 30 ms gap every 500 ms; the real `micLimiterWorklet.js`; a
+    `MediaStreamAudioDestinationNode` tap; `MediaRecorder` WebM Opus 96 kbit/s), saved every chunk with its arrival
+    time, and the recordings were replayed in real time through the encoder's own `MicSource` (one real ffmpeg
+    `MicDecoder` per line + `MicPlayoutBuffer`) and `MicDuck` on a 20 ms tick; ffmpeg's per-chunk output delay was
+    also checked on the encoder image's ffmpeg 5.1.9. Results:
+    - **Safari microphone warm-up (root cause of "the first ~2.5 s are quiet, then the volume jumps").** With
+      `echoCancellation: false`, WebKit delivers the built-in microphone ~25-30 dB too quiet (the room floor at -93
+      instead of -70 dBFS RMS; a 1 kHz test tone at -110..-120 instead of -80..-96 dB) from getUserMedia until
+      +4.89..4.99 s (five runs), then switches to the real signal. The AudioContext stalls for ~0.35 s at +0.4..0.9 s
+      and ~0.5 s at +4.0..4.6 s, so a recorder started at +0.3 s gets ~1.0 s less audio than wall time (8.0 s for a
+      9.0 s recording), which is the one underrun per Safari session in the logs. Every open (also a re-open) does
+      it; no track/context event marks it; with echo cancellation on, the capture is digital silence for ~1.2 s
+      instead. A recorder started at +5.5 s had full-length chunks, no level jump and no underrun.
+    - **Chunking:** WebKit 100/250/500 ms timeslices gave chunks every 100/250/500 ms (p95 +2 ms, also in a hidden
+      view), each fully decodable on arrival; Chrome gave 300 ms (250) and 540 ms (500) chunks, p95 jitter 5 ms. The
+      decoder's first output followed each write by 2 ms (p50; max 8 ms) on ffmpeg 5.1.9 and 0-1 ms on ffmpeg 9.
+    - **Latency** (recorder emit -> mixer, replay): 2 s chunks + 600 ms hold: 2.2-2.4 s with Safari's mic (1
+      underrun), 2.64 s in Chrome (2026-12-06 e2e). 250 ms + 600 ms: 0.86 s (WebKit, p05-p95 0.857-0.861 s), 0.85 s
+      in Chrome (+ ~60 ms Chrome encoder delay, so ~0.91 s capture -> mixer), 0 underruns, 0 trims. Click -> first mic
+      audio in the mixer: ~0.9 s with a warm capture; in Safari with a fresh capture 6.6 s (5.5 s warm-up + 0.25 s +
+      0.6 s) instead of 3.1 s, but without the quiet start.
+    - **Duck and level:** the music duck (-10.5 dB at volume 0.3) engages on the first delivered mic frame in both
+      cases; before the fix it engaged on Safari's quiet warm-up audio, so the music dropped ~1 s before the voice
+      became audible. The mic level is unity once warm.
+    - **Still to run on the full stack:** a real Safari session (warm-up gate, ~0.9 s latency, 0 underruns over
+      10 min, Skip while ON AIR and after OFF AIR), Chrome with a hardware mic, and a background tab in Chrome.
     - **Not measured:** a Chrome hardware mic, Firefox, HTTPS/remote networks, and real packet loss (only the
       stalls above).
 
@@ -1486,19 +1537,30 @@ context — `https://…` or `http://localhost`. Opening the panel as `http://19
 machine can never capture a mic. Set `SITE_ADDRESS` to a real domain for automatic HTTPS (see Deployment), or use
 `localhost` (e.g. via an SSH tunnel).
 
-**Live mic: the mic is 2-3 s behind the music (or "my voice comes late").** Expected in v3: the browser's
-`MediaRecorder` hands over a chunk every 2 s and the encoder holds playback for 600 ms after the first decoded
-samples, so the mic reaches the mixer about 2.6 s after it was spoken (measured 2026-12-06 in Chrome: 2.64 s
-median, see Live Mic), and the music ducks only once it arrives. The
-presenter should talk to the music, not wait for it. This is a design trade-off of the codec transport (ADR-0007), not a
-fault; to hear yourself without the delay, use the Monitor's "Hear my mic" with headphones.
+**Live mic: the mic is about 1 s behind the music (or "my voice comes late").** Expected: the browser's
+`MediaRecorder` hands over a chunk every 250 ms (Chrome: 300 ms) and the encoder holds playback for 600 ms after the
+first decoded samples, so the mic reaches the mixer about 0.85-0.95 s after it was spoken (2.6 s with the 2 s chunks
+used before ADR-0011), and the music ducks only once it arrives. The presenter should talk to the music, not wait
+for it. This is a design trade-off of the codec transport (ADR-0007), not a fault; to hear yourself without the
+delay, use the Monitor's "Hear my mic" with headphones. When you click Skip/Start (ON AIR, or right after going off
+air), the next song deliberately starts about that much later, once your last words are on air (see "Song start after
+the presenter").
+
+**Live mic in Safari: "Starting mic…" for a few seconds before ON AIR, or (before ADR-0011) the first seconds on air
+are quiet and then the volume jumps.** Safari (WebKit, macOS 27) delivers a freshly opened microphone ~25-30 dB too
+quiet for its first ~4.9 s when echo cancellation is off, and briefly stalls audio processing when it switches to the
+real signal (measured 2026-12-07; see the Live Mic "Latency pass"). Going live therefore waits until the capture is
+5.5 s old. To skip the wait, click "Test microphone" (or switch on the header Monitor's "Hear my mic") a few seconds
+before going on air: the capture stays open and is already warm. If the start of a Safari broadcast is still quiet,
+the warm-up on that machine/microphone is longer than 5.5 s: compare the panel's level meter during the first seconds
+and raise `WEBKIT_CAPTURE_WARMUP_MS`.
 
 **Live mic: choppy audio, gaps, or "weak connection".** Look at the panel's buffer/underrun line and the encoder's
 per-session summary log line (`mic source` ... `underruns`/`trims`/`maxDepthMs`/`droppedChunks`). An underrun means the
 next chunk was more than the 600 ms hold late: the buffer fades out, goes silent and re-holds once, so a stall shows as
 a gap, not as lasting extra delay. "Weak connection" appears when the browser's send buffer passed 64 KiB (the panel
 then reconnects with a fresh recorder, so a second or two of speech around the reconnect is lost) or the encoder
-reported a new underrun. After a stall followed by a burst, latency above hold + 1.5 s is trimmed within a 10 s
+reported a new underrun. After a stall followed by a burst, latency above hold + 1 s is trimmed within a 10 s
 window (logged as a trim). Audio spoken while the socket was down is not replayed.
 
 **Live mic: the socket closes with 4400, or "bad stream".** The first binary message did not start with the container

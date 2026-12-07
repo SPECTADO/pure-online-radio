@@ -36,3 +36,52 @@ export function buildCaptureConstraints(
     },
   };
 }
+
+/**
+ * WebKit (Safari, and every browser on iOS) on macOS 27 delivers the microphone ~25-30 dB too quiet for the first
+ * ~4.7-4.9 s after getUserMedia when echoCancellation is off (as it is here), then switches to the real signal --
+ * and stalls the AudioContext for ~0.3-0.5 s at the switch (plus ~0.35 s right after the open). There is no event
+ * for it (no mute/unmute, no settings change); it happens on every open, also re-opens. Measured 2026-12-07 on Safari
+ * 27.2's WebKit with the built-in microphone: live at gUM + 4.89-4.99 s in five runs; with echo cancellation on, the
+ * capture is silent (zeros) for ~1.2 s instead. On air this was "the first ~2.5 s are quiet, then the volume jumps",
+ * and the stalls left the first chunks ~1 s short of wall time (one encoder underrun per session). Going live
+ * therefore waits until the capture is this old (BroadcastAudioEngine.captureWarmupRemainingMs).
+ */
+export const WEBKIT_CAPTURE_WARMUP_MS = 5_500;
+
+/** Whether `userAgent` is a WebKit browser (Safari, any iOS browser) rather than Chromium or Gecko. */
+export function isWebKitUserAgent(userAgent: string): boolean {
+  if (!/AppleWebKit\//.test(userAgent)) return false; // Gecko (Firefox desktop)
+  // Chromium-based browsers also say AppleWebKit; on iOS they are WebKit underneath (CriOS, EdgiOS, FxiOS, ...).
+  return !/(Chrome|Chromium|Edg|OPR|Android)\//.test(userAgent);
+}
+
+/** How long a fresh capture needs before its audio is usable on air in the browser with `userAgent`. */
+export function captureWarmupMsFor(userAgent: string): number {
+  return isWebKitUserAgent(userAgent) ? WEBKIT_CAPTURE_WARMUP_MS : 0;
+}
+
+/**
+ * Waits until the engine's current capture is past the browser's warm-up (`captureWarmupRemainingMs`: Safari delivers
+ * the microphone ~25-30 dB too quiet for ~4.9 s after it opens; 0 in other browsers and for a capture that has been
+ * open long enough, e.g. by the mic test). Re-checks after each wait, since a device switch restarts the warm-up.
+ * Calls `onWaiting(true)` before the first wait and `onWaiting(false)` after the last; resolves false when
+ * `cancelled()` became true meanwhile.
+ */
+export async function waitForCaptureWarmup(
+  engine: { captureWarmupRemainingMs(): number },
+  cancelled: () => boolean,
+  onWaiting: (waiting: boolean) => void,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<boolean> {
+  let remaining = engine.captureWarmupRemainingMs();
+  if (!(remaining > 0)) return !cancelled();
+  onWaiting(true);
+  while (remaining > 0) {
+    await sleep(Math.ceil(remaining));
+    if (cancelled()) return false;
+    remaining = engine.captureWarmupRemainingMs();
+  }
+  onWaiting(false);
+  return true;
+}
