@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { publicSongCoverArtUrl } from "../../lib/publicCoverArt.js";
 import { Router } from "express";
 import { Prisma, prisma } from "@spectado/database";
 import {
@@ -301,9 +302,10 @@ async function toTrackDirective(
     mediaId: item.songId ?? item.jingleId ?? item.adId ?? item.voiceTrackId ?? "",
     title: media.title,
     artist: item.song?.artist ?? null,
-    // Only songs carry cover art in the schema -- streamed (not a direct
-    // S3 URL) same as the library's own cover-art route.
-    coverArtUrl: item.song?.coverArtKey ? `/library/songs/${item.songId}/cover-art` : null,
+    // Only songs carry cover art in the schema -- streamed (not a direct S3 URL). This ends up in the
+    // public now-playing, so it must be the public route: the library's /library/songs/:id/cover-art
+    // needs a manager login and the player got a 401 for it.
+    coverArtUrl: item.song?.coverArtKey && item.songId ? publicSongCoverArtUrl(item.songId) : null,
     durationMs: media.durationMs,
     url,
     urlExpiresAt: new Date(Date.now() + ttlSeconds * 1000).toISOString(),

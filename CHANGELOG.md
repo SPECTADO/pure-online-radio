@@ -22,6 +22,9 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ### Fixed
 
+- **Public player showed no song cover art**: now-playing pointed at the login-only library route (401 for
+  listeners); it now uses a public `/public/songs/:id/cover-art` route.
+- **Public player started at volume 0** for first-time visitors.
 - **Live mic in Safari started ~25–30 dB too quiet for the first seconds** (WebKit warms the capture up for ~5 s
   with echo cancellation off). Going ON AIR in Safari/WebKit now waits until the capture is 5.5 s old ("Starting
   mic…", cancellable); an already-open capture (Test microphone / Hear my mic) goes live at once (ADR-0011).

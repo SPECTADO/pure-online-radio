@@ -820,7 +820,8 @@ Media (songs, jingles, ads, voice tracks, cover art, station logo) lives in an S
 - `garage-init` — idempotent one-shot run on every `up` (the `api` waits for it): applies the single-node layout, imports the
   S3 key from `.env`, creates `S3_BUCKET`, grants the key. Re-running it is harmless.
 - The browser never talks to Garage, and neither does Caddy: cover art/audio previews are streamed through
-  authenticated api routes, and the encoder only receives presigned GET URLs that name the internal `S3_ENDPOINT`
+  api routes (authenticated in the panel; the now-playing cover for listeners uses the public
+  `/public/songs/:id/cover-art`, like the station logo and podcast images), and the encoder only receives presigned GET URLs that name the internal `S3_ENDPOINT`
   (`http://garage:3900`, region `garage`, path-style), fetched inside the Docker network. (Podcast episodes are the
   one thing on air that is *not* in Garage — only their cover images are copied there; see [Podcasts](#podcasts).)
 - Dev override publishes the S3 API on `127.0.0.1:9000` and the admin API on `127.0.0.1:3903` for host-side tools (there is no web console).
