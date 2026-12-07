@@ -13,8 +13,6 @@ export const LiveMicStartRequestSchema = z.object({
    * without it -- one session per user.
    */
   replaceSessionId: z.string().min(1).optional(),
-  /** Pre-0.4.0 flag ("end whoever is on air"). Accepted and ignored; use `replaceSessionId`. */
-  takeOver: z.boolean().optional(),
 });
 export type LiveMicStartRequest = z.infer<typeof LiveMicStartRequestSchema>;
 
@@ -43,14 +41,13 @@ const LiveMicConflictSessionSchema = z.object({
 /**
  * POST /live-mic/session 409 body: LIVE_MIC_MAX_SESSIONS presenters are on air (`reason: "capReached"`, with all of
  * them in `sessions` and the limit in `max`), or the session named by `replaceSessionId` is no longer on air
- * (`reason: "replaceGone"`). `active` is the first of `sessions` (the pre-0.4.0 single-session field).
+ * (`reason: "replaceGone"`).
  */
 export const LiveMicConflictSchema = z.object({
   error: z.string(),
   reason: z.enum(["capReached", "replaceGone"]).optional(),
   max: z.number().int().positive().optional(),
   sessions: z.array(LiveMicConflictSessionSchema).optional(),
-  active: LiveMicConflictSessionSchema.optional(),
 });
 export type LiveMicConflictDTO = z.infer<typeof LiveMicConflictSchema>;
 

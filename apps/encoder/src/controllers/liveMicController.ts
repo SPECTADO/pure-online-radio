@@ -11,7 +11,6 @@ import {
   LIVE_MIC_TALKING_HOLD_MS,
   LIVE_MIC_TALKING_THRESHOLD_DB,
   LIVE_MIC_TIMESLICE_MS,
-  legacyPrimaryLiveSession,
   type LiveLevelsStatus,
   type LiveMicFormat,
   type LiveMicStatsMessage,
@@ -190,7 +189,7 @@ export class LiveMicController implements LiveMicSessionHandler {
       expiresAt: s.expiresAt,
       state: s.state,
     }));
-    return { sessions, session: legacyPrimaryLiveSession(sessions), musicVolume: this.musicVolume };
+    return { sessions, musicVolume: this.musicVolume };
   }
 
   /** How many sessions are on air (not `ending`): the heartbeat's `activeSlots.micSessions`. */

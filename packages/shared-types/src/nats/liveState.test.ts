@@ -5,7 +5,6 @@ import {
   LiveStartCommandSchema,
   LiveStateSnapshotSchema,
   LiveStateStatusSchema,
-  legacyPrimaryLiveSession,
 } from "./messages.js";
 import { LiveMicConflictSchema, LiveMicStartRequestSchema, LiveMicStateSchema } from "../dto/live-mic.js";
 import { NATS_SUBJECTS } from "./subjects.js";
@@ -26,31 +25,25 @@ describe("live.state with several sessions (v0.4.0)", () => {
     expect(parsed.sessions.map((s) => s.sessionId)).toEqual(["a", "b"]);
   });
 
-  it("upgrades a pre-0.4.0 single `session` (one release of compatibility) in live.state, the heartbeat and GET /state", () => {
-    expect(LiveStateStatusSchema.parse({ ts: TS, session: session("a"), musicVolume: 0.3 }).sessions).toEqual([session("a")]);
-    expect(LiveStateSnapshotSchema.parse({ session: null, musicVolume: 0.3 }).sessions).toEqual([]);
-    expect(LiveMicStateSchema.parse({ session: session("x"), musicVolume: 0.3 }).sessions).toHaveLength(1);
-    const heartbeat = HeartbeatStatusSchema.parse({
+  it("no longer accepts the pre-0.4.0 single `session` (compatibility removed after 0.5.0)", () => {
+    expect(LiveStateStatusSchema.safeParse({ ts: TS, session: session("a"), musicVolume: 0.3 }).success).toBe(false);
+    expect(LiveStateSnapshotSchema.safeParse({ session: null, musicVolume: 0.3 }).success).toBe(false);
+    expect(LiveMicStateSchema.safeParse({ session: session("x"), musicVolume: 0.3 }).success).toBe(false);
+  });
+
+  it("requires the heartbeat's micSessions", () => {
+    const heartbeat = {
       ts: TS,
       uptimeSec: 1,
       activeSlots: { primary: "track", jingle: false, mic: true },
       mixerUnderruns: 0,
       hlsWriterHealthy: true,
       currentSegment: null,
-      live: { session: session("h"), musicVolume: 0.3 },
-    });
-    expect(heartbeat.live.sessions.map((s) => s.sessionId)).toEqual(["h"]);
-    expect(heartbeat.activeSlots.micSessions).toBeUndefined();
-  });
-
-  it("prefers `sessions` when both are present", () => {
-    expect(LiveStateSnapshotSchema.parse({ sessions: [], session: session("a"), musicVolume: 0.3 }).sessions).toEqual([]);
-  });
-
-  it("legacyPrimaryLiveSession: the first session not ending, else the first, else null", () => {
-    expect(legacyPrimaryLiveSession([session("a", "ending"), session("b")])?.sessionId).toBe("b");
-    expect(legacyPrimaryLiveSession([session("a", "ending")])?.sessionId).toBe("a");
-    expect(legacyPrimaryLiveSession([])).toBeNull();
+      live: { sessions: [session("h")], musicVolume: 0.3 },
+    };
+    expect(HeartbeatStatusSchema.safeParse(heartbeat).success).toBe(false);
+    const ok = HeartbeatStatusSchema.parse({ ...heartbeat, activeSlots: { ...heartbeat.activeSlots, micSessions: 1 } });
+    expect(ok.activeSlots.micSessions).toBe(1);
   });
 });
 
@@ -72,11 +65,11 @@ describe("live.levels and start contract", () => {
       musicVolume: 0.3,
     });
     expect(cmd.replaceSessionId).toBeNull();
-    expect(cmd.takeOver).toBe(false);
+    expect("takeOver" in cmd).toBe(false);
   });
 
-  it("POST /live-mic/session accepts replaceSessionId and the legacy takeOver; the 409 body lists every session", () => {
-    expect(LiveMicStartRequestSchema.parse({ replaceSessionId: "s1", takeOver: true })).toEqual({ replaceSessionId: "s1", takeOver: true });
+  it("POST /live-mic/session accepts replaceSessionId (the legacy takeOver is stripped); the 409 body lists every session", () => {
+    expect(LiveMicStartRequestSchema.parse({ replaceSessionId: "s1", takeOver: true })).toEqual({ replaceSessionId: "s1" });
     expect(LiveMicStartRequestSchema.safeParse({ replaceSessionId: "" }).success).toBe(false);
     const conflict = LiveMicConflictSchema.parse({
       error: "full",
@@ -84,7 +77,7 @@ describe("live.levels and start contract", () => {
       max: 4,
       sessions: [{ sessionId: "a", userId: "u", userName: "pat", startedAt: TS }],
     });
-    expect(conflict.active).toBeUndefined();
+    expect("active" in conflict).toBe(false);
     expect(conflict.sessions).toHaveLength(1);
   });
 });

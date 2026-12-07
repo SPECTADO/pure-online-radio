@@ -16,6 +16,12 @@ import type { Source } from "../core/types.js";
 import { fakeDecoderFactory } from "../sources/mic/__tests__/fakeMicDecoder.js";
 import { capturingLogger, silentLogger } from "../__tests__/helpers.js";
 
+/** The session a test cares about: the first one not `ending`, else the first, else null. */
+function primary(snapshot: { sessions: import("@spectado/shared-types").LiveSessionInfo[] }): import("@spectado/shared-types").LiveSessionInfo | null {
+  return snapshot.sessions.find((x) => x.state !== "ending") ?? snapshot.sessions[0] ?? null;
+}
+
+
 const TOKEN = "tok-abcdefghijklmnopqrstuvwxyz";
 /** A first chunk as MediaRecorder sends it: EBML magic, then (here) filler. */
 const WEBM_HEAD = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]);
@@ -429,7 +435,7 @@ describe("LiveMicServer + LiveMicController end to end", () => {
       mixer,
       server,
       logger,
-      publishState: (s) => states.push(s.session?.state ?? null),
+      publishState: (s) => states.push(primary(s)?.state ?? null),
       micSourceOptions: { createDecoder: factory },
     });
     server.setHandler(controller);
@@ -444,7 +450,6 @@ describe("LiveMicServer + LiveMicController end to end", () => {
       userId: null,
       userName: "Alice",
       musicVolume: 0.3,
-      takeOver: false,
       replaceSessionId: null,
     });
 
@@ -461,24 +466,24 @@ describe("LiveMicServer + LiveMicController end to end", () => {
     // Reconnect: the network drops the socket, a new one says hello with the same token.
     a.ws.terminate();
     await sleep(50);
-    expect(controller.snapshot().session?.state).toBe("reconnecting");
+    expect(primary(controller.snapshot())?.state).toBe("reconnecting");
     expect(decoders[0]!.ended).toBe(true);
     const b = await connect(port, "/sess-e2e");
     hello(b);
     await b.next("ready");
-    expect(controller.snapshot().session?.state).toBe("live");
+    expect(primary(controller.snapshot())?.state).toBe("live");
     expect(decoders.length).toBe(2); // a fresh decoder for the new connection
 
     // Its decoder dies: the socket is closed with 4500 and the session waits for the client's reconnect.
     decoders[1]!.crash();
     expect((await b.closed).code).toBe(LIVE_MIC_CLOSE_CODES.encoderError);
-    expect(controller.snapshot().session?.state).toBe("reconnecting");
+    expect(primary(controller.snapshot())?.state).toBe("reconnecting");
     const b2 = await connect(port, "/sess-e2e");
     hello(b2);
     await b2.next("ready");
     b2.ws.send(WEBM_HEAD);
     await sleep(30);
-    expect(controller.snapshot().session?.state).toBe("live");
+    expect(primary(controller.snapshot())?.state).toBe("live");
 
     await controller.handleLiveStop({ commandId: "c2", sessionId: "sess-e2e" });
     const { code } = await b2.closed;

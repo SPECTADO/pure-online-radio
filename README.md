@@ -1072,10 +1072,10 @@ brief's "ADR-0016"; that number was already taken).
   headphones" confirmation before the **Stream** monitor is turned on while **any** session is on air (before: only
   while this tab was on air). **One room = one session:** two open mics in the same room produce slapback/comb
   filtering — put several mics through a hardware or USB mixer into one browser.
-- **Compatibility (one release).** `live.state`, the heartbeat's `live` and `GET /live-mic/state` carry `sessions[]`
-  plus the deprecated `session` (the first session on air) for pre-0.4.0 consumers; the shared schema upgrades a
-  pre-0.4.0 encoder's single `session` to `sessions`, and the api sends the old `takeOver` flag only when everything
-  on air is provably the caller's own (fail closed). Still, update all images together.
+- **Contract.** `live.state`, the heartbeat's `live` and `GET /live-mic/state` carry only `sessions[]`; the heartbeat
+  always carries `activeSlots.micSessions`. The pre-0.4.0 single `session`, the `takeOver` flag and the 409 `active`
+  field were removed after 0.5.0, so a 0.3.x encoder no longer works with a current api (or vice versa): update all
+  images together.
 
 ### Presence (who is online)
 
@@ -1293,7 +1293,7 @@ phases below) and checked by hand in the browser.
   `PresenceIndicator.test.tsx`) and on the dev stack (heartbeat → `GET /presence` with two tabs merged, `DELETE`,
   expiry after 45 s).
 - **Several presenters on the live mic (0.4.0, phase 5)** — up to 4 sessions at once, one per user, `sessions[]` in
-  `live.state`/heartbeat/`GET /live-mic/state` (legacy `session` accepted and still sent for one release), the
+  `live.state`/heartbeat/`GET /live-mic/state`  the
   `live.levels` talking subject, −3 dB mic headroom while two or more deliver, the api's own issuance map for
   ownership, per-presenter Stop/Replace in the panel and sidebar, talking presence chips, and the extended headphone
   rule — see [Several presenters on the live mic](#several-presenters-on-the-live-mic). Verified by unit tests

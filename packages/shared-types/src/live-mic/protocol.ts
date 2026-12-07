@@ -234,13 +234,6 @@ export const LIVE_MIC_ENDING_REASONS = {
 } as const;
 
 /**
- * Prefix of the CommandAck `error` with which the encoder refuses a `live.start` because another session is
- * active. The encoder publishes its current `live.state` right before that ack, so the api can answer 409 with
- * the active session instead of a generic 503 even when its mirror had not heard of that session yet.
- */
-export const LIVE_MIC_START_ALREADY_ACTIVE_ERROR = "a live mic session is already active";
-
-/**
  * Several presenters can be on air at once (v0.4.0, brief amendment 13): at most this many sessions that are not
  * `ending`, one per user. A code constant on purpose -- not an env var or a stream setting. Every presenter is one
  * small ffmpeg Opus decoder and ~96 kbit/s of uplink.
@@ -250,8 +243,8 @@ export const LIVE_MIC_MAX_SESSIONS = 4;
 /**
  * Prefix of the CommandAck `error` with which a multi-session encoder refuses a `live.start` because
  * LIVE_MIC_MAX_SESSIONS sessions are already on air (none of them the caller's own, and no `replaceSessionId` was
- * given). Like the legacy busy refusal, the encoder publishes its `live.state` right before the ack. (The legacy
- * LIVE_MIC_START_ALREADY_ACTIVE_ERROR above is only sent by a pre-0.4.0 single-session encoder.)
+ * given). The encoder publishes its `live.state` right before the ack, so the api can answer 409 listing every
+ * presenter even when its mirror had not heard of them yet.
  */
 export const LIVE_MIC_START_CAP_REACHED_ERROR = "the live mic session limit is reached";
 

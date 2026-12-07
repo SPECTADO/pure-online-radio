@@ -32,10 +32,9 @@ its 409/takeOver rule.
   the tail of the **same user's** previous session (or the one it replaced); other presenters overlap freely.
 - **Mixer:** −3 dB on the mic sum while two or more deliver at once (ramped over one frame), unity otherwise; the
   master limiter is unchanged. No per-presenter trim (not needed yet).
-- **Contract:** `live.state` / heartbeat `live` / `GET /live-mic/state` carry `sessions[]`. For **one release** the
-  deprecated `session` is still sent, and a payload with only `session` is upgraded by the shared schema, so an
-  old encoder works with the new api. `takeOver` stays in the command (ignored by the new encoder; the api sends it
-  only when everything on air is provably the caller's own, for an old encoder). Talking flags go on their own
+- **Contract:** `live.state` / heartbeat `live` / `GET /live-mic/state` carry `sessions[]`. For one release
+  (0.4.x-0.5.0) the deprecated `session` was still sent and accepted and `takeOver` stayed in the command, so an old
+  encoder worked with the new api; that compatibility was removed after 0.5.0. Talking flags go on their own
   subject `radio.encoder.status.live.levels` (every 500 ms, on change only, −40 dBFS on-air peak with a 1 s hold),
   not into `live.state`, so level churn never touches session state.
 - **api:** its own `sessionId → userId` map from issuance (amendment 6), the encoder-reported `userId` as fallback;
@@ -52,7 +51,7 @@ its 409/takeOver rule.
   through the HLS stream. Headphones are mandatory (a stream on speakers re-airs everyone); one room = one session
   (two open mics in a room give slapback/comb filtering). Both are documented in README.
 - CPU/bandwidth stay bounded by the cap: one small ffmpeg Opus decoder and ~96 kbit/s per presenter.
-- The legacy `session` field and the `takeOver` compatibility path must be removed in 0.5.0.
+- The legacy `session` field and the `takeOver` compatibility path were removed after 0.5.0 (all images must match).
 - The api's issuance map is in memory: after an api restart, ownership falls back to the encoder-reported userId.
 
 ## Alternatives rejected

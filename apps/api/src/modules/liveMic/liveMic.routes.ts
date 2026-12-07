@@ -5,14 +5,12 @@ import {
   LIVE_MIC_DEFAULT_MUSIC_VOLUME,
   LIVE_MIC_MAX_SESSIONS,
   LIVE_MIC_SESSION_TTL_MS,
-  LIVE_MIC_START_ALREADY_ACTIVE_ERROR,
   LIVE_MIC_START_CAP_REACHED_ERROR,
   LiveMicConflictSchema,
   LiveMicMusicVolumeRequestSchema,
   LiveMicSessionSchema,
   LiveMicStartRequestSchema,
   LiveMicStateSchema,
-  legacyPrimaryLiveSession,
   type LiveMicConflictDTO,
   type LiveMicSessionDTO,
   type LiveMicStateDTO,
@@ -72,7 +70,6 @@ function capReachedBody(sessions: LiveSessionInfo[]): LiveMicConflictDTO {
     reason: "capReached",
     max: LIVE_MIC_MAX_SESSIONS,
     sessions: list,
-    ...(list[0] ? { active: list[0] } : {}),
   });
 }
 
@@ -104,11 +101,8 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
 
 liveMicRoutes.get("/state", authOnly(), async (_req, res, next) => {
   try {
-    const sessions = getLiveSessions();
     const body: LiveMicStateDTO = {
-      sessions,
-      // Deprecated single-session field for one release (pre-0.4.0 panels).
-      session: legacyPrimaryLiveSession(sessions),
+      sessions: getLiveSessions(),
       musicVolume: await readMusicVolume(),
     };
     res.json(LiveMicStateSchema.parse(body));
@@ -163,12 +157,6 @@ liveMicRoutes.post("/session", allow("live.broadcast"), async (req, res, next) =
       const token = randomBytes(24).toString("hex");
       const expiresAt = new Date(Date.now() + LIVE_MIC_SESSION_TTL_MS);
       const musicVolume = await readMusicVolume();
-      // A pre-0.4.0 (single-session) encoder only replaces what is on air when told takeOver, and then replaces
-      // WHATEVER is on air. So it is set only when the mirror proves everything on air is the caller's own or the
-      // session they were allowed to replace (fail closed on an empty/stale mirror); a multi-session encoder
-      // ignores it.
-      const legacyTakeOver = onAir.length > 0 && onAir.every((s) => own.includes(s) || s === replace);
-
       // Registered before publishing so neither the encoder's report nor its refusal can slip past.
       rememberIssuedLiveSession(sessionId, userId, expiresAt.getTime());
       const pending = awaitLiveStart(sessionId, commandId, SESSION_CONFIRM_TIMEOUT_MS);
@@ -181,7 +169,6 @@ liveMicRoutes.post("/session", allow("live.broadcast"), async (req, res, next) =
           userId,
           userName: req.user?.displayName || req.user?.username || "unknown",
           musicVolume,
-          takeOver: legacyTakeOver,
           replaceSessionId: replace?.sessionId ?? null,
         });
       } catch (err) {
@@ -196,14 +183,12 @@ liveMicRoutes.post("/session", allow("live.broadcast"), async (req, res, next) =
         // after an api restart). Nothing was started, so there is nothing to stop.
         forgetIssuedLiveSession(sessionId);
         logger.warn({ sessionId, error: outcome.error }, "[live-mic] encoder refused the live session");
-        const capReached = outcome.error.startsWith(LIVE_MIC_START_CAP_REACHED_ERROR);
-        const busy = capReached || outcome.error.startsWith(LIVE_MIC_START_ALREADY_ACTIVE_ERROR); // pre-0.4.0 encoder
-        if (busy) {
+        if (outcome.error.startsWith(LIVE_MIC_START_CAP_REACHED_ERROR)) {
           // The encoder publishes its live.state right before such a refusal; it may arrive just after the ack, and
           // this api's mirror may be stale (e.g. just after an api restart). A cap refusal guarantees
           // LIVE_MIC_MAX_SESSIONS sessions on air, so wait for all of them (bounded by the timeout) so the 409 lists
-          // every presenter the caller could replace; a legacy refusal only guarantees one.
-          const nowOnAir = await waitForOnAirLiveSessions(capReached ? LIVE_MIC_MAX_SESSIONS : 1, REFUSAL_STATE_WAIT_MS);
+          // every presenter the caller could replace.
+          const nowOnAir = await waitForOnAirLiveSessions(LIVE_MIC_MAX_SESSIONS, REFUSAL_STATE_WAIT_MS);
           res.status(409).json(capReachedBody(nowOnAir));
         } else {
           res.status(503).json({ error: `the encoder refused the live session: ${outcome.error}` });

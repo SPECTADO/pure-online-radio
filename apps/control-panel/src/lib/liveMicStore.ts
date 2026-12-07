@@ -174,14 +174,14 @@ export function describeConflict(body: unknown): string {
   if (!conflict.success) return "The live mic is busy. Try again in a moment.";
   const c = conflict.data;
   if (c.reason === "replaceGone") return "That presenter is no longer on air. Try ON AIR again.";
-  const names = (c.sessions ?? (c.active ? [c.active] : [])).map((s) => s.userName);
+  const names = (c.sessions ?? []).map((s) => s.userName);
   const max = c.max ?? names.length;
   return names.length > 0
     ? `The live mic is full: ${names.join(", ")} ${names.length === 1 ? "is" : "are"} on air (at most ${max} presenters at once). Someone has to stop first${max > 0 ? ", or replace one of them" : ""}.`
     : "The live mic is full. Someone has to stop first.";
 }
 
-/** What the store keeps of the encoder state: the sessions and the music volume (no deprecated `session`). */
+/** What the store keeps of the encoder state: the sessions and the music volume. */
 export interface LiveMicServerState {
   sessions: LiveSessionInfo[];
   musicVolume: number;
@@ -419,7 +419,7 @@ export const useLiveMicStore = create<LiveMicStoreState>((set, get) => {
   async function refreshServerState(): Promise<void> {
     const revision = serverRevision;
     try {
-      // Parsed with the shared schema, which also upgrades a pre-0.4.0 api's single `session` to `sessions`.
+      // Parsed with the shared schema.
       const parsed = LiveMicStateSchema.safeParse(await apiClient.get<unknown>("/live-mic/state"));
       if (parsed.success && revision === serverRevision) applyServerState(parsed.data);
     } catch {
