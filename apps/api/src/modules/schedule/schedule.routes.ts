@@ -7,16 +7,14 @@ import {
   type ScheduleRuleItemDTO,
   type ScheduleRuleItemInputDTO,
 } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { findMedia } from "../../lib/media.js";
 import { logger } from "../../logger.js";
 import { PODCAST_FALLBACK_DURATION_MS } from "../podcasts/constants.js";
 import { triggerBookkeepingOnEdit, triggerFromPrisma, triggerToPrismaData } from "../../lib/scheduleTrigger.js";
 import { queueEntryInclude, toQueueEntryDTOs } from "../queue/queue.routes.js";
+import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const scheduleRoutes = Router();
-
-scheduleRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
 
 const ruleInclude = {
   items: {
@@ -103,7 +101,7 @@ function toScheduleRuleDTO(rule: RuleWithItems) {
 }
 
 // Registered before "/:id" so it isn't shadowed as an id lookup.
-scheduleRoutes.get("/upcoming", async (_req, res) => {
+scheduleRoutes.get("/upcoming", authOnly(), async (_req, res) => {
   const items = await prisma.scheduledItem.findMany({
     where: { status: "PENDING", scheduledFor: { not: null }, scheduleRuleId: { not: null } },
     include: queueEntryInclude,
@@ -113,12 +111,12 @@ scheduleRoutes.get("/upcoming", async (_req, res) => {
   res.json(toQueueEntryDTOs(items));
 });
 
-scheduleRoutes.get("/", async (_req, res) => {
+scheduleRoutes.get("/", authOnly(), async (_req, res) => {
   const rules = await prisma.scheduleRule.findMany({ include: ruleInclude, orderBy: { createdAt: "desc" } });
   res.json(rules.map((rule) => ScheduleRuleSchema.parse(toScheduleRuleDTO(rule))));
 });
 
-scheduleRoutes.get("/:id", async (req, res) => {
+scheduleRoutes.get("/:id", authOnly(), async (req, res) => {
   const rule = await prisma.scheduleRule.findUnique({ where: { id: req.params.id }, include: ruleInclude });
   if (!rule) {
     res.status(404).json({ error: "schedule rule not found" });
@@ -184,7 +182,7 @@ function toRuleItemCreate(item: ScheduleRuleItemInputDTO, index: number) {
   };
 }
 
-scheduleRoutes.post("/", async (req, res) => {
+scheduleRoutes.post("/", allow("rules.manage"), async (req, res) => {
   const parsed = UpsertScheduleRuleRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });
@@ -210,7 +208,7 @@ scheduleRoutes.post("/", async (req, res) => {
   res.status(201).json(ScheduleRuleSchema.parse(toScheduleRuleDTO(rule)));
 });
 
-scheduleRoutes.patch("/:id", async (req, res) => {
+scheduleRoutes.patch("/:id", allow("rules.manage"), async (req, res) => {
   const existing = await prisma.scheduleRule.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "schedule rule not found" });
@@ -246,7 +244,7 @@ scheduleRoutes.patch("/:id", async (req, res) => {
   res.json(ScheduleRuleSchema.parse(toScheduleRuleDTO(rule)));
 });
 
-scheduleRoutes.delete("/:id", async (req, res) => {
+scheduleRoutes.delete("/:id", allow("rules.manage"), async (req, res) => {
   const existing = await prisma.scheduleRule.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "schedule rule not found" });

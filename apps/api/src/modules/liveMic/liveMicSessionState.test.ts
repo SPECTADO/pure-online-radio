@@ -5,27 +5,34 @@ import {
   applyCommandAck,
   applyLiveSnapshot,
   awaitLiveStart,
-  getActiveLiveSession,
-  getBlockingLiveSession,
+  getLiveSessions,
   getLiveSnapshot,
+  getOnAirLiveSessions,
+  liveSessionIdsOf,
+  liveSessionOwner,
+  onNewLiveSession,
+  rememberIssuedLiveSession,
   resetLiveMicState,
+  waitForOnAirLiveSessions,
 } from "./liveMicSessionState.js";
 
 vi.mock("../../logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
 type State = "live" | "connecting" | "reconnecting" | "ending";
-const session = (id: string, state: State = "live") => ({
+const session = (id: string, state: State = "live", userId = "u1") => ({
   sessionId: id,
-  userId: "u1",
+  userId,
   userName: "alice",
   startedAt: "2026-12-05T10:00:00.000Z",
   expiresAt: "2026-12-05T16:00:00.000Z",
   state,
 });
 const snap = (id: string | null, state: State = "live"): LiveStateSnapshot => ({
-  session: id ? session(id, state) : null,
+  sessions: id ? [session(id, state)] : [],
   musicVolume: 0.3,
 });
+const getActiveLiveSession = () => getLiveSessions()[0] ?? null;
+const getBlockingLiveSession = () => getOnAirLiveSessions()[0] ?? null;
 
 afterEach(() => {
   resetLiveMicState();
@@ -33,6 +40,18 @@ afterEach(() => {
 });
 
 describe("live mic state mirror", () => {
+  it("tells onNewLiveSession listeners once per new session id", () => {
+    const seen: string[] = [];
+    const off = onNewLiveSession((s) => seen.push(s.sessionId));
+    applyLiveSnapshot(snap("s1", "connecting"), "2026-12-05T10:00:00.000Z");
+    applyLiveSnapshot(snap("s1", "live"), "2026-12-05T10:00:01.000Z");
+    applyLiveSnapshot(snap(null), "2026-12-05T10:00:02.000Z");
+    applyLiveSnapshot(snap("s2"), "2026-12-05T10:00:03.000Z");
+    off();
+    applyLiveSnapshot(snap("s3"), "2026-12-05T10:00:04.000Z");
+    expect(seen).toEqual(["s1", "s2"]);
+  });
+
   it("is unknown until the encoder reports", () => {
     expect(getLiveSnapshot()).toBeNull();
     expect(getActiveLiveSession()).toBeNull();
@@ -81,6 +100,49 @@ describe("live mic state mirror", () => {
       applyLiveSnapshot(snap("a", state), "2026-12-05T10:00:02.000Z");
       expect(getBlockingLiveSession()?.state).toBe(state);
     }
+  });
+
+  it("holds several sessions; new-session listeners fire per new id; on-air excludes ending", () => {
+    const seen: string[] = [];
+    onNewLiveSession((s) => seen.push(s.sessionId));
+    applyLiveSnapshot({ sessions: [session("a")], musicVolume: 0.3 }, "2026-12-05T10:00:00.000Z");
+    applyLiveSnapshot({ sessions: [session("a"), session("b", "connecting", "u2")], musicVolume: 0.3 }, "2026-12-05T10:00:01.000Z");
+    applyLiveSnapshot({ sessions: [session("a", "ending"), session("b", "live", "u2")], musicVolume: 0.3 }, "2026-12-05T10:00:02.000Z");
+    expect(seen).toEqual(["a", "b"]);
+    expect(getLiveSessions().map((s) => s.sessionId)).toEqual(["a", "b"]);
+    expect(getOnAirLiveSessions().map((s) => s.sessionId)).toEqual(["b"]);
+  });
+
+  it("waitForOnAirLiveSessions resolves once enough sessions are reported, else with what is known", async () => {
+    const p = waitForOnAirLiveSessions(2, 1000);
+    applyLiveSnapshot({ sessions: [session("a")], musicVolume: 0.3 }, "2026-12-05T10:00:00.000Z");
+    applyLiveSnapshot({ sessions: [session("a"), session("b")], musicVolume: 0.3 }, "2026-12-05T10:00:01.000Z");
+    expect((await p).map((s) => s.sessionId)).toEqual(["a", "b"]);
+    vi.useFakeTimers();
+    const q = waitForOnAirLiveSessions(5, 100);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await q).toHaveLength(2);
+  });
+
+  it("issuance map: owner before the encoder reports, falls back to the mirrored userId, expires", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse("2026-12-05T10:00:00.000Z"));
+    expect(liveSessionOwner("x")).toBeUndefined();
+    rememberIssuedLiveSession("x", "u7", Date.now() + 1000);
+    expect(liveSessionOwner("x")).toBe("u7");
+    expect(liveSessionIdsOf("u7")).toEqual(["x"]);
+    applyLiveSnapshot({ sessions: [session("m", "live", "u8")], musicVolume: 0.3 }, new Date().toISOString());
+    expect(liveSessionOwner("m")).toBe("u8");
+    expect(liveSessionIdsOf("u8")).toEqual(["m"]);
+    vi.advanceTimersByTime(1001);
+    expect(liveSessionOwner("x")).toBeUndefined();
+    expect(liveSessionIdsOf("u7")).toEqual([]);
+  });
+
+  it("liveSessionIdsOf skips sessions the encoder reports as ending", () => {
+    rememberIssuedLiveSession("e", "u1", Date.now() + 60_000);
+    applyLiveSnapshot({ sessions: [session("e", "ending")], musicVolume: 0.3 }, new Date().toISOString());
+    expect(liveSessionIdsOf("u1")).toEqual([]);
   });
 
   describe("awaitLiveStart", () => {

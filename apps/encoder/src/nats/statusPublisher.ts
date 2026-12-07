@@ -9,6 +9,7 @@ import {
   RelayStartedStatusSchema,
   RelayEndedStatusSchema,
   LiveStateStatusSchema,
+  LiveLevelsStatusSchema,
   MonitorStateSchema,
   type HeartbeatStatus,
   type MonitorState,
@@ -21,6 +22,7 @@ import {
   type RelayEndedStatus,
   type LiveStateSnapshot,
   type LiveStateStatus,
+  type LiveLevelsStatus,
 } from "@spectado/shared-types";
 import type { NatsClient } from "./natsClient.js";
 import type { HealthMonitor } from "../health/healthMonitor.js";
@@ -52,6 +54,7 @@ export class StatusPublisher {
         primary: this.mixer.primarySlotKind,
         jingle: this.mixer.jingleActive,
         mic: this.mixer.micActive,
+        micSessions: this.getLiveState().sessions.filter((s) => s.state !== "ending").length,
       },
       mixerUnderruns: this.mixer.underrunCount,
       hlsWriterHealthy: this.healthMonitor.isMasterEncoderHealthy(),
@@ -118,6 +121,14 @@ export class StatusPublisher {
     const validated = LiveStateStatusSchema.parse(status);
     this.natsClient.publish(NATS_SUBJECTS.encoderStatus.liveState, validated);
     this.logger.debug({ status: validated }, "published live state");
+  }
+
+  /** `live.levels`: who is talking (LiveMicController publishes only on change). */
+  publishLiveLevels(levels: Omit<LiveLevelsStatus, "ts">): void {
+    const status: LiveLevelsStatus = { ts: new Date().toISOString(), ...levels };
+    const validated = LiveLevelsStatusSchema.parse(status);
+    this.natsClient.publish(NATS_SUBJECTS.encoderStatus.liveLevels, validated);
+    this.logger.debug({ status: validated }, "published live levels");
   }
 
   /** `status.monitor`: the resolved mix state for the panel's Realtime monitor (see nats/monitorState.ts). */

@@ -1,6 +1,12 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { readFileSync } from "node:fs";
+
+// Shown at the bottom of the side menu (NavSidebar). Read from this app's package.json, which the release
+// process bumps together with the root one.
+const appVersion = (JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string })
+  .version;
 
 // Local dev target for the API. Override by exporting VITE_DEV_API_PROXY_TARGET
 // before running `pnpm dev` if the API is running somewhere other than :3000.
@@ -18,6 +24,7 @@ const devHlsProxyTarget = process.env.VITE_DEV_HLS_PROXY_TARGET ?? "http://local
 
 export default defineConfig({
   base: "/manage/",
+  define: { __APP_VERSION__: JSON.stringify(appVersion) },
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {

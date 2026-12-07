@@ -13,6 +13,7 @@ import { AdUploadModal } from "../components/AdUploadModal";
 import { AdEditModal } from "../components/AdEditModal";
 import { formatDateTime, formatDuration } from "../lib/format";
 import { useTimeFormat } from "../lib/useTimeFormat";
+import { gateProps, useCan } from "../lib/permissions";
 
 const selectClass =
   "rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500";
@@ -55,6 +56,10 @@ export function AdsLibraryPage() {
   const queryClient = useQueryClient();
   const stopPreview = useAudioPreviewStore((s) => s.stop);
   const addToQueue = useAddToQueue();
+  const canQueue = useCan("queue.manage");
+  const canUpload = useCan("library.ads.upload");
+  const canEdit = useCan("library.ads.edit");
+  const canDelete = useCan("library.ads.delete");
   const timeFormat = useTimeFormat();
   const query = useQuery({
     queryKey: ["library", "ads"],
@@ -100,8 +105,9 @@ export function AdsLibraryPage() {
         <h1 className="text-2xl font-semibold text-slate-900">Ads Library</h1>
         <button
           type="button"
+          {...gateProps(canUpload, "library.ads.upload")}
           onClick={() => setShowUpload(true)}
-          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
         >
           Upload ad
         </button>
@@ -177,16 +183,23 @@ export function AdsLibraryPage() {
                     <div className="flex justify-end gap-2">
                       <button
                         type="button"
+                        {...gateProps(canQueue, "queue.manage")}
                         onClick={() => addToQueue.mutate({ mediaKind: "AD", mediaId: ad.id, title: ad.title })}
                         className={rowActionButton}
                       >
                         Add to queue
                       </button>
-                      <button type="button" onClick={() => setEditing(ad)} className={rowActionButton}>
+                      <button
+                        type="button"
+                        {...gateProps(canEdit, "library.ads.edit")}
+                        onClick={() => setEditing(ad)}
+                        className={rowActionButton}
+                      >
                         Edit
                       </button>
                       <button
                         type="button"
+                        {...gateProps(canDelete, "library.ads.delete")}
                         onClick={() => setPendingDelete(ad)}
                         className={rowActionButtonDanger}
                       >

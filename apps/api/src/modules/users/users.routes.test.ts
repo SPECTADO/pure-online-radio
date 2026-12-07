@@ -1,0 +1,493 @@
+/**
+ * User management + own-account routes (brief §2.6, §5 P2, amendments 1/2/10) against an in-memory user
+ * table, with the REAL requireAuth (tokens, session version, isActive) so revocation is tested end to end.
+ */
+import bcrypt from "bcryptjs";
+import cookieParser from "cookie-parser";
+import express from "express";
+import jwt from "jsonwebtoken";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+interface Row {
+  id: string;
+  username: string;
+  passwordHash: string;
+  displayName: string | null;
+  role: "ADMIN" | "MANAGER";
+  permissions: string[];
+  isActive: boolean;
+  sessionVersion: number;
+  lastLoginAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const db = vi.hoisted(() => ({
+  users: [] as Row[],
+  audit: [] as Array<Record<string, unknown>>,
+  /** How many upcoming $transaction calls fail with a serialization error (P2034). */
+  failSerializable: 0,
+  txCalls: 0,
+  isolation: [] as unknown[],
+  /** When set, the next active-ADMIN count returns this (simulates a concurrent demotion). */
+  forcedAdminCount: null as number | null,
+}));
+const publishStop = vi.hoisted(() => vi.fn(async () => ({})));
+const liveSession = vi.hoisted(() => ({
+  current: null as null | { sessionId: string; userId: string; state: string },
+  extra: [] as string[],
+}));
+
+vi.mock("../../config/env.js", () => ({
+  config: { cookieSecure: false, jwt: { secret: "users-test-secret", accessTtl: "15m", refreshTtl: "7d" } },
+}));
+vi.mock("../../logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
+vi.mock("../../nats/publishers.js", () => ({ publishLiveStopCommand: publishStop }));
+// Several presenters: the mock answers every session id the user owns (mirror + issuance map).
+vi.mock("../liveMic/liveMicSessionState.js", () => ({
+  liveSessionIdsOf: (userId: string) =>
+    liveSession.current && liveSession.current.userId === userId && liveSession.current.state !== "ending"
+      ? [liveSession.current.sessionId, ...(liveSession.extra ?? [])]
+      : [],
+}));
+const presence = vi.hoisted(() => ({ drop: vi.fn(async (_userId: string) => {}), publish: vi.fn(async () => {}) }));
+vi.mock("../presence/presenceStore.js", () => ({ dropUserPresence: presence.drop, publishPresenceIfChanged: presence.publish }));
+vi.mock("@spectado/database", () => {
+  const pick = (row: Row) => ({ ...row });
+  const user = {
+    findUnique: vi.fn(async ({ where }: { where: { id?: string; username?: string } }) => {
+      const row = db.users.find((u) => (where.id ? u.id === where.id : u.username === where.username));
+      return row ? pick(row) : null;
+    }),
+    findMany: vi.fn(async () => db.users.map(pick)),
+    count: vi.fn(async ({ where }: { where: { role: string; isActive: boolean } }) => {
+      if (db.forcedAdminCount !== null) {
+        const forced = db.forcedAdminCount;
+        db.forcedAdminCount = null;
+        return forced;
+      }
+      return db.users.filter((u) => u.role === where.role && u.isActive === where.isActive).length;
+    }),
+    create: vi.fn(async ({ data }: { data: Partial<Row> }) => {
+      if (db.users.some((u) => u.username === data.username)) throw Object.assign(new Error("dup"), { code: "P2002" });
+      const row: Row = {
+        id: `u${db.users.length + 1}`,
+        displayName: null,
+        role: "MANAGER",
+        permissions: [],
+        isActive: true,
+        sessionVersion: 0,
+        lastLoginAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        passwordHash: "",
+        username: "",
+        ...data,
+      } as Row;
+      db.users.push(row);
+      return pick(row);
+    }),
+    update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const row = db.users.find((u) => u.id === where.id);
+      if (!row) throw Object.assign(new Error("missing"), { code: "P2025" });
+      for (const [k, v] of Object.entries(data)) {
+        if (v && typeof v === "object" && "increment" in (v as object)) {
+          const rec = row as unknown as Record<string, number>;
+          rec[k] = (rec[k] ?? 0) + (v as { increment: number }).increment;
+        } else {
+          (row as unknown as Record<string, unknown>)[k] = v;
+        }
+      }
+      return pick(row);
+    }),
+  };
+  const prisma = {
+    user,
+    auditEvent: {
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        db.audit.push(data);
+        return data;
+      }),
+    },
+    // Snapshot-and-rollback transaction: a thrown error restores the table.
+    $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>, opts?: { isolationLevel?: unknown }) => {
+      db.txCalls++;
+      db.isolation.push(opts?.isolationLevel);
+      if (db.failSerializable > 0) {
+        db.failSerializable--;
+        throw Object.assign(new Error("write conflict"), { code: "P2034" });
+      }
+      const snapshot = db.users.map((u) => ({ ...u }));
+      try {
+        return await fn(prisma);
+      } catch (err) {
+        db.users = snapshot;
+        throw err;
+      }
+    }),
+  };
+  return { prisma };
+});
+
+const { mountRoutes } = await import("../../middleware/routeAccess.js");
+const { usersRoutes } = await import("./users.routes.js");
+const { authRoutes } = await import("../auth/auth.routes.js");
+const { MANAGER_BACKFILL_PERMISSIONS } = await import("@spectado/shared-types");
+
+const app = express();
+app.use(cookieParser());
+app.use(express.json());
+mountRoutes(app, "/users", usersRoutes);
+mountRoutes(app, "/auth", authRoutes);
+app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  res.status(500).json({ error: err.message });
+});
+
+let server: Server;
+let base = "";
+beforeAll(async () => {
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, "127.0.0.1", () => resolve());
+  });
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+const PASSWORD_HASH = bcrypt.hashSync("old-password", 4);
+
+function row(id: string, overrides: Partial<Row> = {}): Row {
+  return {
+    id,
+    username: id,
+    passwordHash: PASSWORD_HASH,
+    displayName: null,
+    role: "MANAGER",
+    permissions: [],
+    isActive: true,
+    sessionVersion: 0,
+    lastLoginAt: null,
+    createdAt: new Date("2026-01-01T00:00:00Z"),
+    updatedAt: new Date("2026-01-01T00:00:00Z"),
+    ...overrides,
+  };
+}
+
+const find = (id: string) => db.users.find((u) => u.id === id)!;
+
+function cookieFor(id: string, sv = find(id)?.sessionVersion ?? 0): string {
+  return `access_token=${jwt.sign({ id, sv, typ: "access" }, "users-test-secret", { expiresIn: 60 })}`;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function call(method: string, path: string, as: string | null, body?: unknown): Promise<{ status: number; body: any; setCookie: string[] }> {
+  const headers: Record<string, string> = {};
+  if (as) headers.cookie = cookieFor(as);
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const r = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await r.text();
+  return { status: r.status, body: text ? JSON.parse(text) : {}, setCookie: r.headers.getSetCookie() };
+}
+
+const usersManager = [...MANAGER_BACKFILL_PERMISSIONS, "users.manage"];
+
+beforeEach(() => {
+  db.users = [
+    row("admin", { role: "ADMIN" }),
+    row("admin2", { role: "ADMIN" }),
+    // A non-ADMIN user manager: holds everything except audit.view and settings.stream.
+    row("mgr", { permissions: usersManager }),
+    row("presenter", { permissions: ["live.broadcast", "queue.manage"] }),
+  ];
+  db.audit = [];
+  db.failSerializable = 0;
+  db.txCalls = 0;
+  db.isolation = [];
+  db.forcedAdminCount = null;
+  liveSession.current = null;
+  publishStop.mockClear();
+});
+
+describe("GET/POST /users", () => {
+  it("lists users without secrets", async () => {
+    const r = await call("GET", "/users", "admin");
+    expect(r.status).toBe(200);
+    expect(r.body).toHaveLength(4);
+    expect(JSON.stringify(r.body)).not.toContain("passwordHash");
+    expect(JSON.stringify(r.body)).not.toContain("sessionVersion");
+  });
+
+  it("needs users.manage", async () => {
+    expect((await call("GET", "/users", "presenter")).status).toBe(403);
+    expect((await call("GET", "/users", null)).status).toBe(401);
+  });
+
+  it("creates a user, stores normalized keys and writes an audit row without the password", async () => {
+    const r = await call("POST", "/users", "admin", {
+      username: "newbie",
+      password: "secret-pass-1",
+      displayName: "New Bie",
+      permissions: ["queue.manage", "live.broadcast", "queue.manage"],
+    });
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({ username: "newbie", role: "MANAGER", permissions: ["queue.manage", "live.broadcast"] });
+    expect(await bcrypt.compare("secret-pass-1", find(r.body.id).passwordHash)).toBe(true);
+    const event = db.audit.find((e) => e.action === "user.create")!;
+    expect(event).toMatchObject({ userId: "admin", targetType: "user", targetId: r.body.id });
+    expect(JSON.stringify(event)).not.toContain("secret-pass-1");
+  });
+
+  it("rejects a duplicate username (409) and a short password (400)", async () => {
+    expect((await call("POST", "/users", "admin", { username: "mgr", password: "long-enough" })).status).toBe(409);
+    expect((await call("POST", "/users", "admin", { username: "x1y", password: "short" })).status).toBe(400);
+  });
+
+  it("a non-ADMIN may not create an ADMIN or grant keys it lacks (or users.manage)", async () => {
+    const admin = await call("POST", "/users", "mgr", { username: "boss", password: "long-enough", role: "ADMIN" });
+    expect(admin.status).toBe(403);
+    const lacking = await call("POST", "/users", "mgr", { username: "aud", password: "long-enough", permissions: ["audit.view"] });
+    expect(lacking.status).toBe(403);
+    expect(lacking.body.keys).toEqual(["audit.view"]);
+    const um = await call("POST", "/users", "mgr", { username: "umx", password: "long-enough", permissions: ["users.manage"] });
+    expect(um.status).toBe(403);
+    const ok = await call("POST", "/users", "mgr", { username: "ok1", password: "long-enough", permissions: ["queue.manage"] });
+    expect(ok.status).toBe(201);
+  });
+});
+
+describe("PATCH /users/:id: lockout invariants", () => {
+  it("an ADMIN may demote or deactivate another ADMIN while an active ADMIN remains", async () => {
+    expect((await call("PATCH", "/users/admin2", "admin", { role: "MANAGER" })).status).toBe(200);
+    expect(find("admin2").role).toBe("MANAGER");
+    expect(find("admin2").sessionVersion).toBe(1); // role change logs out
+    // admin2 is now a MANAGER: it may not touch the remaining ADMIN at all.
+    find("admin2").permissions = ["users.manage"];
+    expect((await call("PATCH", "/users/admin", "admin2", { isActive: false })).status).toBe(403);
+    expect(find("admin").isActive).toBe(true);
+  });
+
+  it("refuses when the update would leave zero active ADMINs even though the policy allowed it", async () => {
+    // Inconsistent starting state (e.g. a concurrent change): the only "other" ADMIN is inactive and the
+    // actor is an ADMIN whose own row the count no longer sees as ADMIN.
+    db.users = [row("a", { role: "ADMIN" }), row("b", { role: "ADMIN" })];
+    // Make the count blind to `a` (as if a concurrent tx demoted it) by deactivating it after auth.
+    db.forcedAdminCount = 0;
+    const r = await call("PATCH", "/users/b", "a", { isActive: false });
+    expect(r.status).toBe(409);
+    expect(r.body.error).toMatch(/active admin/);
+    expect(find("b").isActive).toBe(true); // rolled back
+  });
+
+  it("no self-demote, self-deactivate, removing own users.manage or own password reset", async () => {
+    expect((await call("PATCH", "/users/admin", "admin", { role: "MANAGER" })).status).toBe(409);
+    expect((await call("PATCH", "/users/admin", "admin", { isActive: false })).status).toBe(409);
+    const own = await call("PATCH", "/users/mgr", "mgr", { permissions: ["queue.manage"] });
+    expect(own.status).toBe(409);
+    expect(own.body.error).toMatch(/users\.manage/);
+    expect((await call("PATCH", "/users/mgr", "mgr", { password: "another-one" })).status).toBe(400);
+    // Editing one's own display name is fine.
+    expect((await call("PATCH", "/users/mgr", "mgr", { displayName: "Manager" })).status).toBe(200);
+  });
+
+  it("a non-ADMIN may not edit an ADMIN, change roles, or grant keys it lacks; it may remove keys", async () => {
+    expect((await call("PATCH", "/users/admin", "mgr", { displayName: "x" })).status).toBe(403);
+    expect((await call("PATCH", "/users/presenter", "mgr", { role: "ADMIN" })).status).toBe(403);
+    const grant = await call("PATCH", "/users/presenter", "mgr", { permissions: ["live.broadcast", "settings.stream"] });
+    expect(grant.status).toBe(403);
+    expect(grant.body.keys).toEqual(["settings.stream"]);
+    // presenter already holding a key the actor lacks keeps it: not a grant.
+    find("presenter").permissions = ["live.broadcast", "audit.view"];
+    const keep = await call("PATCH", "/users/presenter", "mgr", { permissions: ["audit.view", "queue.manage"] });
+    expect(keep.status).toBe(200);
+    expect(keep.body.permissions).toEqual(["queue.manage", "audit.view"]);
+  });
+
+  it("a non-ADMIN may not reset the password of (or reactivate) a user holding keys it lacks", async () => {
+    // mgr lacks settings.stream and audit.view; it cannot hand them to itself by taking the account over.
+    find("presenter").permissions = ["live.broadcast", "settings.stream"];
+    const reset = await call("PATCH", "/users/presenter", "mgr", { password: "takeover-pass" });
+    expect(reset.status).toBe(403);
+    expect(reset.body.keys).toEqual(["settings.stream"]);
+    expect(await bcrypt.compare("old-password", find("presenter").passwordHash)).toBe(true);
+    // A peer holding users.manage is out of reach too.
+    db.users.push(row("peer", { permissions: ["users.manage", "queue.manage"] }));
+    expect((await call("PATCH", "/users/peer", "mgr", { password: "takeover-pass" })).status).toBe(403);
+    // Reactivating a more privileged account is refused the same way.
+    find("presenter").isActive = false;
+    expect((await call("PATCH", "/users/presenter", "mgr", { isActive: true })).status).toBe(403);
+    expect(find("presenter").isActive).toBe(false);
+    // A user whose keys mgr holds itself is fine.
+    find("presenter").permissions = ["live.broadcast"];
+    find("presenter").isActive = true;
+    expect((await call("PATCH", "/users/presenter", "mgr", { password: "fresh-pass-1" })).status).toBe(200);
+  });
+
+  it("refused attempts are audited with the violation, keys and field names, never the password", async () => {
+    find("presenter").permissions = ["settings.stream"];
+    await call("PATCH", "/users/presenter", "mgr", { password: "takeover-pass" });
+    await call("POST", "/users", "mgr", { username: "aud2", password: "long-enough", permissions: ["audit.view"] });
+    await call("POST", "/users/admin/logout-everywhere", "mgr");
+    await call("PATCH", "/users/mgr", "mgr", { isActive: false });
+    const update = db.audit.find((e) => e.action === "user.updateDenied" && e.targetId === "presenter")!;
+    expect(update).toMatchObject({ userId: "mgr", targetType: "user" });
+    expect(update.meta).toMatchObject({ status: 403, keys: ["settings.stream"], fields: ["password"] });
+    expect(db.audit.find((e) => e.action === "user.createDenied")?.meta).toMatchObject({ keys: ["audit.view"] });
+    expect(db.audit.find((e) => e.action === "user.logoutEverywhereDenied")).toMatchObject({ targetId: "admin" });
+    expect(db.audit.find((e) => e.action === "user.updateDenied" && e.targetId === "mgr")?.meta).toMatchObject({
+      status: 409,
+    });
+    expect(JSON.stringify(db.audit)).not.toContain("takeover-pass");
+    expect(JSON.stringify(db.audit)).not.toContain("long-enough");
+  });
+
+  it("an empty PATCH is a 400 and an unchanged one writes no audit row", async () => {
+    expect((await call("PATCH", "/users/presenter", "admin", {})).status).toBe(400);
+    const same = await call("PATCH", "/users/presenter", "admin", { displayName: null, permissions: ["live.broadcast", "queue.manage"] });
+    expect(same.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(db.audit).toHaveLength(0);
+  });
+
+  it("runs SERIALIZABLE and retries a P2034 write conflict", async () => {
+    db.failSerializable = 2;
+    const r = await call("PATCH", "/users/presenter", "admin", { displayName: "Pres" });
+    expect(r.status).toBe(200);
+    expect(db.txCalls).toBe(3);
+    expect(db.isolation.every((level) => level === "Serializable")).toBe(true);
+  });
+
+  it("404 for an unknown user", async () => {
+    expect((await call("PATCH", "/users/nobody", "admin", { displayName: "x" })).status).toBe(404);
+  });
+});
+
+describe("PATCH /users/:id: revocation", () => {
+  it("deactivation logs the user out at once, stops their live session and is audited", async () => {
+    liveSession.current = { sessionId: "s1", userId: "presenter", state: "live" };
+    expect((await call("GET", "/auth/me", "presenter")).status).toBe(200);
+    const presenterCookie = cookieFor("presenter");
+
+    const r = await call("PATCH", "/users/presenter", "admin", { isActive: false });
+    expect(r.status).toBe(200);
+    expect(find("presenter").sessionVersion).toBe(1);
+    const me = await fetch(`${base}/auth/me`, { headers: { cookie: presenterCookie } });
+    expect(me.status).toBe(401);
+    expect(publishStop).toHaveBeenCalledWith({ sessionId: "s1", userId: "admin" });
+    const event = db.audit.find((e) => e.action === "user.deactivate")!;
+    expect(event).toMatchObject({ userId: "admin", targetId: "presenter" });
+    // Amendment 12: their presence goes at once.
+    expect(presence.drop).toHaveBeenCalledWith("presenter");
+  });
+
+  it("presence: a permission-only change republishes the snapshot without dropping the user", async () => {
+    presence.drop.mockClear();
+    presence.publish.mockClear();
+    await call("PATCH", "/users/presenter", "admin", { permissions: ["queue.manage"] });
+    expect(presence.drop).not.toHaveBeenCalled();
+    expect(presence.publish).toHaveBeenCalled();
+  });
+
+  it("taking live.broadcast away stops every session of theirs but keeps them logged in", async () => {
+    liveSession.current = { sessionId: "s2", userId: "presenter", state: "live" };
+    liveSession.extra = ["s2-issued"];
+    const r = await call("PATCH", "/users/presenter", "admin", { permissions: ["queue.manage"] });
+    expect(r.status).toBe(200);
+    expect(find("presenter").sessionVersion).toBe(0);
+    expect(publishStop).toHaveBeenCalledWith({ sessionId: "s2", userId: "admin" });
+    expect(publishStop).toHaveBeenCalledWith({ sessionId: "s2-issued", userId: "admin" });
+    liveSession.extra = [];
+    // Exactly one row: the explicit user.update, not a second generic one from the allow() guard's hook.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(db.audit).toHaveLength(1);
+    const event = db.audit.find((e) => e.action === "user.update")!;
+    expect(event.meta).toMatchObject({ changes: { permissions: { added: [], removed: ["live.broadcast"] } } });
+  });
+
+  it("a permission change applies on the next request without logging out", async () => {
+    expect((await call("GET", "/users", "presenter")).status).toBe(403);
+    await call("PATCH", "/users/presenter", "admin", { permissions: ["users.manage"] });
+    expect((await call("GET", "/users", "presenter")).status).toBe(200);
+  });
+
+  it("a password reset and a role change bump the session version; the audit never holds the password", async () => {
+    await call("PATCH", "/users/presenter", "admin", { password: "brand-new-pass" });
+    expect(find("presenter").sessionVersion).toBe(1);
+    expect(await bcrypt.compare("brand-new-pass", find("presenter").passwordHash)).toBe(true);
+    await call("PATCH", "/users/presenter", "admin", { role: "ADMIN" });
+    expect(find("presenter").sessionVersion).toBe(2);
+    expect(JSON.stringify(db.audit)).not.toContain("brand-new-pass");
+    expect(db.audit.some((e) => (e.meta as { changes?: { passwordReset?: boolean } }).changes?.passwordReset)).toBe(true);
+  });
+
+  it("POST /users/:id/logout-everywhere bumps the version; a non-ADMIN cannot do it to an ADMIN", async () => {
+    presence.drop.mockClear();
+    expect((await call("POST", "/users/presenter/logout-everywhere", "mgr")).status).toBe(204);
+    expect(find("presenter").sessionVersion).toBe(1);
+    expect(presence.drop).toHaveBeenCalledWith("presenter");
+    expect((await call("POST", "/users/admin/logout-everywhere", "mgr")).status).toBe(403);
+  });
+});
+
+describe("own account", () => {
+  it("change-password needs the current password, bumps sv and re-issues working cookies", async () => {
+    const wrong = await call("POST", "/auth/change-password", "presenter", {
+      currentPassword: "nope-nope",
+      newPassword: "fresh-password",
+    });
+    expect(wrong.status).toBe(401);
+    expect(db.audit.some((e) => e.action === "auth.changePasswordFailed")).toBe(true);
+
+    const oldCookie = cookieFor("presenter");
+    const ok = await call("POST", "/auth/change-password", "presenter", {
+      currentPassword: "old-password",
+      newPassword: "fresh-password",
+    });
+    expect(ok.status).toBe(200);
+    expect(find("presenter").sessionVersion).toBe(1);
+    expect(await bcrypt.compare("fresh-password", find("presenter").passwordHash)).toBe(true);
+    // The old session is dead; the re-issued cookie works.
+    expect((await fetch(`${base}/auth/me`, { headers: { cookie: oldCookie } })).status).toBe(401);
+    const access = ok.setCookie.find((c) => c.startsWith("access_token="))!.split(";")[0]!;
+    expect((await fetch(`${base}/auth/me`, { headers: { cookie: access } })).status).toBe(200);
+    expect(ok.setCookie.some((c) => c.startsWith("refresh_token="))).toBe(true);
+    expect(JSON.stringify(db.audit)).not.toContain("fresh-password");
+  });
+
+  it("change-password rejects a too-short or unchanged password", async () => {
+    expect(
+      (await call("POST", "/auth/change-password", "presenter", { currentPassword: "old-password", newPassword: "short" }))
+        .status,
+    ).toBe(400);
+    expect(
+      (
+        await call("POST", "/auth/change-password", "presenter", {
+          currentPassword: "old-password",
+          newPassword: "old-password",
+        })
+      ).status,
+    ).toBe(400);
+  });
+
+  it("logout-everywhere bumps sv and clears cookies", async () => {
+    presence.drop.mockClear();
+    const r = await call("POST", "/auth/logout-everywhere", "presenter");
+    expect(r.status).toBe(204);
+    expect(find("presenter").sessionVersion).toBe(1);
+    expect(presence.drop).toHaveBeenCalledWith("presenter");
+    expect(r.setCookie.some((c) => c.startsWith("access_token=;"))).toBe(true);
+  });
+
+  it("logins are audited, failures with a truncated username and no user id", async () => {
+    const ok = await call("POST", "/auth/login", null, { username: "presenter", password: "old-password" });
+    expect(ok.status).toBe(200);
+    expect(db.audit.find((e) => e.action === "auth.login")).toMatchObject({ userId: "presenter" });
+    const longName = "x".repeat(300);
+    const bad = await call("POST", "/auth/login", null, { username: longName, password: "whatever" });
+    expect(bad.status).toBe(401);
+    const failed = db.audit.find((e) => e.action === "auth.loginFailed")!;
+    expect(failed.userId).toBeNull();
+    expect((failed.meta as { username: string }).username).toHaveLength(64);
+    expect(JSON.stringify(failed)).not.toContain("whatever");
+  });
+});

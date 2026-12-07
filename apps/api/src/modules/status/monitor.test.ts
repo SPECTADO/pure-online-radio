@@ -17,10 +17,15 @@ vi.mock("../../redis/client.js", () => ({
   getRedisUptimeSec: async () => null,
 }));
 vi.mock("../../logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
-vi.mock("../../middleware/auth.js", () => ({
-  requireAuth: (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
-  requireRole: () => (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
-}));
+vi.mock("../../middleware/auth.js", () => {
+  const pass = () => (_req: express.Request, _res: express.Response, next: express.NextFunction) => next();
+  return {
+    requireAuth: (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
+    requirePermission: pass,
+    requireAnyPermission: pass,
+  };
+});
+vi.mock("../../middleware/internalOnly.js", () => ({ internalOnly: vi.fn() }));
 vi.mock("@spectado/database", () => ({ prisma: {} }));
 vi.mock("../../lib/storage.js", () => ({ getStorageStats: vi.fn(), isStorageHealthy: vi.fn() }));
 vi.mock("../../nats/client.js", () => ({ getNatsUptimeSec: vi.fn(), isNatsConnected: vi.fn() }));

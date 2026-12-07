@@ -13,9 +13,17 @@ import { logger } from "../../logger.js";
  * session's lifetime from wall-clock time. In-process memory is enough: docker-compose.yml runs a single `api`
  * instance.
  *
+ * Several presenters can be on air at once (v0.4.0): the snapshot holds `sessions[]`. A pre-0.4.0 encoder's
+ * single `session` is upgraded to a one-element list by the shared schema, so nothing here reads `session`.
+ *
  * The only time-based rule is encoder liveness: if no snapshot has arrived for HEARTBEAT_STALE_MS (the same
  * threshold GET /status uses to call the encoder offline), the encoder is presumed down and nothing it last
- * reported can still be on air, so the session reads as null.
+ * reported can still be on air, so the session list reads as empty.
+ *
+ * Separately, the api keeps its OWN `sessionId -> userId` map from issuance (POST /live-mic/session, brief
+ * amendment 6): ownership checks use it first, so they do not depend on the encoder having reported the session
+ * yet. It is in memory too (lost on an api restart, when the mirrored `userId` -- which this api put into the
+ * live.start command itself -- is the fallback).
  */
 let snapshot: LiveStateSnapshot | null = null;
 /** Encoder timestamp (ms) of the snapshot held, used to drop out-of-order deliveries. */
@@ -43,6 +51,18 @@ interface StartWaiter {
 const waiters = new Set<StartWaiter>();
 /** Called after every accepted snapshot (see waitForBlockingLiveSession). */
 const snapshotListeners = new Set<() => void>();
+/** Called once per session id the mirror sees for the first time (see onNewLiveSession). */
+const newSessionListeners = new Set<(session: LiveSessionInfo) => void>();
+
+/**
+ * Registers `listener` for every session the mirror newly learns of: a fresh start, and -- after an api
+ * restart -- whatever the first snapshot reports as already on air. Used to re-check that the session's
+ * user may still broadcast (users/liveMicRevocation.ts). Returns an unsubscribe function.
+ */
+export function onNewLiveSession(listener: (session: LiveSessionInfo) => void): () => void {
+  newSessionListeners.add(listener);
+  return () => newSessionListeners.delete(listener);
+}
 
 /** Applies a snapshot from `live.state` or a heartbeat. Reordered (older) snapshots are ignored. */
 export function applyLiveSnapshot(next: LiveStateSnapshot, ts: string): void {
@@ -51,17 +71,24 @@ export function applyLiveSnapshot(next: LiveStateSnapshot, ts: string): void {
     if (tsMs < snapshotTs && snapshotTs - tsMs <= MAX_REORDER_MS) return;
     snapshotTs = tsMs;
   }
-  const prevId = snapshot?.session?.sessionId ?? null;
-  const nextId = next.session?.sessionId ?? null;
+  const prevIds = new Set((snapshot?.sessions ?? []).map((s) => s.sessionId));
+  const nextIds = new Set(next.sessions.map((s) => s.sessionId));
   snapshot = next;
   receivedAtMs = Date.now();
-  if (prevId !== nextId) {
-    logger.info({ sessionId: nextId, previous: prevId, state: next.session?.state }, "[live-mic] encoder session changed");
+  const changed = prevIds.size !== nextIds.size || [...nextIds].some((id) => !prevIds.has(id));
+  if (changed) {
+    logger.info(
+      { sessions: next.sessions.map((s) => ({ sessionId: s.sessionId, userId: s.userId, state: s.state })), previous: [...prevIds] },
+      "[live-mic] encoder sessions changed",
+    );
   }
   for (const listener of [...snapshotListeners]) listener();
-  if (nextId === null) return;
+  for (const session of next.sessions) {
+    if (prevIds.has(session.sessionId)) continue;
+    for (const listener of [...newSessionListeners]) listener(session);
+  }
   for (const w of [...waiters]) {
-    if (w.sessionId === nextId) w.settle({ kind: "reported" });
+    if (nextIds.has(w.sessionId)) w.settle({ kind: "reported" });
   }
 }
 
@@ -82,41 +109,94 @@ export function getLiveSnapshot(): LiveStateSnapshot | null {
   return isFresh() ? snapshot : null;
 }
 
-/** The session the encoder currently reports (any state, including `ending`), or null. */
-export function getActiveLiveSession(): LiveSessionInfo | null {
-  return getLiveSnapshot()?.session ?? null;
+/** Every session the encoder currently reports (any state, including `ending`), oldest first. */
+export function getLiveSessions(): LiveSessionInfo[] {
+  return getLiveSnapshot()?.sessions ?? [];
 }
 
 /**
- * The session that blocks a new start: like getActiveLiveSession, but a session that is `ending` (draining
- * its last buffered audio) does not count -- the encoder accepts a new start then and fades the old one out.
+ * The sessions on air: like getLiveSessions, but without the ones that are `ending` (draining their last buffered
+ * audio) -- those count neither toward LIVE_MIC_MAX_SESSIONS nor as "on air".
  */
-export function getBlockingLiveSession(): LiveSessionInfo | null {
-  const s = getActiveLiveSession();
-  return s && s.state !== "ending" ? s : null;
+export function getOnAirLiveSessions(): LiveSessionInfo[] {
+  return getLiveSessions().filter((s) => s.state !== "ending");
+}
+
+/** The reported session with this id (any state), or null. */
+export function getLiveSession(sessionId: string): LiveSessionInfo | null {
+  return getLiveSessions().find((s) => s.sessionId === sessionId) ?? null;
 }
 
 /**
- * The blocking session, waiting up to `timeoutMs` for a snapshot that reports one. Used after the encoder refused
- * a start because a session is active: it publishes its live.state just before that ack, but the two arrive on
- * different subjects, so the state may land a moment after the ack.
+ * The on-air sessions, waiting up to `timeoutMs` for a snapshot that reports at least `minCount` of them. Used after
+ * the encoder refused a start because the cap is reached: it publishes its live.state just before that ack, but the
+ * two arrive on different subjects, so the state may land a moment after the ack. Resolves with whatever is known
+ * at the timeout.
  */
-export function waitForBlockingLiveSession(timeoutMs: number): Promise<LiveSessionInfo | null> {
-  const now = getBlockingLiveSession();
-  if (now) return Promise.resolve(now);
+export function waitForOnAirLiveSessions(minCount: number, timeoutMs: number): Promise<LiveSessionInfo[]> {
+  const now = getOnAirLiveSessions();
+  if (now.length >= minCount) return Promise.resolve(now);
   return new Promise((resolve) => {
-    const done = (value: LiveSessionInfo | null) => {
+    const done = () => {
       clearTimeout(timer);
       snapshotListeners.delete(listener);
-      resolve(value);
+      resolve(getOnAirLiveSessions());
     };
     const listener = () => {
-      const s = getBlockingLiveSession();
-      if (s) done(s);
+      if (getOnAirLiveSessions().length >= minCount) done();
     };
-    const timer = setTimeout(() => done(null), timeoutMs);
+    const timer = setTimeout(done, timeoutMs);
     snapshotListeners.add(listener);
   });
+}
+
+// --- the api's own issuance map (brief amendment 6) ---
+
+interface IssuedSession {
+  userId: string | null;
+  expiresAtMs: number;
+}
+const issued = new Map<string, IssuedSession>();
+
+/** Records who a session was issued to. Called by POST /live-mic/session BEFORE the live.start is published. */
+export function rememberIssuedLiveSession(sessionId: string, userId: string | null, expiresAtMs: number): void {
+  const now = Date.now();
+  for (const [id, entry] of issued) if (entry.expiresAtMs <= now) issued.delete(id);
+  issued.set(sessionId, { userId, expiresAtMs });
+}
+
+/** Forgets an issued session that never went on air (the encoder refused it). */
+export function forgetIssuedLiveSession(sessionId: string): void {
+  issued.delete(sessionId);
+}
+
+/**
+ * Who owns `sessionId`: the api's own issuance record first, else the userId the encoder reports for it (it came
+ * from this api's live.start in the first place). `undefined` when neither knows the session.
+ */
+export function liveSessionOwner(sessionId: string): string | null | undefined {
+  const entry = issued.get(sessionId);
+  if (entry && entry.expiresAtMs > Date.now()) return entry.userId;
+  const reported = getLiveSession(sessionId);
+  return reported ? reported.userId : undefined;
+}
+
+/**
+ * Session ids issued to `userId` that may still be (or soon become) on air: the reported ones that are not `ending`
+ * plus unexpired issued ones the encoder has not reported as ending. Used to stop a revoked user's sessions,
+ * including one whose start is still being confirmed.
+ */
+export function liveSessionIdsOf(userId: string): string[] {
+  const ids = new Set<string>();
+  for (const s of getOnAirLiveSessions()) if (s.userId === userId) ids.add(s.sessionId);
+  const now = Date.now();
+  for (const [id, entry] of issued) {
+    if (entry.userId !== userId || entry.expiresAtMs <= now) continue;
+    const reported = getLiveSession(id);
+    if (reported?.state === "ending") continue;
+    ids.add(id);
+  }
+  return [...ids];
 }
 
 export interface PendingLiveStart {
@@ -145,7 +225,7 @@ export function awaitLiveStart(sessionId: string, commandId: string, timeoutMs: 
   });
   const waiter: StartWaiter = { sessionId, commandId, settle };
   waiters.add(waiter);
-  if (snapshot?.session?.sessionId === sessionId) settle({ kind: "reported" });
+  if (snapshot?.sessions.some((s) => s.sessionId === sessionId)) settle({ kind: "reported" });
   return { outcome, cancel: () => settle({ kind: "timeout" }) };
 }
 
@@ -154,6 +234,7 @@ export function resetLiveMicState(): void {
   snapshot = null;
   snapshotTs = 0;
   receivedAtMs = 0;
+  issued.clear();
   for (const w of [...waiters]) w.settle({ kind: "timeout" });
   waiters.clear();
 }

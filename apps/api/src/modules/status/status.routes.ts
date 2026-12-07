@@ -12,16 +12,14 @@ import {
   type SystemStatusDTO,
 } from "@spectado/shared-types";
 import { logger } from "../../logger.js";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { getStorageStats, isStorageHealthy } from "../../lib/storage.js";
 import { getNatsUptimeSec, isNatsConnected } from "../../nats/client.js";
 import { getRedisUptimeSec, redis } from "../../redis/client.js";
 import { getLatestHeartbeat } from "./heartbeatCache.js";
 import { getMonitorState } from "./monitorCache.js";
+import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const statusRoutes = Router();
-
-statusRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
 
 function describeError(err: unknown): string {
   return err instanceof Error ? err.message : "unknown error";
@@ -222,7 +220,7 @@ async function getQueueStats(): Promise<QueueStatsDTO> {
   return { total, manual };
 }
 
-statusRoutes.get("/", async (_req, res) => {
+statusRoutes.get("/", allow("system.view"), async (_req, res) => {
   const [components, library, storage, queue] = await Promise.all([
     Promise.all([
       checkApi(),
@@ -255,7 +253,7 @@ statusRoutes.get("/", async (_req, res) => {
  * clock-offset estimate (api and encoder share a host clock in the supported single-host deployment). `serverTime`
  * is taken after the Redis read so it is as close as possible to the response leaving.
  */
-statusRoutes.get("/monitor", async (_req, res) => {
+statusRoutes.get("/monitor", authOnly(), async (_req, res) => {
   const cached = await getMonitorState();
   const snapshot: MonitorSnapshotResponseDTO = {
     serverTime: new Date().toISOString(),

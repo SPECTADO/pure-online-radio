@@ -85,6 +85,8 @@ export class MicSource implements Source {
   /** Decoders whose output is still accepted into the playout buffer. */
   private readonly feeding = new Set<MicDecoderLike>();
   private readonly meter = new PeakMeter();
+  /** Peak of what was actually played into the mix (for the `live.levels` talking flag; see takeAirLevelDb). */
+  private readonly airMeter = new PeakMeter();
   private readonly mono = new Float32Array(SAMPLES_PER_CHANNEL_PER_FRAME);
   private readonly stereo = new Float32Array(FRAME_SAMPLES);
   private draining = false;
@@ -181,6 +183,7 @@ export class MicSource implements Source {
     }
     const mono = this.mono;
     const stereo = this.stereo;
+    this.airMeter.addFloat32(mono);
     for (let i = 0, j = 0; i < mono.length; i++, j += 2) {
       const s = mono[i]!;
       stereo[j] = s;
@@ -256,6 +259,14 @@ export class MicSource implements Source {
   /** Peak input level (dBFS, floored) since the previous call. */
   takeLevelDb(): number {
     return this.meter.takeDb();
+  }
+
+  /**
+   * Peak level (dBFS, floored) of the audio played into the mix since the previous call -- what listeners hear now,
+   * about the playout hold later than the input level above. Drives the `live.levels` talking flag.
+   */
+  takeAirLevelDb(): number {
+    return this.airMeter.takeDb();
   }
 
   destroy(): void {

@@ -20,6 +20,7 @@ import { VoiceTrackUploadModal } from "../components/VoiceTrackUploadModal";
 import { ScheduleRuleModal } from "../components/ScheduleRuleModal";
 import type { PickedScheduleItem } from "../components/ScheduleItemPicker";
 import { newId } from "../lib/id";
+import { gateProps, useCan } from "../lib/permissions";
 
 const VOICE_TRACKS_KEY = ["library", "voice-tracks"];
 
@@ -221,6 +222,10 @@ export function VoiceTrackPage() {
   const queryClient = useQueryClient();
   const timeFormat = useTimeFormat();
   const addToQueue = useAddToQueue();
+  const canQueue = useCan("queue.manage");
+  const canUpload = useCan("library.voicetracks.upload");
+  const canDelete = useCan("library.voicetracks.delete");
+  const canSchedule = useCan("rules.manage");
   const stopPreview = useAudioPreviewStore((s) => s.stop);
   const [recordedBuffer, setRecordedBuffer] = useState<AudioBuffer | null>(null);
   const [showUpload, setShowUpload] = useState(false);
@@ -256,18 +261,21 @@ export function VoiceTrackPage() {
         <h1 className="text-2xl font-semibold text-slate-900">Voice Track</h1>
         <button
           type="button"
+          {...gateProps(canUpload, "library.voicetracks.upload")}
           onClick={() => setShowUpload(true)}
-          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
         >
           Upload voice track
         </button>
       </div>
 
-      {recordedBuffer ? (
-        <EditSection buffer={recordedBuffer} onDiscard={() => setRecordedBuffer(null)} />
-      ) : (
-        <RecorderSection onRecorded={setRecordedBuffer} />
-      )}
+      {/* Recording saves a new voice track: the whole section needs library.voicetracks.upload. */}
+      {canUpload &&
+        (recordedBuffer ? (
+          <EditSection buffer={recordedBuffer} onDiscard={() => setRecordedBuffer(null)} />
+        ) : (
+          <RecorderSection onRecorded={setRecordedBuffer} />
+        ))}
 
       <section className="rounded-lg border border-slate-200 bg-white p-6">
         <h2 className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400">Recordings</h2>
@@ -309,6 +317,7 @@ export function VoiceTrackPage() {
                       <div className="flex justify-end gap-2">
                         <button
                           type="button"
+                          {...gateProps(canQueue, "queue.manage")}
                           onClick={() =>
                             addToQueue.mutate({
                               mediaKind: "VOICE_TRACK",
@@ -320,7 +329,12 @@ export function VoiceTrackPage() {
                         >
                           Add to queue
                         </button>
-                        <button type="button" onClick={() => setScheduling(voiceTrack)} className={rowActionButton}>
+                        <button
+                          type="button"
+                          {...gateProps(canSchedule, "rules.manage")}
+                          onClick={() => setScheduling(voiceTrack)}
+                          className={rowActionButton}
+                        >
                           Schedule
                         </button>
                         <a
@@ -332,6 +346,7 @@ export function VoiceTrackPage() {
                         </a>
                         <button
                           type="button"
+                          {...gateProps(canDelete, "library.voicetracks.delete")}
                           onClick={() => setPendingDelete(voiceTrack)}
                           className={rowActionButtonDanger}
                         >

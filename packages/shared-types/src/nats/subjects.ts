@@ -29,6 +29,8 @@ export const NATS_SUBJECTS = {
     jingleStarted: "radio.encoder.status.jingle.started",
     jingleEnded: "radio.encoder.status.jingle.ended",
     liveState: "radio.encoder.status.live.state",
+    // Who is talking (per-session flag, ~2 Hz, on change only); see LiveLevelsStatusSchema.
+    liveLevels: "radio.encoder.status.live.levels",
     relayStarted: "radio.encoder.status.relay.started",
     relayEnded: "radio.encoder.status.relay.ended",
     error: "radio.encoder.status.error",
@@ -40,6 +42,9 @@ export const NATS_SUBJECTS = {
     mode: "radio.control.mode",
     queueUpdated: "radio.control.queueUpdated",
     alert: "radio.control.alert",
+    // Full presence snapshot (who is logged in to the panel, who can control the broadcast, Mic ready);
+    // published by the api on every change. See dto/presence.ts.
+    presence: "radio.control.presence",
   },
 } as const;
 

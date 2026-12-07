@@ -5,6 +5,7 @@ import { apiClient, ApiError } from "../lib/apiClient";
 import { showToast } from "../lib/toastStore";
 import { Modal } from "./Modal";
 import { CategoryPicker } from "./CategoryPicker";
+import { gateProps, useCan } from "../lib/permissions";
 
 const inputClass =
   "w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500";
@@ -13,6 +14,7 @@ const labelClass = "mb-1 block text-sm font-medium text-slate-700";
 const JINGLE_TYPES: JingleType[] = ["STATION_ID", "SWEEPER", "SFX", "PROMO", "ADVERT", "OTHER"];
 
 export function JingleEditModal({ jingle, onClose }: { jingle: JingleDTO; onClose: () => void }) {
+  const canReplaceAudio = useCan("library.jingles.upload");
   const queryClient = useQueryClient();
   const [title, setTitle] = useState(jingle.title);
   const [type, setType] = useState<JingleType>(jingle.type);
@@ -93,8 +95,10 @@ export function JingleEditModal({ jingle, onClose }: { jingle: JingleDTO; onClos
           <input
             type="file"
             accept="audio/*"
+            // Replacing the audio file also needs the kind's upload permission (the api checks it).
+            {...gateProps(canReplaceAudio, "library.jingles.upload")}
             onChange={(e) => setNewAudioFile(e.target.files?.[0] ?? null)}
-            className="block w-full text-sm text-slate-600"
+            className="block w-full text-sm text-slate-600 disabled:cursor-not-allowed disabled:opacity-50"
           />
         </label>
 

@@ -5,6 +5,7 @@ import { SCRATCH_PAD_SLOT_COUNT } from "@spectado/shared-types";
 import { apiClient, ApiError } from "../lib/apiClient";
 import { showToast } from "../lib/toastStore";
 import { Modal } from "../components/Modal";
+import { gateProps, ReadOnlyNotice, useCan } from "../lib/permissions";
 
 function emptySlots(): ScratchPadSlotDTO[] {
   return Array.from({ length: SCRATCH_PAD_SLOT_COUNT }, (_, position) => ({ position, jingleId: null }));
@@ -68,6 +69,7 @@ function JinglePickerModal({ position, jingles, selectedJingleId, onPick, onClos
 
 export function ScratchPadSettingsPage() {
   const queryClient = useQueryClient();
+  const canEdit = useCan("scratchpad.edit");
 
   const query = useQuery({
     queryKey: ["settings", "scratch-pad"],
@@ -109,6 +111,7 @@ export function ScratchPadSettingsPage() {
   return (
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-semibold text-slate-900">Scratch Pad Settings</h1>
+      <ReadOnlyNotice perm="scratchpad.edit" />
 
       {query.isLoading && <p className="text-sm text-slate-500">Loading…</p>}
       {query.isError && (
@@ -136,9 +139,9 @@ export function ScratchPadSettingsPage() {
                 <button
                   key={slot.position}
                   type="button"
+                  {...gateProps(canEdit, "scratchpad.edit", { title: jingle?.title })}
                   onClick={() => setPickerPosition(slot.position)}
-                  title={jingle?.title}
-                  className={`relative flex h-20 flex-col items-center justify-center overflow-hidden rounded-lg border px-2 py-2 text-center text-xs font-medium transition-colors ${
+                  className={`relative flex h-20 disabled:cursor-not-allowed flex-col items-center justify-center overflow-hidden rounded-lg border px-2 py-2 text-center text-xs font-medium transition-colors ${
                     jingle
                       ? "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
                       : "border-dashed border-slate-200 bg-slate-50 text-slate-400 hover:bg-slate-100"
@@ -158,7 +161,7 @@ export function ScratchPadSettingsPage() {
           <div className="mt-6 flex justify-end">
             <button
               type="button"
-              disabled={saveMutation.isPending}
+              {...gateProps(canEdit, "scratchpad.edit", { disabled: saveMutation.isPending })}
               onClick={() => saveMutation.mutate()}
               className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
             >

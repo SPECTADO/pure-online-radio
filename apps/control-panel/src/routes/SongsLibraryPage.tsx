@@ -13,6 +13,7 @@ import { SongUploadModal } from "../components/SongUploadModal";
 import { SongEditModal } from "../components/SongEditModal";
 import { formatDateTime, formatDuration } from "../lib/format";
 import { useTimeFormat } from "../lib/useTimeFormat";
+import { gateProps, useCan } from "../lib/permissions";
 
 const selectClass =
   "rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500";
@@ -119,6 +120,10 @@ export function SongsLibraryPage() {
   const queryClient = useQueryClient();
   const stopPreview = useAudioPreviewStore((s) => s.stop);
   const addToQueue = useAddToQueue();
+  const canQueue = useCan("queue.manage");
+  const canUpload = useCan("library.music.upload");
+  const canEdit = useCan("library.music.edit");
+  const canDelete = useCan("library.music.delete");
   const query = useQuery({
     queryKey: ["library", "songs"],
     queryFn: () => apiClient.get<SongDTO[]>("/library/songs"),
@@ -254,8 +259,9 @@ export function SongsLibraryPage() {
         <h1 className="text-2xl font-semibold text-slate-900">Songs Library</h1>
         <button
           type="button"
+          {...gateProps(canUpload, "library.music.upload")}
           onClick={() => setShowUpload(true)}
-          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
         >
           Upload song
         </button>
@@ -313,10 +319,20 @@ export function SongsLibraryPage() {
       {selectedIds.size > 0 && (
         <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-sm">
           <span className="font-medium text-slate-700">{selectedIds.size} selected</span>
-          <button type="button" onClick={() => setShowBatchCategory(true)} className={rowActionButton}>
+          <button
+            type="button"
+            {...gateProps(canEdit, "library.music.edit")}
+            onClick={() => setShowBatchCategory(true)}
+            className={rowActionButton}
+          >
             Add/remove category
           </button>
-          <button type="button" onClick={() => setShowBatchDelete(true)} className={rowActionButtonDanger}>
+          <button
+            type="button"
+            {...gateProps(canDelete, "library.music.delete")}
+            onClick={() => setShowBatchDelete(true)}
+            className={rowActionButtonDanger}
+          >
             Delete selected
           </button>
           <button
@@ -413,12 +429,18 @@ export function SongsLibraryPage() {
                     <div className="flex justify-end gap-2">
                       <button
                         type="button"
+                        {...gateProps(canQueue, "queue.manage")}
                         onClick={() => addToQueue.mutate({ mediaKind: "SONG", mediaId: song.id, title: song.title })}
                         className={rowActionButton}
                       >
                         Add to queue
                       </button>
-                      <button type="button" onClick={() => setEditing(song)} className={rowActionButton}>
+                      <button
+                        type="button"
+                        {...gateProps(canEdit, "library.music.edit")}
+                        onClick={() => setEditing(song)}
+                        className={rowActionButton}
+                      >
                         Edit
                       </button>
                     </div>

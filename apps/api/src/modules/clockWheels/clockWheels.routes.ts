@@ -6,13 +6,11 @@ import {
   type ClockWheelDTO,
   type PickRuleInputDTO,
 } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { formatTimeOfDay, parseTimeOfDay } from "../../lib/scheduleTrigger.js";
 import { slotsOverlap } from "../../lib/clockWheelSlot.js";
+import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const clockWheelsRoutes = Router();
-
-clockWheelsRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
 
 const wheelInclude = {
   slots: true,
@@ -65,7 +63,7 @@ function toStepCreate(step: PickRuleInputDTO, index: number) {
 
 // Default wheel first, then newest-first -- matches the "default fills the gaps" mental
 // model the week-grid/list page present.
-clockWheelsRoutes.get("/", async (_req, res) => {
+clockWheelsRoutes.get("/", authOnly(), async (_req, res) => {
   const wheels = await prisma.clockWheel.findMany({
     include: wheelInclude,
     orderBy: [{ isDefault: "desc" }, { createdAt: "desc" }],
@@ -73,7 +71,7 @@ clockWheelsRoutes.get("/", async (_req, res) => {
   res.json(wheels.map((wheel) => ClockWheelSchema.parse(toClockWheelDTO(wheel))));
 });
 
-clockWheelsRoutes.get("/:id", async (req, res) => {
+clockWheelsRoutes.get("/:id", authOnly(), async (req, res) => {
   const wheel = await prisma.clockWheel.findUnique({ where: { id: req.params.id }, include: wheelInclude });
   if (!wheel) {
     res.status(404).json({ error: "clock wheel not found" });
@@ -134,7 +132,7 @@ async function validateUpsert(data: UpsertValidationInput, excludeWheelId: strin
   return true;
 }
 
-clockWheelsRoutes.post("/", async (req, res) => {
+clockWheelsRoutes.post("/", allow("rules.manage"), async (req, res) => {
   const parsed = UpsertClockWheelRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });
@@ -167,7 +165,7 @@ clockWheelsRoutes.post("/", async (req, res) => {
   res.status(201).json(ClockWheelSchema.parse(toClockWheelDTO(wheel)));
 });
 
-clockWheelsRoutes.patch("/:id", async (req, res) => {
+clockWheelsRoutes.patch("/:id", allow("rules.manage"), async (req, res) => {
   const existing = await prisma.clockWheel.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "clock wheel not found" });
@@ -222,7 +220,7 @@ clockWheelsRoutes.patch("/:id", async (req, res) => {
   res.json(ClockWheelSchema.parse(toClockWheelDTO(wheel)));
 });
 
-clockWheelsRoutes.delete("/:id", async (req, res) => {
+clockWheelsRoutes.delete("/:id", allow("rules.manage"), async (req, res) => {
   const existing = await prisma.clockWheel.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "clock wheel not found" });

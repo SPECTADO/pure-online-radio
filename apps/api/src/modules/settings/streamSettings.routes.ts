@@ -1,19 +1,17 @@
 import { Router } from "express";
 import { prisma } from "@spectado/database";
 import { StreamSettingsSchema, UpdateStreamSettingsRequestSchema } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { ensureStreamSettings, toStreamSettingsDTO } from "./streamSettings.js";
+import { allow } from "../../middleware/routeAccess.js";
 
 export const streamSettingsRoutes = Router();
 
-streamSettingsRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
-
-streamSettingsRoutes.get("/", async (_req, res) => {
+streamSettingsRoutes.get("/", allow("settings.stream"), async (_req, res) => {
   const settings = await ensureStreamSettings();
   res.json(StreamSettingsSchema.parse(toStreamSettingsDTO(settings)));
 });
 
-streamSettingsRoutes.patch("/", async (req, res) => {
+streamSettingsRoutes.patch("/", allow("settings.stream"), async (req, res) => {
   const existing = await ensureStreamSettings();
 
   const parsed = UpdateStreamSettingsRequestSchema.safeParse(req.body);

@@ -100,6 +100,21 @@ function isOnAir(): boolean {
   return isBroadcastingPhase(useLiveMicStore.getState().phase);
 }
 
+/** Whether ANY presenter (this tab, another tab, another user) is on air according to the encoder. */
+function anyoneOnAir(): boolean {
+  return (useLiveMicStore.getState().server?.sessions ?? []).some((s) => s.state !== "ending");
+}
+
+/**
+ * The headphone rule (ADR-0008 dec. 5, extended for several presenters in v0.4.0): turning a monitor mode on needs
+ * the "I'm on headphones" confirmation while this tab is on air (any mode), and the Stream monitor needs it while
+ * ANY session is on air -- a presenter listening to the stream on speakers re-airs every voice ~1 s later.
+ */
+export function monitorModeNeedsHeadphones(mode: MonitorMode, thisTabOnAir: boolean, anySessionOnAir: boolean): boolean {
+  if (mode === "off") return false;
+  return thisTabOnAir || (mode === "stream" && anySessionOnAir);
+}
+
 const LATENCY_POLL_MS = 2_000;
 
 // --- Running engines (module-level: at most one of the two exists) ---------------------------------------------
@@ -277,8 +292,13 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => {
 
     setMode: (mode) => {
       if (mode === get().mode) return;
-      if (mode !== "off" && isOnAir() && !get().headphonesConfirmed) {
-        showToast("error", "You're on air: confirm you're on headphones before turning the monitor on.");
+      if (monitorModeNeedsHeadphones(mode, isOnAir(), anyoneOnAir()) && !get().headphonesConfirmed) {
+        showToast(
+          "error",
+          isOnAir()
+            ? "You're on air: confirm you're on headphones before turning the monitor on."
+            : "Someone is on air: confirm you're on headphones before turning the Stream monitor on.",
+        );
         return;
       }
       teardown();

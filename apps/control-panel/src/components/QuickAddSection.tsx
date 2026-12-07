@@ -8,6 +8,7 @@ import { usePodcasts } from "../lib/podcasts";
 import { rowActionButton } from "../lib/buttonStyles";
 import { MediaKindBadge } from "./MediaKindBadge";
 import { PodcastEpisodePickerModal } from "./PodcastEpisodePickerModal";
+import { useCan } from "../lib/permissions";
 
 const JINGLES_KEY = ["library", "jingles"];
 const VOICE_TRACKS_KEY = ["library", "voice-tracks"];
@@ -22,8 +23,14 @@ interface QuickAddResult {
 }
 
 /** Search-and-add box covering songs, jingles, and voice tracks -- shared by
- * the Dashboard's "Quick Add" section and the Queue page. */
+ * the Dashboard's "Quick Add" section and the Queue page. The whole section is hidden without
+ * `queue.manage` (it can do nothing else). */
 export function QuickAddSection() {
+  const canQueue = useCan("queue.manage");
+  return canQueue ? <QuickAddSectionBody /> : null;
+}
+
+function QuickAddSectionBody() {
   const addToQueue = useAddToQueue();
   const [search, setSearch] = useState("");
 

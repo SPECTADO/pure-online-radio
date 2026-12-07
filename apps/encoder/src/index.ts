@@ -79,7 +79,7 @@ async function main(): Promise<void> {
   const liveMicServer = new LiveMicServer({ port: config.liveMicWsPort, logger });
   let liveMicController: LiveMicController | null = null;
   const getLiveState = () =>
-    liveMicController ? liveMicController.snapshot() : { session: null, musicVolume: mixer.musicVolume };
+    liveMicController ? liveMicController.snapshot() : { sessions: [], session: null, musicVolume: mixer.musicVolume };
   const statusPublisher = new StatusPublisher(natsClient, healthMonitor, mixer, logger, config.hlsOutputDir, getLiveState);
   // --- realtime monitor: the resolved mix state for the control panel (status.monitor), re-sent on every
   // heartbeat tick, on every live-mic change and whenever the mixer's mic duck engages or releases ---
@@ -96,6 +96,7 @@ async function main(): Promise<void> {
       statusPublisher.publishLiveState(snapshot);
       monitorState.republish();
     },
+    publishLevels: (levels) => statusPublisher.publishLiveLevels(levels),
     logger,
   });
   liveMicServer.setHandler(liveMicController);

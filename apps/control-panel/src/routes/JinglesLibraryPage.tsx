@@ -12,6 +12,7 @@ import { PreviewButton } from "../components/PreviewButton";
 import { JingleUploadModal } from "../components/JingleUploadModal";
 import { JingleEditModal } from "../components/JingleEditModal";
 import { formatDuration } from "../lib/format";
+import { gateProps, useCan } from "../lib/permissions";
 
 const selectClass =
   "rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500";
@@ -23,6 +24,10 @@ export function JinglesLibraryPage() {
   const queryClient = useQueryClient();
   const stopPreview = useAudioPreviewStore((s) => s.stop);
   const addToQueue = useAddToQueue();
+  const canQueue = useCan("queue.manage");
+  const canUpload = useCan("library.jingles.upload");
+  const canEdit = useCan("library.jingles.edit");
+  const canDelete = useCan("library.jingles.delete");
   const query = useQuery({
     queryKey: ["library", "jingles"],
     queryFn: () => apiClient.get<JingleDTO[]>("/library/jingles"),
@@ -80,8 +85,9 @@ export function JinglesLibraryPage() {
         <h1 className="text-2xl font-semibold text-slate-900">Jingles Library</h1>
         <button
           type="button"
+          {...gateProps(canUpload, "library.jingles.upload")}
           onClick={() => setShowUpload(true)}
-          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
         >
           Upload jingle
         </button>
@@ -197,16 +203,23 @@ export function JinglesLibraryPage() {
                     <div className="flex justify-end gap-2">
                       <button
                         type="button"
+                        {...gateProps(canQueue, "queue.manage")}
                         onClick={() => addToQueue.mutate({ mediaKind: "JINGLE", mediaId: jingle.id, title: jingle.title })}
                         className={rowActionButton}
                       >
                         Add to queue
                       </button>
-                      <button type="button" onClick={() => setEditing(jingle)} className={rowActionButton}>
+                      <button
+                        type="button"
+                        {...gateProps(canEdit, "library.jingles.edit")}
+                        onClick={() => setEditing(jingle)}
+                        className={rowActionButton}
+                      >
                         Edit
                       </button>
                       <button
                         type="button"
+                        {...gateProps(canDelete, "library.jingles.delete")}
                         onClick={() => setPendingDelete(jingle)}
                         className={rowActionButtonDanger}
                       >

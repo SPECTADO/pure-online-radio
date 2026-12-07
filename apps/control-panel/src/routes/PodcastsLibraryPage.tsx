@@ -11,6 +11,7 @@ import { PODCASTS_KEY, usePodcasts } from "../lib/podcasts";
 import { ComingSoon } from "../components/ComingSoon";
 import { Modal } from "../components/Modal";
 import { PodcastEpisodeList } from "../components/PodcastEpisodeList";
+import { gateProps, useCan } from "../lib/permissions";
 
 const inputClass =
   "rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500";
@@ -30,6 +31,7 @@ function errorMessage(err: unknown, fallback: string): string {
 }
 
 export function PodcastsLibraryPage() {
+  const canSubscribe = useCan("library.podcasts.subscribe");
   const queryClient = useQueryClient();
   const stopPreview = useAudioPreviewStore((s) => s.stop);
   const query = usePodcasts();
@@ -77,30 +79,33 @@ export function PodcastsLibraryPage() {
         <h1 className="text-2xl font-semibold text-slate-900">Podcasts</h1>
       </div>
 
-      <form onSubmit={handleAdd} className="flex flex-wrap items-center gap-2">
-        <input
-          type="url"
-          value={feedUrl}
-          onChange={(e) => setFeedUrl(e.target.value)}
-          placeholder="Podcast RSS feed URL (https://…)"
-          className={`${inputClass} min-w-[16rem] flex-1`}
-          disabled={addMutation.isPending}
-          required
-        />
-        <button
-          type="submit"
-          disabled={addMutation.isPending || feedUrl.trim() === ""}
-          className="flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {addMutation.isPending && (
-            <span
-              aria-hidden="true"
-              className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/40 border-t-white"
-            />
-          )}
-          {addMutation.isPending ? "Fetching feed…" : "Add podcast"}
-        </button>
-      </form>
+      {/* Subscribing is the whole form: hidden without library.podcasts.subscribe. */}
+      {canSubscribe && (
+        <form onSubmit={handleAdd} className="flex flex-wrap items-center gap-2">
+          <input
+            type="url"
+            value={feedUrl}
+            onChange={(e) => setFeedUrl(e.target.value)}
+            placeholder="Podcast RSS feed URL (https://…)"
+            className={`${inputClass} min-w-[16rem] flex-1`}
+            disabled={addMutation.isPending}
+            required
+          />
+          <button
+            type="submit"
+            disabled={addMutation.isPending || feedUrl.trim() === ""}
+            className="flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {addMutation.isPending && (
+              <span
+                aria-hidden="true"
+                className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/40 border-t-white"
+              />
+            )}
+            {addMutation.isPending ? "Fetching feed…" : "Add podcast"}
+          </button>
+        </form>
+      )}
 
       {query.isLoading && <p className="text-sm text-slate-500">Loading…</p>}
 
@@ -176,6 +181,9 @@ function PodcastCard({
 }) {
   const queryClient = useQueryClient();
   const addToQueue = useAddToQueue();
+  const canManageQueue = useCan("queue.manage");
+  const canEdit = useCan("library.podcasts.edit");
+  const canDelete = useCan("library.podcasts.delete");
 
   const patchMutation = useMutation({
     mutationFn: (body: UpdatePodcastRequestDTO) => apiClient.patch<PodcastDTO>(`/podcasts/${podcast.id}`, body),
@@ -194,7 +202,7 @@ function PodcastCard({
     onError: (err) => showToast("error", `Couldn't refresh "${podcast.title}": ${errorMessage(err, "request failed")}`),
   });
 
-  const canQueue = podcast.isActive && podcast.episodeCount > 0;
+  const hasQueueableEpisodes = podcast.isActive && podcast.episodeCount > 0;
 
   function queueLatest(playNext: boolean) {
     addToQueue.mutate({
@@ -258,14 +266,14 @@ function PodcastCard({
               <input
                 type="checkbox"
                 checked={podcast.isActive}
-                disabled={patchMutation.isPending}
+                {...gateProps(canEdit, "library.podcasts.edit", { disabled: patchMutation.isPending })}
                 onChange={(e) => patchMutation.mutate({ isActive: e.target.checked })}
               />
               Active
             </label>
             <select
               value={podcast.refreshIntervalMinutes}
-              disabled={patchMutation.isPending}
+              {...gateProps(canEdit, "library.podcasts.edit", { disabled: patchMutation.isPending })}
               onChange={(e) => patchMutation.mutate({ refreshIntervalMinutes: Number(e.target.value) })}
               className={smallSelectClass}
               aria-label="Refresh interval"
@@ -286,7 +294,7 @@ function PodcastCard({
           <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
-              disabled={refreshMutation.isPending}
+              {...gateProps(canEdit, "library.podcasts.edit", { disabled: refreshMutation.isPending })}
               onClick={() => refreshMutation.mutate()}
               className={rowActionButton}
             >
@@ -294,7 +302,7 @@ function PodcastCard({
             </button>
             <button
               type="button"
-              disabled={!canQueue || addToQueue.isPending}
+              {...gateProps(canManageQueue, "queue.manage", { disabled: !hasQueueableEpisodes || addToQueue.isPending })}
               onClick={() => queueLatest(false)}
               className={rowActionButton}
             >
@@ -302,13 +310,18 @@ function PodcastCard({
             </button>
             <button
               type="button"
-              disabled={!canQueue || addToQueue.isPending}
+              {...gateProps(canManageQueue, "queue.manage", { disabled: !hasQueueableEpisodes || addToQueue.isPending })}
               onClick={() => queueLatest(true)}
               className={rowActionButton}
             >
               Play latest next
             </button>
-            <button type="button" onClick={onDelete} className={rowActionButtonDanger}>
+            <button
+              type="button"
+              {...gateProps(canDelete, "library.podcasts.delete")}
+              onClick={onDelete}
+              className={rowActionButtonDanger}
+            >
               Delete
             </button>
           </div>

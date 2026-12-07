@@ -27,6 +27,7 @@ import { formatDuration, formatTimeOfDay } from "../lib/format";
 import { formatItemDuration } from "../lib/podcasts";
 import { PodcastChip, PodcastSelectionChip } from "../components/PodcastChip";
 import { rowActionButtonDanger } from "../lib/buttonStyles";
+import { gateProps, useCan } from "../lib/permissions";
 
 type QueuedRow = Extract<UpNextDisplayEntry, { kind: "queued" }>;
 
@@ -36,6 +37,8 @@ const NOW_PLAYING_KEY = ["now-playing"];
 
 export function QueuePage() {
   const queryClient = useQueryClient();
+  // Without queue.manage the queue is read-only: no drag, Remove/Clear disabled, no Quick Add.
+  const canManage = useCan("queue.manage");
   const timeFormat = useTimeFormat();
   const [pendingRemove, setPendingRemove] = useState<QueueEntryDTO | null>(null);
   const [showClearRotation, setShowClearRotation] = useState(false);
@@ -159,7 +162,12 @@ export function QueuePage() {
             </span>
           )}
           {rotationEntries.length > 0 && (
-            <button type="button" onClick={() => setShowClearRotation(true)} className={rowActionButtonDanger}>
+            <button
+              type="button"
+              {...gateProps(canManage, "queue.manage")}
+              onClick={() => setShowClearRotation(true)}
+              className={rowActionButtonDanger}
+            >
               Clear rotation
             </button>
           )}
@@ -221,6 +229,7 @@ export function QueuePage() {
                           expectedAt={row.expectedAt}
                           timeFormat={timeFormat}
                           countdownMs={countdownMs}
+                          canManage={canManage}
                           onRemove={() => setPendingRemove(row.entry)}
                         />
                       );
@@ -234,6 +243,7 @@ export function QueuePage() {
                           timeFormat={timeFormat}
                           countdownMs={countdownMs}
                           tagLabel="Rotation"
+                          canManage={canManage}
                           onRemove={() => setPendingRemove(row.entry)}
                         />
                       );
@@ -247,6 +257,7 @@ export function QueuePage() {
                           countdownMs={countdownMs}
                           entry={row.entry}
                           tagLabel="Scheduled"
+                          canManage={canManage}
                           onRemove={() => setPendingRemove(row.entry)}
                         />
                       );
@@ -384,6 +395,7 @@ function ManualQueueRow({
   timeFormat,
   countdownMs,
   tagLabel,
+  canManage,
   onRemove,
 }: {
   entry: QueueEntryDTO;
@@ -391,9 +403,13 @@ function ManualQueueRow({
   timeFormat: TimeFormat;
   countdownMs: number | null;
   tagLabel?: string;
+  canManage: boolean;
   onRemove: () => void;
 }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: entry.id });
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: entry.id,
+    disabled: !canManage,
+  });
 
   return (
     <tr
@@ -401,15 +417,17 @@ function ManualQueueRow({
       style={{ transform: CSS.Transform.toString(transform), transition }}
       {...attributes}
       {...listeners}
-      className={`cursor-grab touch-none select-none active:cursor-grabbing ${
+      className={`${canManage ? "cursor-grab touch-none select-none active:cursor-grabbing" : ""} ${
         isDragging ? "relative z-10 bg-slate-50 opacity-50" : ""
       }`}
     >
       <td className="px-4 py-3 text-slate-600">
         <div className="flex items-center gap-2">
-          <span aria-hidden="true" className="text-slate-300">
-            ⠿
-          </span>
+          {canManage && (
+            <span aria-hidden="true" className="text-slate-300">
+              ⠿
+            </span>
+          )}
           <StartsAtCell expectedAt={expectedAt} timeFormat={timeFormat} countdownMs={countdownMs} />
         </div>
       </td>
@@ -430,7 +448,12 @@ function ManualQueueRow({
       <td className="px-4 py-3">
         {/* Stops the drag listeners above from swallowing a plain button click. */}
         <div className="flex justify-end" onPointerDown={(e) => e.stopPropagation()}>
-          <button type="button" onClick={onRemove} className={rowActionButtonDanger}>
+          <button
+            type="button"
+            {...gateProps(canManage, "queue.manage")}
+            onClick={onRemove}
+            className={rowActionButtonDanger}
+          >
             Remove
           </button>
         </div>
@@ -447,6 +470,7 @@ function StaticQueueRow({
   countdownMs,
   entry,
   tagLabel,
+  canManage,
   onRemove,
 }: {
   expectedAt: number;
@@ -454,6 +478,7 @@ function StaticQueueRow({
   countdownMs: number | null;
   entry: QueueEntryDTO;
   tagLabel: string;
+  canManage: boolean;
   onRemove: () => void;
 }) {
   return (
@@ -477,7 +502,12 @@ function StaticQueueRow({
       <td className="px-4 py-3 text-slate-600">{formatItemDuration(entry)}</td>
       <td className="px-4 py-3">
         <div className="flex justify-end">
-          <button type="button" onClick={onRemove} className={rowActionButtonDanger}>
+          <button
+            type="button"
+            {...gateProps(canManage, "queue.manage")}
+            onClick={onRemove}
+            className={rowActionButtonDanger}
+          >
             Remove
           </button>
         </div>

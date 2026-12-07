@@ -6,18 +6,16 @@ import {
   CreateCategoryRequestSchema,
   UpdateCategoryRequestSchema,
 } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
+import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const categoriesRoutes = Router();
 
-categoriesRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
-
-categoriesRoutes.get("/", async (_req, res) => {
+categoriesRoutes.get("/", authOnly(), async (_req, res) => {
   const categories = await prisma.category.findMany({ orderBy: { name: "asc" } });
   res.json(categories.map((c) => CategorySchema.parse(c)));
 });
 
-categoriesRoutes.post("/", async (req, res) => {
+categoriesRoutes.post("/", allow("library.categories.manage"), async (req, res) => {
   const parsed = CreateCategoryRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });
@@ -36,7 +34,7 @@ categoriesRoutes.post("/", async (req, res) => {
   }
 });
 
-categoriesRoutes.patch("/:id", async (req, res) => {
+categoriesRoutes.patch("/:id", allow("library.categories.manage"), async (req, res) => {
   const parsed = UpdateCategoryRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });
@@ -69,7 +67,7 @@ categoriesRoutes.patch("/:id", async (req, res) => {
   }
 });
 
-categoriesRoutes.delete("/:id", async (req, res) => {
+categoriesRoutes.delete("/:id", allow("library.categories.manage"), async (req, res) => {
   const category = await prisma.category.findUnique({ where: { id: req.params.id } });
   if (!category) {
     res.status(404).json({ error: "category not found" });

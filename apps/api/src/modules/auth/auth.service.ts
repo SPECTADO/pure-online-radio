@@ -1,7 +1,7 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { prisma } from "@spectado/database";
-import { AuthUserSchema, type AuthUserDTO } from "@spectado/shared-types";
+import { AuthUserSchema, effectivePermissions, type AuthUserDTO, type Role } from "@spectado/shared-types";
 import { config } from "../../config/env.js";
 
 export class InvalidCredentialsError extends Error {}
@@ -10,7 +10,82 @@ export class InvalidCredentialsError extends Error {}
 // inactive so response time doesn't reveal which usernames exist.
 const DUMMY_HASH = "$2a$10$nYU4yWynuNZystVHLaEdQeLiKMIN4saJpAwmthfhFIvb1fMt3DQJG";
 
-export async function authenticate(username: string, password: string): Promise<AuthUserDTO> {
+/** The logged-in user as every request sees it (`req.user`): re-read from the DB on each request by
+ * requireAuth, never taken from the JWT. `permissions` is the effective set (ADMIN = every key). */
+export interface RequestUser extends AuthUserDTO {
+  sessionVersion: number;
+}
+
+/** The only claims a token carries (ADR-0014): who, which kind, and the session version it was issued
+ * under. Role and permissions are deliberately NOT in the token -- they are read per request. */
+export interface TokenClaims {
+  id: string;
+  sv: number;
+}
+
+const AUTHZ_USER_SELECT = {
+  id: true,
+  username: true,
+  displayName: true,
+  role: true,
+  permissions: true,
+  isActive: true,
+  sessionVersion: true,
+} as const;
+
+type AuthzUserRow = {
+  id: string;
+  username: string;
+  displayName: string | null;
+  role: Role;
+  permissions: string[];
+  isActive: boolean;
+  sessionVersion: number;
+};
+
+function toRequestUser(user: AuthzUserRow): RequestUser {
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    role: user.role,
+    permissions: effectivePermissions(user.role, user.permissions),
+    sessionVersion: user.sessionVersion,
+  };
+}
+
+/** The wire shape (`AuthUserDTO`) of a request user -- strips the session version. */
+export function toAuthUserDTO(user: RequestUser): AuthUserDTO {
+  const { sessionVersion: _sv, ...dto } = user;
+  return AuthUserSchema.parse(dto);
+}
+
+/**
+ * Changes the password of `userId` after checking `currentPassword`, and bumps the session version so
+ * every other session of that user is logged out (amendment 2). Returns the updated user (new `sv`), for
+ * re-issuing the caller's own cookies. Throws InvalidCredentialsError on a wrong current password.
+ */
+export async function changePassword(userId: string, currentPassword: string, newPassword: string): Promise<RequestUser> {
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  const matches = await bcrypt.compare(currentPassword, user?.passwordHash ?? DUMMY_HASH);
+  if (!user || !user.isActive || !matches) {
+    throw new InvalidCredentialsError("current password is incorrect");
+  }
+  const passwordHash = await bcrypt.hash(newPassword, 12);
+  const updated = await prisma.user.update({
+    where: { id: userId },
+    data: { passwordHash, sessionVersion: { increment: 1 } },
+    select: AUTHZ_USER_SELECT,
+  });
+  return toRequestUser(updated);
+}
+
+/** "Log out everywhere" for oneself: bumps the session version (every token stops working). */
+export async function revokeAllSessions(userId: string): Promise<void> {
+  await prisma.user.update({ where: { id: userId }, data: { sessionVersion: { increment: 1 } } });
+}
+
+export async function authenticate(username: string, password: string): Promise<RequestUser> {
   const user = await prisma.user.findUnique({ where: { username } });
   const passwordMatches = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
   if (!user || !user.isActive || !passwordMatches) {
@@ -22,46 +97,57 @@ export async function authenticate(username: string, password: string): Promise<
     data: { lastLoginAt: new Date() },
   });
 
-  return { id: user.id, username: user.username, role: user.role };
+  return toRequestUser(user);
 }
 
-export async function getAuthUser(userId: string): Promise<AuthUserDTO | null> {
-  const user = await prisma.user.findUnique({ where: { id: userId } });
-  if (!user || !user.isActive) {
+/**
+ * One primary-key lookup per authenticated request (amendment 3 of the 0.4.0 brief, no cache): the
+ * user must exist, be active and still be on the session version the token was issued under.
+ * Returns null otherwise (the caller answers 401). This is what makes revocation immediate.
+ */
+export async function loadRequestUser(claims: TokenClaims): Promise<RequestUser | null> {
+  const user = await prisma.user.findUnique({ where: { id: claims.id }, select: AUTHZ_USER_SELECT });
+  if (!user || !user.isActive || user.sessionVersion !== claims.sv) {
     return null;
   }
-  return { id: user.id, username: user.username, role: user.role };
+  return toRequestUser(user);
 }
 
 /** Access and refresh tokens share one secret, so each carries a `typ` claim and each verifier
  * checks it -- otherwise a 7-day refresh token dropped into the access_token cookie would pass
- * requireAuth directly. (Tokens minted before `typ` existed are rejected: a one-time re-login.) */
+ * requireAuth directly. Tokens without a numeric `sv` (minted before 0.4.0) are rejected too: every
+ * user logs in once after the upgrade. */
 export type TokenType = "access" | "refresh";
 
-export function signAccessToken(user: AuthUserDTO): string {
+function signToken(user: { id: string; sessionVersion: number }, typ: TokenType, ttl: string): string {
+  const claims: TokenClaims & { typ: TokenType } = { id: user.id, sv: user.sessionVersion, typ };
   // expiresIn as a number of seconds sidesteps @types/jsonwebtoken's `StringValue`
   // template-literal type, which a plain `string` from env can't satisfy statically.
-  return jwt.sign({ ...user, typ: "access" satisfies TokenType }, config.jwt.secret, {
-    expiresIn: Math.floor(ttlToMs(config.jwt.accessTtl) / 1000),
-  });
+  return jwt.sign(claims, config.jwt.secret, { expiresIn: Math.floor(ttlToMs(ttl) / 1000) });
 }
 
-export function signRefreshToken(user: AuthUserDTO): string {
-  return jwt.sign({ ...user, typ: "refresh" satisfies TokenType }, config.jwt.secret, {
-    expiresIn: Math.floor(ttlToMs(config.jwt.refreshTtl) / 1000),
-  });
+export function signAccessToken(user: { id: string; sessionVersion: number }): string {
+  return signToken(user, "access", config.jwt.accessTtl);
 }
 
-/** Verifies a token's signature/expiry *and* its `typ`; throws on any mismatch. */
-export function verifyToken(token: string, typ: TokenType): AuthUserDTO {
+export function signRefreshToken(user: { id: string; sessionVersion: number }): string {
+  return signToken(user, "refresh", config.jwt.refreshTtl);
+}
+
+/** Verifies a token's signature/expiry, its `typ` and the presence of `id`/`sv`; throws on any mismatch. */
+export function verifyToken(token: string, typ: TokenType): TokenClaims {
   const decoded = jwt.verify(token, config.jwt.secret);
   if (typeof decoded !== "object" || decoded.typ !== typ) {
     throw new Error(`not a${typ === "access" ? "n" : ""} ${typ} token`);
   }
-  return AuthUserSchema.parse(decoded);
+  const { id, sv } = decoded as { id?: unknown; sv?: unknown };
+  if (typeof id !== "string" || typeof sv !== "number" || !Number.isInteger(sv)) {
+    throw new Error("token is missing its id/sv claims");
+  }
+  return { id, sv };
 }
 
-export function verifyRefreshToken(token: string): AuthUserDTO {
+export function verifyRefreshToken(token: string): TokenClaims {
   return verifyToken(token, "refresh");
 }
 

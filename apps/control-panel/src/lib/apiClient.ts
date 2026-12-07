@@ -1,4 +1,5 @@
 import { getConfig } from "./config";
+import { FORBIDDEN_MESSAGE } from "./permissionMessages";
 
 /**
  * Thrown for any non-2xx response. Callers that want to render a graceful
@@ -24,6 +25,32 @@ export class ApiError extends Error {
   get isUnauthorized(): boolean {
     return this.status === 401;
   }
+
+  /** 403: logged in, but missing a permission (v0.4.0). The api's body is
+   * `{ error: "forbidden", required?: Permission[], mode? }` or, for the refined in-handler rules, a
+   * specific `{ error: "<explanation>", keys? }`. */
+  get isForbidden(): boolean {
+    return this.status === 403;
+  }
+}
+
+/** Message for a 403: the api's own explanation when it gave one, else a generic "no permission". */
+export function forbiddenMessage(body: unknown): string {
+  const error =
+    body && typeof body === "object" && "error" in body ? String((body as { error: unknown }).error) : "";
+  if (!error || error === "forbidden" || error === "Forbidden") return FORBIDDEN_MESSAGE;
+  // The api's explanations are lowercase fragments ("only an admin can edit an admin user"): make them a sentence.
+  const sentence = error.charAt(0).toUpperCase() + error.slice(1);
+  return `${FORBIDDEN_MESSAGE} ${/[.!?]$/.test(sentence) ? sentence : `${sentence}.`}`;
+}
+
+// Registered by authStore (callback, like onSessionExpired): a 403 means the browser's idea of the
+// user's permissions may be stale (an admin just changed them), so the store re-reads /auth/me and the
+// UI re-gates itself; it also shows the "no permission" toast for callers that have no error UI.
+let onForbidden: ((error: ApiError, method: string) => void) | null = null;
+
+export function setOnForbidden(handler: (error: ApiError, method: string) => void): void {
+  onForbidden = handler;
 }
 
 /** Resolves an API-relative path (e.g. a DTO field like song.coverArtUrl)
@@ -118,10 +145,14 @@ async function request<T>(path: string, init?: RequestInit, isRetry = false): Pr
 
   if (!res.ok) {
     const message =
-      (isJson && body && typeof body === "object" && "error" in body
-        ? String((body as { error: unknown }).error)
-        : undefined) ?? `Request to ${path} failed with status ${res.status}`;
-    throw new ApiError(res.status, body, message);
+      res.status === 403
+        ? forbiddenMessage(body)
+        : ((isJson && body && typeof body === "object" && "error" in body
+            ? String((body as { error: unknown }).error)
+            : undefined) ?? `Request to ${path} failed with status ${res.status}`);
+    const error = new ApiError(res.status, body, message);
+    if (error.isForbidden) onForbidden?.(error, init?.method ?? "GET");
+    throw error;
   }
 
   return body as T;

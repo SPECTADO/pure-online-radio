@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { Router, type Request } from "express";
 import { Prisma, prisma } from "@spectado/database";
 import { AdSchema, CreateAdRequestSchema, UpdateAdRequestSchema, type AdDTO } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { audioUpload } from "../../middleware/upload.js";
 import { extractAudioMetadata, UNKNOWN_DURATION_ERROR } from "../../lib/audioMetadata.js";
 import { optionalStringField } from "../../lib/multipartFields.js";
@@ -10,10 +9,10 @@ import { adAudioKey, deleteObject, extensionFor, uploadObject } from "../../lib/
 import { streamAudioResponse } from "../../lib/streamAudioResponse.js";
 import { ensureAllCategoryId } from "./allCategory.js";
 import { deletePendingRotationItems, findBlockingMediaReference } from "../../lib/mediaReferences.js";
+import { requireUploadPermissionForAudioFile } from "../../middleware/auth.js";
+import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const adsRoutes = Router();
-
-adsRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
 
 const adInclude = { categories: true } satisfies Prisma.AdInclude;
 type AdWithIncludes = Prisma.AdGetPayload<{ include: typeof adInclude }>;
@@ -31,12 +30,12 @@ function toAdDTO(ad: AdWithIncludes): AdDTO {
   };
 }
 
-adsRoutes.get("/", async (_req, res) => {
+adsRoutes.get("/", authOnly(), async (_req, res) => {
   const ads = await prisma.ad.findMany({ include: adInclude, orderBy: { activeFrom: "desc" } });
   res.json(ads.map((ad) => AdSchema.parse(toAdDTO(ad))));
 });
 
-adsRoutes.get("/:id", async (req, res) => {
+adsRoutes.get("/:id", authOnly(), async (req, res) => {
   const ad = await prisma.ad.findUnique({ where: { id: req.params.id }, include: adInclude });
   if (!ad) {
     res.status(404).json({ error: "ad not found" });
@@ -47,7 +46,7 @@ adsRoutes.get("/:id", async (req, res) => {
 
 // For control-panel audio preview -- streamed (not a direct S3 URL, which
 // a browser can never reach) with Range pass-through so <audio> can seek.
-adsRoutes.get("/:id/audio", async (req, res) => {
+adsRoutes.get("/:id/audio", authOnly(), async (req, res) => {
   const ad = await prisma.ad.findUnique({
     where: { id: req.params.id },
     select: { fileKey: true, fileMimeType: true },
@@ -59,7 +58,7 @@ adsRoutes.get("/:id/audio", async (req, res) => {
   await streamAudioResponse(req, res, ad.fileKey, ad.fileMimeType);
 });
 
-adsRoutes.post("/", audioUpload, async (req, res) => {
+adsRoutes.post("/", allow("library.ads.upload"), audioUpload, async (req, res) => {
   const audioFile = req.file;
   if (!audioFile) {
     res.status(400).json({ error: "an audio file ('file' field) is required" });
@@ -114,7 +113,8 @@ adsRoutes.post("/", audioUpload, async (req, res) => {
   }
 });
 
-adsRoutes.patch("/:id", audioUpload, async (req: Request<{ id: string }>, res) => {
+// Guard: edit; with an audio `file` also upload (an edit-only user cannot swap the audio).
+adsRoutes.patch("/:id", allow("library.ads.edit"), audioUpload, requireUploadPermissionForAudioFile("library.ads.upload"), async (req: Request<{ id: string }>, res) => {
   const existing = await prisma.ad.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "ad not found" });
@@ -160,7 +160,7 @@ adsRoutes.patch("/:id", audioUpload, async (req: Request<{ id: string }>, res) =
   res.json(AdSchema.parse(toAdDTO(ad)));
 });
 
-adsRoutes.delete("/:id", async (req, res) => {
+adsRoutes.delete("/:id", allow("library.ads.delete"), async (req, res) => {
   const existing = await prisma.ad.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "ad not found" });

@@ -1,20 +1,23 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import { prisma } from "@spectado/database";
 import {
   LIVE_MIC_DEFAULT_MUSIC_VOLUME,
+  LIVE_MIC_MAX_SESSIONS,
   LIVE_MIC_SESSION_TTL_MS,
   LIVE_MIC_START_ALREADY_ACTIVE_ERROR,
+  LIVE_MIC_START_CAP_REACHED_ERROR,
   LiveMicConflictSchema,
   LiveMicMusicVolumeRequestSchema,
   LiveMicSessionSchema,
   LiveMicStartRequestSchema,
   LiveMicStateSchema,
+  legacyPrimaryLiveSession,
   type LiveMicConflictDTO,
   type LiveMicSessionDTO,
   type LiveMicStateDTO,
+  type LiveSessionInfo,
 } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { logger } from "../../logger.js";
 import {
   publishLiveMusicVolumeCommand,
@@ -24,20 +27,24 @@ import {
 import { ensureStationSettings } from "../settings/stationSettings.js";
 import {
   awaitLiveStart,
-  getActiveLiveSession,
-  getBlockingLiveSession,
+  forgetIssuedLiveSession,
+  getLiveSession,
+  getLiveSessions,
   getLiveSnapshot,
-  waitForBlockingLiveSession,
+  getOnAirLiveSessions,
+  liveSessionOwner,
+  rememberIssuedLiveSession,
+  waitForOnAirLiveSessions,
 } from "./liveMicSessionState.js";
 import { rememberPersistedMusicVolume } from "./musicVolumeSync.js";
+import { can, ensurePermission } from "../../middleware/auth.js";
+import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const liveMicRoutes = Router();
 
-liveMicRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
-
 /** How long POST /session waits for the encoder to report the new session before giving up. */
 export const SESSION_CONFIRM_TIMEOUT_MS = 3_000;
-/** After an "already active" refusal, how long to wait for the live.state the encoder sends with it. */
+/** After a "cap reached" refusal, how long to wait for the live.state the encoder sends with it. */
 const REFUSAL_STATE_WAIT_MS = 1_000;
 
 /** Persisted music level, falling back to the default if the settings row can't be read. */
@@ -50,15 +57,44 @@ async function readMusicVolume(): Promise<number> {
   }
 }
 
-function conflictBody(active: NonNullable<ReturnType<typeof getActiveLiveSession>>): LiveMicConflictDTO {
+function conflictSession(s: LiveSessionInfo) {
+  return { sessionId: s.sessionId, userId: s.userId, userName: s.userName, startedAt: s.startedAt };
+}
+
+/** 409 body: the cap is reached (every on-air session listed, so the panel can offer to replace one). */
+function capReachedBody(sessions: LiveSessionInfo[]): LiveMicConflictDTO {
+  const list = sessions.map(conflictSession);
   return LiveMicConflictSchema.parse({
-    error: `${active.userName} is already on air`,
-    active: { sessionId: active.sessionId, userName: active.userName, startedAt: active.startedAt },
+    error:
+      list.length > 0
+        ? `${list.length} presenters are already on air (${list.map((s) => s.userName).join(", ")}); the limit is ${LIVE_MIC_MAX_SESSIONS}`
+        : "the live mic session limit is reached",
+    reason: "capReached",
+    max: LIVE_MIC_MAX_SESSIONS,
+    sessions: list,
+    ...(list[0] ? { active: list[0] } : {}),
   });
 }
 
-// Start requests are serialized so two near-simultaneous clicks can't both pass the "is anyone on air" check
-// before the encoder has reported the first session.
+/**
+ * Ownership rule (ADR-0014, brief amendment 6): every live-mic write needs live.broadcast (route guard); acting on a
+ * session that belongs to SOMEONE ELSE (stop it, replace it) also needs live.manageOthers. The owner comes from
+ * the api's own issuance map, else from the userId the encoder reports (which this api put into the live.start
+ * command). A session nobody knows the owner of counts as someone else's (fail closed).
+ */
+function isOwnSession(req: Request, sessionId: string): boolean {
+  const owner = liveSessionOwner(sessionId);
+  return owner !== undefined && owner !== null && owner === req.user?.id;
+}
+
+/** Sends the 403 and returns false when `req.user` may not act on `sessionId`. */
+function mayActOnSession(req: Request, res: Response, sessionId: string): boolean {
+  if (isOwnSession(req, sessionId) || can(req.user, "live.manageOthers")) return true;
+  return ensurePermission(req, res, "live.manageOthers");
+}
+
+// Start requests are serialized so two near-simultaneous clicks can't both pass the cap check before the encoder
+// has reported the first session.
 let startQueue: Promise<unknown> = Promise.resolve();
 function serialized<T>(fn: () => Promise<T>): Promise<T> {
   const run = startQueue.then(fn, fn);
@@ -66,10 +102,13 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-liveMicRoutes.get("/state", async (_req, res, next) => {
+liveMicRoutes.get("/state", authOnly(), async (_req, res, next) => {
   try {
+    const sessions = getLiveSessions();
     const body: LiveMicStateDTO = {
-      session: getActiveLiveSession(),
+      sessions,
+      // Deprecated single-session field for one release (pre-0.4.0 panels).
+      session: legacyPrimaryLiveSession(sessions),
       musicVolume: await readMusicVolume(),
     };
     res.json(LiveMicStateSchema.parse(body));
@@ -78,20 +117,44 @@ liveMicRoutes.get("/state", async (_req, res, next) => {
   }
 });
 
-liveMicRoutes.post("/session", async (req, res, next) => {
+/**
+ * Starts a session for the caller. Several presenters may be on air at once (LIVE_MIC_MAX_SESSIONS), one session per
+ * user: the caller's own session on air (another tab or device) is replaced by the encoder without any flag. When
+ * the cap is reached by others, the answer is 409 `capReached` listing them, unless `replaceSessionId` names one
+ * to end -- someone else's needs live.manageOthers.
+ */
+liveMicRoutes.post("/session", allow("live.broadcast"), async (req, res, next) => {
   const parsed = LiveMicStartRequestSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request body", issues: parsed.error.issues });
     return;
   }
-  const takeOver = parsed.data.takeOver ?? false;
+  const replaceSessionId = parsed.data.replaceSessionId ?? null;
 
   try {
     await serialized(async () => {
-      // A session that is only `ending` (draining) does not block: the encoder fades it out for the new one.
-      const active = getBlockingLiveSession();
-      if (active && !takeOver) {
-        res.status(409).json(conflictBody(active));
+      const userId = req.user?.id ?? null;
+      const onAir = getOnAirLiveSessions();
+      const own = onAir.filter((s) => userId !== null && s.userId === userId);
+      let replace: LiveSessionInfo | null = null;
+      if (replaceSessionId) {
+        replace = onAir.find((s) => s.sessionId === replaceSessionId) ?? null;
+        if (!replace) {
+          res.status(409).json(
+            LiveMicConflictSchema.parse({
+              ...capReachedBody(onAir),
+              error: "the session to replace is no longer on air",
+              reason: "replaceGone",
+            }),
+          );
+          return;
+        }
+        // Your own session is replaced anyway; someone else's needs live.manageOthers.
+        if (!own.includes(replace) && !mayActOnSession(req, res, replace.sessionId)) return;
+      }
+      const others = onAir.filter((s) => !own.includes(s) && s !== replace);
+      if (others.length >= LIVE_MIC_MAX_SESSIONS) {
+        res.status(409).json(capReachedBody(onAir));
         return;
       }
 
@@ -100,9 +163,14 @@ liveMicRoutes.post("/session", async (req, res, next) => {
       const token = randomBytes(24).toString("hex");
       const expiresAt = new Date(Date.now() + LIVE_MIC_SESSION_TTL_MS);
       const musicVolume = await readMusicVolume();
-      const userId = req.user?.id ?? null;
+      // A pre-0.4.0 (single-session) encoder only replaces what is on air when told takeOver, and then replaces
+      // WHATEVER is on air. So it is set only when the mirror proves everything on air is the caller's own or the
+      // session they were allowed to replace (fail closed on an empty/stale mirror); a multi-session encoder
+      // ignores it.
+      const legacyTakeOver = onAir.length > 0 && onAir.every((s) => own.includes(s) || s === replace);
 
       // Registered before publishing so neither the encoder's report nor its refusal can slip past.
+      rememberIssuedLiveSession(sessionId, userId, expiresAt.getTime());
       const pending = awaitLiveStart(sessionId, commandId, SESSION_CONFIRM_TIMEOUT_MS);
       try {
         await publishLiveStartCommand({
@@ -111,28 +179,32 @@ liveMicRoutes.post("/session", async (req, res, next) => {
           token,
           expiresAt,
           userId,
-          userName: req.user?.username ?? "unknown",
+          userName: req.user?.displayName || req.user?.username || "unknown",
           musicVolume,
-          takeOver,
+          takeOver: legacyTakeOver,
+          replaceSessionId: replace?.sessionId ?? null,
         });
       } catch (err) {
         pending.cancel();
+        forgetIssuedLiveSession(sessionId);
         throw err;
       }
 
       const outcome = await pending.outcome;
       if (outcome.kind === "rejected") {
-        // Typically someone is already on air and this api's mirror had not heard of it yet (e.g. moments
+        // Typically the cap was reached and this api's mirror had not heard of every session yet (e.g. moments
         // after an api restart). Nothing was started, so there is nothing to stop.
+        forgetIssuedLiveSession(sessionId);
         logger.warn({ sessionId, error: outcome.error }, "[live-mic] encoder refused the live session");
-        const busy = outcome.error.startsWith(LIVE_MIC_START_ALREADY_ACTIVE_ERROR);
-        // The encoder publishes its live.state right before such a refusal; it may arrive just after the ack.
-        const nowActive = busy ? await waitForBlockingLiveSession(REFUSAL_STATE_WAIT_MS) : getBlockingLiveSession();
-        if (nowActive && !takeOver) {
-          res.status(409).json(conflictBody(nowActive));
-        } else if (busy) {
-          // Should not happen (the state accompanies the refusal); still answer as a conflict, not a failure.
-          res.status(409).json({ error: "another live mic session is already on air" });
+        const capReached = outcome.error.startsWith(LIVE_MIC_START_CAP_REACHED_ERROR);
+        const busy = capReached || outcome.error.startsWith(LIVE_MIC_START_ALREADY_ACTIVE_ERROR); // pre-0.4.0 encoder
+        if (busy) {
+          // The encoder publishes its live.state right before such a refusal; it may arrive just after the ack, and
+          // this api's mirror may be stale (e.g. just after an api restart). A cap refusal guarantees
+          // LIVE_MIC_MAX_SESSIONS sessions on air, so wait for all of them (bounded by the timeout) so the 409 lists
+          // every presenter the caller could replace; a legacy refusal only guarantees one.
+          const nowOnAir = await waitForOnAirLiveSessions(capReached ? LIVE_MIC_MAX_SESSIONS : 1, REFUSAL_STATE_WAIT_MS);
+          res.status(409).json(capReachedBody(nowOnAir));
         } else {
           res.status(503).json({ error: `the encoder refused the live session: ${outcome.error}` });
         }
@@ -163,39 +235,52 @@ liveMicRoutes.post("/session", async (req, res, next) => {
   }
 });
 
-liveMicRoutes.post("/stop", async (req, res, next) => {
-  const active = getActiveLiveSession();
-  if (!active) {
+/**
+ * Stops EVERY session on air. Allowed when all of them are the caller's own; otherwise it needs live.manageOthers
+ * (403, nothing stopped). The panel stops one session with /session/:id/stop instead.
+ */
+liveMicRoutes.post("/stop", allow("live.broadcast"), async (req, res, next) => {
+  const onAir = getOnAirLiveSessions();
+  if (onAir.length === 0) {
     res.status(404).json({ error: "no live mic session is active" });
     return;
   }
+  const foreign = onAir.find((s) => !isOwnSession(req, s.sessionId));
+  if (foreign && !mayActOnSession(req, res, foreign.sessionId)) return;
   try {
-    await publishLiveStopCommand({ sessionId: active.sessionId, userId: req.user?.id ?? null });
-    res.json({ ok: true, sessionId: active.sessionId });
+    for (const s of onAir) await publishLiveStopCommand({ sessionId: s.sessionId, userId: req.user?.id ?? null });
+    res.json({ ok: true, sessionIds: onAir.map((s) => s.sessionId), ...(onAir[0] ? { sessionId: onAir[0].sessionId } : {}) });
   } catch (err) {
     next(err);
   }
 });
 
-liveMicRoutes.post("/session/:id/stop", async (req, res, next) => {
-  const active = getActiveLiveSession();
-  if (!active || active.sessionId !== req.params.id) {
-    if (active) {
-      res.status(409).json(conflictBody(active));
-    } else {
-      res.status(409).json({ error: "that session is not the active live mic session" });
-    }
+/**
+ * Stops one session: your own (any tab, incl. the panel's pagehide keepalive stop) with live.broadcast, someone
+ * else's with live.manageOthers. A session the api issued but the encoder has not reported yet can still be
+ * stopped by its owner (the issuance map knows it).
+ */
+liveMicRoutes.post("/session/:id/stop", allow("live.broadcast"), async (req, res, next) => {
+  const sessionId = String(req.params.id);
+  const reported = getLiveSession(sessionId);
+  if (!reported && liveSessionOwner(sessionId) === undefined) {
+    res.status(404).json({ error: "that live mic session is not on air" });
+    return;
+  }
+  if (!mayActOnSession(req, res, sessionId)) return;
+  if (reported?.state === "ending") {
+    res.json({ ok: true });
     return;
   }
   try {
-    await publishLiveStopCommand({ sessionId: active.sessionId, userId: req.user?.id ?? null });
+    await publishLiveStopCommand({ sessionId, userId: req.user?.id ?? null });
     res.json({ ok: true });
   } catch (err) {
     next(err);
   }
 });
 
-liveMicRoutes.post("/music-volume", async (req, res, next) => {
+liveMicRoutes.post("/music-volume", allow("live.broadcast"), async (req, res, next) => {
   const parsed = LiveMicMusicVolumeRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request body", issues: parsed.error.issues });

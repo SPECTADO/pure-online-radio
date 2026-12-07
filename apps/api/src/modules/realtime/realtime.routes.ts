@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { NATS_WILDCARDS, NatsCredentialsSchema, type NatsCredentialsDTO } from "@spectado/shared-types";
 import { config } from "../../config/env.js";
-import { requireAuth } from "../../middleware/auth.js";
+import { authOnly } from "../../middleware/routeAccess.js";
 
 export const realtimeRoutes = Router();
 
@@ -15,8 +15,12 @@ export const realtimeRoutes = Router();
  * Future upgrade: issue per-session, individually revocable NATS credentials
  * via decentralized JWT/nkeys so a single manager's session can be revoked
  * without rotating a secret shared by everyone.
+ *
+ * Known limitation (ADR-0014): permissions gate only the HTTP writes. Every logged-in user may read the
+ * whole status/control stream, and a deactivated user who kept this credential can still READ it until
+ * CONTROL_PANEL_NATS_PASSWORD is rotated. Nothing can be published with it.
  */
-realtimeRoutes.get("/nats-credentials", requireAuth, (_req, res) => {
+realtimeRoutes.get("/nats-credentials", authOnly(), (_req, res) => {
   // Trailing slash is required: the Caddy `/realtime/*` matcher (see
   // apps/webserver/Caddyfile) only matches URIs literally starting with that trailing slash — a bare "/realtime" falls
   // through to the player SPA location instead and gets a normal 200 HTML

@@ -1,4 +1,7 @@
+import { PRESENCE_SWEEP_MS } from "@spectado/shared-types";
 import { logger } from "../logger.js";
+import { sweepPresence } from "../modules/presence/presenceStore.js";
+import { evaluateAuditRetention } from "./auditRetention.js";
 import { evaluateClockWheelFill } from "./clockWheelEngine.js";
 import { SCHEDULER_TICK_MS } from "./constants.js";
 import { evaluateExternalStreams } from "./externalStreamScheduler.js";
@@ -36,13 +39,23 @@ export function startScheduler(): NodeJS.Timeout {
   // Own guard: feed fetches are network-bound (up to 15 s+ per slow publisher) and must never hold
   // up the three evaluators above.
   const podcastRefresh = nonOverlapping("podcast refresh", evaluatePodcastRefresh);
+  // Hourly 90-day prune of the audit log (runs inside the tick, throttled by itself).
+  const auditRetention = nonOverlapping("audit retention", evaluateAuditRetention);
   return setInterval(() => {
     const now = new Date();
     scheduleRules(now);
     externalStreams(now);
     clockWheelFill(now);
     podcastRefresh(now);
+    auditRetention(now);
   }, SCHEDULER_TICK_MS);
+}
+
+/** Presence sweeper (brief §3): every PRESENCE_SWEEP_MS (5 s, faster than the 15 s scheduler tick) drop
+ * expired panel tabs and publish `radio.control.presence` if the snapshot changed. Own timer, own guard. */
+export function startPresenceSweeper(): NodeJS.Timeout {
+  const sweep = nonOverlapping("presence sweep", sweepPresence);
+  return setInterval(() => sweep(new Date()), PRESENCE_SWEEP_MS);
 }
 
 export function stopScheduler(timer: NodeJS.Timeout): void {

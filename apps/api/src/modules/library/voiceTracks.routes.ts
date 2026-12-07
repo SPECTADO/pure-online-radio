@@ -7,16 +7,15 @@ import {
   VoiceTrackSchema,
   type VoiceTrackDTO,
 } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { audioUpload } from "../../middleware/upload.js";
 import { extractAudioMetadata, UNKNOWN_DURATION_ERROR } from "../../lib/audioMetadata.js";
 import { optionalStringField } from "../../lib/multipartFields.js";
 import { deleteObject, extensionFor, voiceTrackAudioKey, uploadObject } from "../../lib/storage.js";
 import { streamAudioResponse } from "../../lib/streamAudioResponse.js";
+import { requireUploadPermissionForAudioFile } from "../../middleware/auth.js";
+import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const voiceTracksRoutes = Router();
-
-voiceTracksRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
 
 function toVoiceTrackDTO(voiceTrack: {
   id: string;
@@ -34,7 +33,7 @@ function toVoiceTrackDTO(voiceTrack: {
   };
 }
 
-voiceTracksRoutes.get("/", async (_req, res) => {
+voiceTracksRoutes.get("/", authOnly(), async (_req, res) => {
   const voiceTracks = await prisma.voiceTrack.findMany({ orderBy: { createdAt: "desc" } });
   res.json(voiceTracks.map((voiceTrack) => VoiceTrackSchema.parse(toVoiceTrackDTO(voiceTrack))));
 });
@@ -43,7 +42,7 @@ voiceTracksRoutes.get("/", async (_req, res) => {
 // never reach) with Range pass-through so <audio> can seek, same as jingles/:id/audio.
 // `?download=1` additionally sets Content-Disposition so the "Download" row action gets a
 // save dialog with the voice track's title instead of playing inline.
-voiceTracksRoutes.get("/:id/audio", async (req, res) => {
+voiceTracksRoutes.get("/:id/audio", authOnly(), async (req, res) => {
   const voiceTrack = await prisma.voiceTrack.findUnique({
     where: { id: req.params.id },
     select: { title: true, fileKey: true, fileMimeType: true },
@@ -57,7 +56,7 @@ voiceTracksRoutes.get("/:id/audio", async (req, res) => {
   await streamAudioResponse(req, res, voiceTrack.fileKey, voiceTrack.fileMimeType, downloadFilename);
 });
 
-voiceTracksRoutes.get("/:id", async (req, res) => {
+voiceTracksRoutes.get("/:id", authOnly(), async (req, res) => {
   const voiceTrack = await prisma.voiceTrack.findUnique({ where: { id: req.params.id } });
   if (!voiceTrack) {
     res.status(404).json({ error: "voice track not found" });
@@ -66,7 +65,7 @@ voiceTracksRoutes.get("/:id", async (req, res) => {
   res.json(VoiceTrackSchema.parse(toVoiceTrackDTO(voiceTrack)));
 });
 
-voiceTracksRoutes.post("/", audioUpload, async (req, res) => {
+voiceTracksRoutes.post("/", allow("library.voicetracks.upload"), audioUpload, async (req, res) => {
   const audioFile = req.file;
   if (!audioFile) {
     res.status(400).json({ error: "an audio file ('file' field) is required" });
@@ -110,7 +109,8 @@ voiceTracksRoutes.post("/", audioUpload, async (req, res) => {
   }
 });
 
-voiceTracksRoutes.patch("/:id", audioUpload, async (req: Request<{ id: string }>, res) => {
+// Guard: edit; with an audio `file` also upload (an edit-only user cannot swap the audio).
+voiceTracksRoutes.patch("/:id", allow("library.voicetracks.edit"), audioUpload, requireUploadPermissionForAudioFile("library.voicetracks.upload"), async (req: Request<{ id: string }>, res) => {
   const existing = await prisma.voiceTrack.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "voice track not found" });
@@ -157,7 +157,7 @@ voiceTracksRoutes.patch("/:id", audioUpload, async (req: Request<{ id: string }>
   }
 });
 
-voiceTracksRoutes.delete("/:id", async (req, res) => {
+voiceTracksRoutes.delete("/:id", allow("library.voicetracks.delete"), async (req, res) => {
   const existing = await prisma.voiceTrack.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "voice track not found" });

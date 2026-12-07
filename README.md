@@ -152,6 +152,7 @@ elements); browsers without it can only monitor on the system default output.
 - [Getting started (local development)](#getting-started-local-development)
 - [Deployment](#deployment)
 - [Podcasts](#podcasts)
+- [Users and permissions](#users-and-permissions)
 - [Configuration reference](#configuration-reference)
 - [NATS subject contract](#nats-subject-contract)
 - [Implementation status](#implementation-status)
@@ -260,7 +261,7 @@ itself, so a third-party feed can't point it at `http://nats:8222/...` or a LAN 
 | `packages/shared-types` | Zod 4 schemas                                 | Wire contract shared by api/control-panel/encoder: DTOs + NATS subjects/payloads                                          |
 | `packages/database`     | Prisma 7                                      | Schema, migrations, seed script, driver-adapter-based `PrismaClient` singleton                                            |
 | Postgres                | —                                             | Metadata, schedule, history, users                                                                                        |
-| Redis                   | —                                             | Now-playing cache for the public player                                                                                   |
+| Redis                   | —                                             | Now-playing cache for the public player, the latest monitor snapshot, and control-panel presence (`presence:*`, one entry per open panel tab with a 45 s TTL) |
 | Garage (`garage`)       | S3-compatible, single node                    | Song/jingle/cover-art storage (internal only; swappable for any S3-compatible provider). Replaced MinIO — see [Object storage](#object-storage-garage) |
 | NATS                    | —                                             | Realtime command/status bus, with websocket for the browser                                                               |
 
@@ -298,6 +299,7 @@ erDiagram
     User |o--o{ ScratchPad : "last updated by"
     User |o--o{ StreamSettings : "last updated by"
     User |o--o{ CommandAuditLog : "issued by"
+    User |o--o{ AuditEvent : "did"
 
     Category }o--o{ Song : categorizes
     Category }o--o{ Jingle : categorizes
@@ -336,7 +338,10 @@ erDiagram
     User {
         string id PK
         string username UK
+        string displayName
         Role role
+        string_array permissions
+        int sessionVersion
         boolean isActive
     }
 
@@ -549,6 +554,16 @@ erDiagram
         string result
         datetime createdAt
     }
+
+    AuditEvent {
+        string id PK
+        string userId FK
+        string action
+        string targetType
+        string targetId
+        json meta
+        datetime createdAt
+    }
 ```
 
 ## Repository layout
@@ -661,7 +676,9 @@ Seed an admin user and baseline data:
 docker compose exec api sh -c "pnpm --filter @spectado/database db:seed"
 ```
 
-Uses `SEED_ADMIN_USERNAME`/`SEED_ADMIN_PASSWORD` from `.env` (defaults to `admin` / `change-me`).
+Uses `SEED_ADMIN_USERNAME`/`SEED_ADMIN_PASSWORD` from `.env` (defaults to `admin` / `change-me`). Without
+`SEED_ADMIN_RESET_PASSWORD=false` it resets that admin (password, active, role ADMIN) and logs it out everywhere,
+so log in again afterwards. The dev `api-migrate` service only migrates; it never seeds.
 
 Then open:
 
@@ -754,8 +771,11 @@ every value already in `.env` (including any variables you added yourself). In P
 - **Secrets are fixed at first start.** Changing `POSTGRES_PASSWORD`, the S3 key or the Garage secrets afterwards does
   not update an initialized volume — see the "Rotated a password…" entry under [Troubleshooting](#troubleshooting).
   Postgres/Redis passwords are embedded in connection URLs, so keep them URL-safe (the generated hex ones are).
-- **Admin password.** `SEED_ADMIN_PASSWORD` only applies when the admin user is first created. Lost it? Set
-  `SEED_ADMIN_RESET_PASSWORD=true` (and the password you want) for one start, then remove it again.
+- **Admin password.** `SEED_ADMIN_PASSWORD` only applies when the admin user is first created. Lost it, or locked
+  every admin out? Set `SEED_ADMIN_RESET_PASSWORD=true` (and the password you want) for one start, then set it back
+  to `false` (or remove it): the seed runs on every start, and while it is `true` each start resets the password,
+  re-activates the account, restores role ADMIN and logs that admin out everywhere. See
+  [Users and permissions](#users-and-permissions).
 - **Ports.** Only the `webserver` (Caddy) publishes ports: `WEBSERVER_HOST_PORT` (80) and `WEBSERVER_HTTPS_PORT` (443,
   always bound — change it if taken, even without a domain). Everything else stays on internal networks.
 - **`PUBLIC_BASE_URL`** must be the origin users actually open: it drives the `ws(s)://` NATS URL handed to the control
@@ -871,6 +891,202 @@ A podcast is an RSS feed added on the control panel's **Podcasts** page. Decisio
   (`POST /internal/playback/failed`): its history row is dropped and the queue row marked `SKIPPED`, so skip-if-played
   rules don't treat it as aired.
 
+## Users and permissions
+
+Since 0.4.0 every write in the api is guarded by a **permission key**; decisions:
+[ADR-0014](docs/adr/0014-v0-4-0-multi-user-per-user-permission-keys-with-admin-superuser-per-request-db.md), full
+spec `docs/briefs/v0.4.0-multi-user.md`.
+
+- **Roles.** `ADMIN` is a superuser: it implicitly holds every key, including keys added in later versions.
+  `MANAGER` holds exactly the keys stored on the user (`User.permissions`, a text array validated by the shared Zod
+  enum; unknown keys are ignored). Code-only templates (Admin, Station manager, Program director, Presenter, Music
+  editor, Read-only) pre-fill the user dialog; they are not stored, so editing a template never changes a user.
+- **Keys** (`packages/shared-types/src/auth/permissions.ts`, grouped as `PERMISSION_GROUPS`):
+  `library.{music,jingles,ads,voicetracks}.{upload,edit,delete}`, `library.podcasts.{subscribe,edit,delete}`,
+  `library.categories.manage`, `queue.manage`, `playout.control`, `scratchpad.play`, `scratchpad.edit`,
+  `rules.manage`, `relays.manage`, `live.broadcast`, `live.manageOthers`, `settings.station`, `settings.stream`,
+  `system.view`, `users.manage`, `audit.view`.
+- **Reads are open** to every logged-in user (library, previews, queue, schedule, wheels, live-mic state,
+  monitor), except `GET /settings/stream` (`settings.stream`) and `GET /status` (`system.view`).
+- **The route table.** Every route is registered with its guard as the first handler (`allow(...)`,
+  `allowAny(...)`, `authOnly()`, `publicRoute()`, `internalBearer()`/`internalSigned()` in
+  `apps/api/src/middleware/routeAccess.ts`). The reviewed matrix lives in `apps/api/src/routePermissions.ts`;
+  `routeAccess.test.ts` fails if a route has no guard or differs from it, and calls every guarded route as a user
+  lacking the key (expects 403). Plain `app.use(...)`/`router.use(...)` middleware bypasses the per-route guards,
+  so it must be wrapped in `reviewedMiddleware(...)` (helmet, cors, parsers, logging, rate limit, error handler);
+  any other `use` layer is reported as an unguarded endpoint and fails the test. Rules that depend on the request are checked in the handler:
+  - `PATCH /library/{songs,jingles,ads,voice-tracks}/:id` with an audio `file` needs that kind's `upload` as well as
+    `edit` (an edit-only user cannot swap the audio; cover art is an edit).
+  - `POST /queue/jingle/play`: `queue.manage` fires any jingle, `scratchpad.play` only jingles on the scratch pad.
+  - `PATCH /settings/station`: changed planning/default-mix fields need `rules.manage`, changed
+    name/description/links/logo/time format need `settings.station` (unchanged echoed values don't count).
+  - Live mic: every write needs `live.broadcast`; replacing or stopping **someone else's** session also needs
+    `live.manageOthers` (your own session, in any tab, needs only `live.broadcast`). Ownership comes from the api's
+    own `sessionId → userId` map, filled when `POST /live-mic/session` issues the session, with the encoder-reported
+    `userId` as the fallback (after an api restart); a session nobody knows the owner of counts as someone else's.
+    `POST /live-mic/stop` stops **every** session on air and needs `live.manageOthers` unless they are all yours.
+    See [Several presenters on the live mic](#several-presenters-on-the-live-mic).
+- **Enforcement.** Tokens carry only `{id, typ, sv}`. `requireAuth` reads the user by primary key on **every**
+  request (role, permissions, `isActive`, `sessionVersion`) — no cache — so a permission change or deactivation
+  applies on the next request. `sv` must equal `User.sessionVersion` in both the access and the refresh token;
+  bumping it (password reset, deactivation, role change, seed reset) logs the user out everywhere.
+  `GET /auth/me` returns `{id, username, displayName, role, permissions}`, with ADMIN expanded to every key.
+  A refused request answers `403 {"error":"forbidden","required":[...keys],"mode":"all"|"any"}`.
+- **Upgrade from 0.3.x.** Every existing MANAGER was given every key except `users.manage`, `audit.view` and
+  `settings.stream`; ADMINs need nothing. Tokens from before 0.4.0 carry no `sv` and are refused, so **everyone logs
+  in once after the upgrade**.
+- **Lockout recovery.** Set `SEED_ADMIN_RESET_PASSWORD=true` for one start (deploy) or run the seed (dev, see
+  Getting started): it resets the seeded admin's password, re-activates it, restores ADMIN and bumps its session
+  version. Set it back to `false` afterwards.
+- **Known limitation.** Permissions gate HTTP only. The browser's NATS credential is shared and subscribe-only, so
+  every logged-in user can read the whole status/control stream, and a deactivated user who kept the credential can
+  still *read* it until `CONTROL_PANEL_NATS_PASSWORD` is rotated. Nothing can be published with it.
+- **User management** (Settings → Users, `users.manage`): `GET/POST /users`, `PATCH /users/:id` (display name,
+  role, permissions, active, password reset) and `POST /users/:id/logout-everywhere`. The dialog pre-fills from a
+  template and shows the keys grouped; keys you may not grant are locked. There is **no delete**: authorship columns
+  point at users, so a user is **deactivated** instead — that logs them out at once and stops their live-mic session
+  (so does taking `live.broadcast` away). The stop is best effort until the multi-mic phase (P5) adds the api-side
+  `sessionId → userId` map: it uses the api's mirror of the encoder state, and every session the mirror newly learns
+  of (a start still being confirmed, or what is on air right after an api restart) is re-checked against the
+  database and stopped if its user is inactive or lacks `live.broadcast`
+  (`apps/api/src/modules/users/liveMicRevocation.ts`). Rules (`apps/api/src/modules/users/userPolicy.ts`, amendment 1):
+  - only an ADMIN may create or edit an ADMIN, change anyone's role, or grant `users.manage`;
+  - anyone else may grant only keys it holds itself (removing a key is not granting), and may reset the password of,
+    or reactivate, only a user whose every key it could grant itself — never a peer holding `users.manage` or a
+    user with keys it lacks, since it could then log in as them (the dialog hides the password field there);
+  - nobody may deactivate themselves, drop their own ADMIN role, remove their own `users.manage` or reset their own
+    password here (use change password);
+  - at least one **active ADMIN** must remain (`409`). Every change runs in a `SERIALIZABLE` transaction that
+    re-reads the target and re-counts the active ADMINs; a write conflict (Prisma `P2034`) is retried up to 3 times.
+  Escalation attempts answer `403 {"error", "keys"?}`, lockout attempts `409`; both are audited
+  (`user.createDenied`, `user.updateDenied`, `user.logoutEverywhereDenied` with the error, refused keys and the
+  names of the fields sent). An empty `PATCH` body is a `400`; a `PATCH` that changes nothing writes no audit row.
+- **Your own account** (the user menu in the top bar): **Change password** (`POST /auth/change-password`, needs
+  the current password, throttled like login: 10 failures / 15 min per user) logs out every *other* session and
+  re-issues this browser's cookies; **Log out everywhere** (`POST /auth/logout-everywhere`) ends every session
+  including this one.
+- **Audit log** (Settings → Audit Log, `GET /audit?userId&action&from&to&page&pageSize`, `audit.view`). The api
+  writes an `AuditEvent` for logins (failed ones with the username cut to 64 characters and no user id; login is
+  throttled per IP+username — 10 failures / 15 min — and per IP — 50 failures / 15 min — and a throttled attempt
+  writes no row), password
+  changes, user and permission changes (what changed, never the password), and — automatically, from the
+  `allow()`/`allowAny()` guards (`apps/api/src/lib/audit.ts`) — every **successful** permission-guarded write:
+  uploads, edits, deletes, queue, playout, schedule, clock wheels, settings, relays, live mic. Generic events are
+  named `<target>.<verb>` (`song.delete`, `queue.skip`, `stationSettings.update`...) and record the **names** of
+  the fields sent (`meta.fields` = fields *submitted*, not a diff: the panel often sends whole forms, so unchanged
+  fields appear too), never their values, plus uploaded file names and batch ids. The live music-level fader is not
+  logged. An `action` filter ending in `.` is a prefix (`song.`). Events older than **90 days** are pruned hourly
+  by the api scheduler. Encoder commands keep their own `CommandAuditLog`.
+- **The control panel follows the permissions** (a UI hint only — the api decides). `GET /auth/me`'s
+  `permissions` drive `apps/control-panel/src/lib/permissions.tsx`: `useCan(key | key[])`, `<Can perm>`,
+  `gateProps(allowed, key)` and the `RequirePermission` route element. The rules:
+  - **Pages** the api refuses to read are hidden from the nav and replaced by a "No permission" panel if opened by
+    URL: Stream Settings (`settings.stream`), System Status (`system.view`), Users (`users.manage`), Audit Log
+    (`audit.view`). A nav group with no visible entry disappears. Every other page stays readable.
+  - **Whole sections** the user can do nothing with are **hidden**: Quick Add (`queue.manage`), the podcast
+    subscribe form (`library.podcasts.subscribe`), the voice-track recorder (`library.voicetracks.upload`), the
+    category create forms incl. the inline one in the library dialogs (`library.categories.manage`), and the
+    Dashboard's Mic ready / ON AIR buttons and mic settings (`live.broadcast`) — these stay visible while this tab
+    still holds the microphone (Mic ready, a mic test, its own broadcast), so it can always be closed; and when a
+    refreshed `/auth/me` drops `live.broadcast`, the panel releases Mic ready and stops a running mic test itself
+    (a broadcast already on air is left to the api).
+  - **Inline actions** are **disabled with a tooltip** naming the missing key: upload/edit/delete per library kind
+    (and "Replace audio file" in the edit dialogs needs the kind's `upload`), Add to queue / Play next / remove /
+    clear rotation and drag-reordering (`queue.manage`; the lists become static), Next and the AUTO/MANUAL toggle
+    (`playout.control`), the Dashboard scratch-pad buttons (`scratchpad.play` or `queue.manage`), schedule rules,
+    clock wheels and voice-track scheduling (`rules.manage`), external streams (`relays.manage`), and live mic
+    Stop/Replace per presenter — your own session (another tab) needs `live.broadcast`, someone else's
+    `live.manageOthers`.
+    Settings pages without their key (Station: `settings.station`, Queue Rules: `rules.manage`, Scratch Pad:
+    `scratchpad.edit`) show a "Read only" note and a disabled form.
+  - **A 403** gets the message "You don't have permission to do that." (plus the api's explanation for the
+    in-handler rules) in the page's own error toast, or as a toast of its own for actions without error handling;
+    it also re-reads `/auth/me` at once (not subject to the focus throttle below). The panel re-reads `/auth/me`
+    when the tab regains focus (throttled to one call per 5 s) and on the 10-minute token refresh, so permission changes
+    show up without a re-login.
+
+### Several presenters on the live mic
+
+Up to **4** presenters (`LIVE_MIC_MAX_SESSIONS`, a code constant in `packages/shared-types/src/live-mic/protocol.ts`
+— deliberately not an env var or setting) can be on air at once, each from their own browser, and the encoder sums
+their voices. This supersedes the single-session rule of ADR-0002 dec. 5 and the single-session assumption of
+ADR-0007/0011; the decision is recorded in [ADR-0018](docs/adr/0018-several-live-mic-sessions-at-once.md) (the
+brief's "ADR-0016"; that number was already taken).
+
+- **One session per user.** Going on air in a second tab or on another device **replaces your own** session (the old
+  tab gets `ending "replaced by your new session"` and close code 4008 `sessionEnded`); nobody else is affected. There
+  is no "take over" flag any more for your own session.
+- **The cap.** When 4 *other* presenters are on air, `POST /live-mic/session` answers **409**
+  `{reason:"capReached", max, sessions:[…]}` and the ON AIR button reads **Mic full**. A user with
+  `live.manageOthers` can **Replace** one of them (`{replaceSessionId}`; the replaced presenter gets
+  `ending "taken over"`). Sessions that are only `ending` (draining their tail) never count.
+- **Stopping.** Your own session: `POST /live-mic/session/:id/stop` with `live.broadcast` (also the panel's pagehide
+  keepalive stop). Someone else's: the same route with `live.manageOthers`. `POST /live-mic/stop` = stop everyone.
+- **Tails.** A new session of the same user waits for that user's previous tail to play out (no cut, no overlap of
+  one person's two tabs); another presenter's tail never holds anyone back. `micPlayoutLagMs` (the song-change wait)
+  takes the maximum over every session.
+- **Mixing.** Every presenter is one MicSource with its own ffmpeg Opus decoder and jitter buffer, summed at unity —
+  except that while **two or more deliver audio at once** the mic sum gets **−3 dB** of headroom (ramped over one
+  20 ms frame; `MULTI_MIC_HEADROOM_DB` in `apps/encoder/src/core/mixer.ts`). The master limiter (ceiling 0.98) still
+  catches the rest; the music duck holds while any presenter delivers.
+- **Who is talking.** The encoder publishes `radio.encoder.status.live.levels` — `{ts, sessions:[{sessionId, userId,
+  talking}]}` — evaluated every 500 ms from each presenter's *on-air* peak (talking = at least −40 dBFS within the last
+  1 s), sent only when a flag or the session list changes, and once with an empty list after the last session ends.
+  It is separate from `live.state` so the level cadence never churns session state. Display only.
+- **Panel.** The Dashboard lists every presenter (Stop / Replace per row, a red dot that pulses while they talk, "you"
+  and "(another tab)" for your own sessions); the sidebar ON AIR box lists everyone with a stop button each; presence
+  chips are red for every presenter on air and pulse while that one is talking.
+- **Echo and latency — the real limits.** Each voice reaches the mix ~0.9 s late (ADR-0011), and presenters hear
+  each other only through the public stream (several seconds of HLS delay on top). This is **turn-taking** radio, not
+  a conversation; for real back-and-forth use an external talkback (phone, Jitsi) on headphones. **Headphones are
+  mandatory:** a presenter listening to the stream on speakers re-airs everyone ~1 s later. The panel shows a warning
+  to anyone on air (or with Mic ready) while someone else is on air, and the header monitor now asks for the "I'm on
+  headphones" confirmation before the **Stream** monitor is turned on while **any** session is on air (before: only
+  while this tab was on air). **One room = one session:** two open mics in the same room produce slapback/comb
+  filtering — put several mics through a hardware or USB mixer into one browser.
+- **Compatibility (one release).** `live.state`, the heartbeat's `live` and `GET /live-mic/state` carry `sessions[]`
+  plus the deprecated `session` (the first session on air) for pre-0.4.0 consumers; the shared schema upgrades a
+  pre-0.4.0 encoder's single `session` to `sessions`, and the api sends the old `takeOver` flag only when everything
+  on air is provably the caller's own (fail closed). Still, update all images together.
+
+### Presence (who is online)
+
+The top bar shows how many users are logged in to the control panel, a chip per user and a popover listing everyone
+with what they can do. Display only — nothing here is used for authorization (amendment 12), and every logged-in
+user sees everyone's abilities.
+
+Design and trade-offs: [ADR-0017](docs/adr/0017-presence-transport-http-heartbeat-into-redis-with-ttl-full-snapshots-on-radio-control-presence.md).
+
+- **Heartbeat.** Each panel tab sends `POST /presence/heartbeat {tabId, micReady: "off"|"warming"|"ready"}` every
+  15 s and at once when its Mic ready state changes (`apps/control-panel/src/lib/presenceStore.ts`; `liveMicStore`
+  reports the change). The 15 s clock runs in a tiny inline Web Worker, because Chrome's intensive throttling runs
+  main-thread timers of a long-hidden tab only once a minute (longer than the TTL); without Worker support it falls
+  back to `setInterval`. On `pagehide` it sends `DELETE /presence/:tabId` with `keepalive` and stops heartbeating
+  until a back/forward-cache restore (so a late beat can't re-create the closed tab), and on logout it leaves before
+  the session cookie is cleared. `tabId` is random per page load (`[A-Za-z0-9_-]`, max 64), so a reload is a new tab.
+  All three presence routes are auth-only and not audited. At most 20 open tabs per user
+  (`PRESENCE_MAX_TABS_PER_USER`): a heartbeat from a further new tab gets 429.
+- **Storage** (`apps/api/src/modules/presence/presenceStore.ts`): Redis `presence:tab:<userId>:<tabId>` (`{micReady}`,
+  `EX 45`) plus the `presence:index` sorted set (score = expiry). A tab that misses three heartbeats is gone.
+- **Snapshot.** `GET /presence` and the `radio.control.presence` broadcast carry the same full, idempotent object:
+  `{ts, users:[{userId, username, displayName, role, canControl:{playout, queue, live}, tabs, micReady}]}`. Tabs of
+  one user are merged (`tabs` counts them; `micReady` is the most ready one). Name, role and abilities
+  (`playout.control`, `queue.manage`, `live.broadcast`) are read from the database, not the token, and inactive users
+  are left out. The api publishes at once when a tab joins, leaves or changes Mic ready, and a sweeper on the api
+  scheduler (every 5 s) expires stale tabs and republishes whenever the snapshot changed — so a permission or name
+  change shows within 5 s. Only changed snapshots are published (the `ts` is not compared).
+- **Revocation.** Deactivating a user, or "log out everywhere" (theirs or by an admin), and a password reset or role
+  change by an admin remove all of that user's tabs at once; their next heartbeat is refused (401). A heartbeat
+  already past the auth check re-reads the user's session version after its write and removes its tab again (401),
+  so a revoked user can't reappear for a TTL.
+- **Chips** (brief §4.4): grey = online, amber pulsing = Mic ready warming up, amber = Mic ready, red = ON AIR
+  (brighter and pulsing while that presenter is talking, from `live.levels`; red with `!` while reconnecting). A
+  green dot marks users who can control the broadcast (playout, queue or live mic). ON AIR is **not** heartbeated:
+  the panel joins the snapshot with the encoder's `live.state` sessions on `userId`, and the encoder always wins
+  over presence. A session whose user has no open panel tab is not shown as a
+  chip (the sidebar's ON AIR box still shows it).
+- The panel loads `GET /presence` on start and after every NATS reconnect, and keeps the newest snapshot by `ts`.
+
 ## Configuration reference
 
 Most environment variables are documented in `.env.example`. Compose only forwards the variables it lists per service, so optional
@@ -889,6 +1105,7 @@ effect from `.env` unless you add them to the service's `environment:` in `docke
 | `PODCAST_ALLOW_PRIVATE_NETWORKS`                                              | api                            | `false` (default): every podcast fetch (feed, cover image, episode audio — on air and in previews) is refused when any hop resolves to a private/loopback/link-local address. `true` only if you subscribe to feeds hosted on your LAN — it also lets a feed reach the stack's internal services |
 | `INTERNAL_API_URL`                                                            | api                            | Optional (default `http://api:3000`): the api's base URL as the encoder reaches it, used in podcast stream URLs. Only change it if you rename the `api` service; not wired through compose |
 | `JWT_SECRET`                                                                  | api                            | Signs the httpOnly access/refresh cookies issued on login                                                                                                                                  |
+| `SEED_ADMIN_USERNAME`, `SEED_ADMIN_PASSWORD`, `SEED_ADMIN_RESET_PASSWORD`     | api-migrate (deploy), seed     | The seeded first admin. `SEED_ADMIN_RESET_PASSWORD=true` (deploy default `false`; unset = reset when you run the seed by hand) resets its password, re-activates it, restores ADMIN and logs it out everywhere — lockout recovery; set it back to `false` afterwards |
 | `PUBLIC_BASE_URL`                                                             | api                            | Public origin; drives the NATS-ws URL handed to the control panel and (by its scheme) the auth cookies' `Secure` flag. The SPAs' `env-config.js` is same-origin (`/api`) and no longer uses it |
 | `COOKIE_SECURE`                                                               | api                            | Optional `true`/`false` override for the auth cookies' `Secure` flag (default: follows `PUBLIC_BASE_URL`'s scheme)                                                                          |
 | `WEBSERVER_HOST_PORT`                                                         | webserver                      | Host port Caddy binds to for HTTP (default `80`) — change if that port is already taken locally                                                                                             |
@@ -904,8 +1121,8 @@ Defined once in `packages/shared-types/src/nats/subjects.ts` and enforced at the
 | Namespace                | Publisher | Subscribers                    | Purpose                                                                                                   |
 | ------------------------ | --------- | ------------------------------ | --------------------------------------------------------------------------------------------------------- |
 | `radio.encoder.cmd.*`    | api       | encoder                        | Commands: advance/skip, set mode, play/stop jingle, start/stop live mic + set music-duck volume, start/stop/cancel external relay |
-| `radio.encoder.status.*` | encoder   | api, control-panel (read-only) | Telemetry: now-playing (`durationEstimated: true` = no reliable end — every podcast episode, which plays to its natural EOF), queue-advanced, jingle/relay start-stop, `live.state` (live-mic session + music volume, also embedded in the heartbeat), `monitor` (the mix state for the panel's Realtime monitor: primary track/relay/silence, crossfade, jingle overlay, mic flag + music volume; sent on every change and again on every heartbeat tick; the api also caches the latest one for `GET /status/monitor`), errors, heartbeat, command acks |
-| `radio.control.*`        | api       | control-panel (read-only)      | API-originated broadcasts not sourced from the encoder: mode confirmation, queue-updated signal, alerts   |
+| `radio.encoder.status.*` | encoder   | api, control-panel (read-only) | Telemetry: now-playing (`durationEstimated: true` = no reliable end — every podcast episode, which plays to its natural EOF), queue-advanced, jingle/relay start-stop, `live.state` (every live-mic session as `sessions[]` — plus the deprecated single `session` for one release — and the music volume; also embedded in the heartbeat, whose `activeSlots.micSessions` counts the presenters on air), `live.levels` (who is talking: per-session `talking` flags, evaluated every 500 ms, sent on change only), `monitor` (the mix state for the panel's Realtime monitor: primary track/relay/silence, crossfade, jingle overlay, mic flag + music volume; sent on every change and again on every heartbeat tick; the api also caches the latest one for `GET /status/monitor`), errors, heartbeat, command acks |
+| `radio.control.*`        | api       | control-panel (read-only)      | API-originated broadcasts not sourced from the encoder: mode confirmation, queue-updated signal, alerts, `presence` (full snapshot of who is logged in to the panel — see [Presence](#presence-who-is-online)) |
 
 The control panel's browser NATS credential is **subscribe-only** across the board — every command flows
 browser → authenticated HTTP → API → NATS, never browser → NATS directly, so every command is authorized and
@@ -915,10 +1132,49 @@ audit-logged (`CommandAuditLog` in Postgres) server-side.
 
 The project started as an infrastructure-first scaffold; every feature below has since been implemented. Current breakdown:
 
+**v0.4.0 (multi-user)** — users with per-user permissions, user management and audit, a permission-aware panel,
+presence and several presenters on the live mic — is implemented and covered by automated tests (all five phases
+below), but not yet released. Still open: a manual pass in real browsers (a Read-only and a Presenter user clicking
+through the panel, two-browser presence, and the two-browser on-air test, Chrome + Safari, listening to the mix).
+
 **Real and verified:**
 
 - Full Docker Compose stack (all 7 long-running services (postgres, redis, garage, nats, api, encoder, webserver) + 4 one-shot containers (garage-init, api-migrate, control-panel-build, player-build)) builds and boots cleanly from scratch, including the database migration.
 - Login (JWT httpOnly cookies), `/auth/me`, NATS-ws credential broker.
+- **Permissions (0.4.0, phase 1)** — per-user permission keys with ADMIN as superuser, every api route guarded and
+  checked against `apps/api/src/routePermissions.ts` by a route-matrix test, per-request user lookup with
+  `sessionVersion` revocation. Verified by unit/route tests and on the dev stack (login, `/auth/me` permissions,
+  401 without a session).
+- **User management and audit (0.4.0, phase 2)** — `/users` CRUD with the anti-escalation and last-active-ADMIN
+  rules in a serializable transaction, deactivation (immediate 401, live-mic stop), change password, log out
+  everywhere, the `AuditEvent` log (logins, user changes, every permission-guarded write) with `GET /audit` and
+  90-day pruning; panel Settings → Users / Audit Log and the top-bar user menu. Verified by route tests and on the
+  dev stack (create user, self-demote 409, 403 without `users.manage`, change password keeps the session,
+  deactivation 401s access and refresh at once, audit rows for login/user/category writes).
+- **Permission-aware control panel (0.4.0, phase 3)** — nav entries and pages the user can't read are hidden, whole
+  sections hidden and inline actions disabled with a "no permission" tooltip, a 403 toast, and `/auth/me` re-read on
+  tab focus. Verified by server-rendered component tests (`apps/control-panel/src/lib/permissions.test.tsx`,
+  `src/routes/permissionGating.test.tsx`).
+- **Presence (0.4.0, phase 4)** — per-tab HTTP heartbeat into Redis (45 s TTL), `GET /presence`, the
+  `radio.control.presence` snapshot (published on join/leave/Mic ready change and by a 5 s sweeper), removal on
+  deactivation / log out everywhere, and the top-bar `PresenceIndicator` (online count, mic-state chips joined with
+  the live session, can-control badge, popover). Verified by tests (`apps/api/src/modules/presence/presence.test.ts`:
+  TTL expiry, publish on join/leave/Mic ready, two-tab merge, tab cap, revocation race; panel `presenceStore.test.ts`
+  (worker heartbeat clock with fallback, no beat after `pagehide`),
+  `PresenceIndicator.test.tsx`) and on the dev stack (heartbeat → `GET /presence` with two tabs merged, `DELETE`,
+  expiry after 45 s).
+- **Several presenters on the live mic (0.4.0, phase 5)** — up to 4 sessions at once, one per user, `sessions[]` in
+  `live.state`/heartbeat/`GET /live-mic/state` (legacy `session` accepted and still sent for one release), the
+  `live.levels` talking subject, −3 dB mic headroom while two or more deliver, the api's own issuance map for
+  ownership, per-presenter Stop/Replace in the panel and sidebar, talking presence chips, and the extended headphone
+  rule — see [Several presenters on the live mic](#several-presenters-on-the-live-mic). Verified by unit tests
+  (encoder controller: two users at once, same-user replace, cap refusal + `replaceSessionId`, one presenter's tail
+  not blocking another, stopping one keeps the other, talking flags; mixer: two hot mics hit the limiter, not
+  clipping; api routes; panel store/components) and headless on the dev stack (two api users, two real Opus/Ogg
+  websocket streams decoded at once: both `live`, `live.levels` talking for the loud one only, heartbeat
+  `micSessions: 2`, 403 on stopping someone else's session, own second tab replacing the first with 4008, stop-all;
+  then 4 users at the cap → 409 `capReached`, 403 for Replace without `live.manageOthers`, 201 with it). **Not
+  done:** the brief's manual two-browser on-air test (Chrome + Safari, listening to the mix).
 - NATS command publishing from the queue skip/start/mode-set endpoints, with audit logging.
 - The encoder's full audio pipeline: PCM FIFO → real multi-bitrate ffmpeg HLS encode, continuously producing a
   playable stream — the manual queue's songs/jingles/ads and the standalone jingle overlay are genuinely decoded
@@ -1126,24 +1382,26 @@ The project started as an infrastructure-first scaffold; every feature below has
     ends after 30 s) → `live` ⇄ `reconnecting` → `ending` (draining). Every change is published on
     `radio.encoder.status.live.state` and embedded in each heartbeat (`live`). The session expires after 6 h (encoder
     timer). The token is kept by the encoder only as a SHA-256 digest, never logged, and redacted from the api's
-    `CommandAuditLog`. A second `live.start` is refused (command ack `ok:false`) unless `takeOver` is set, which ends
-    the current presenter with `ending "taken over"`.
+    `CommandAuditLog`. Several sessions can be on air at once (v0.4.0, up to 4, one per user): a user's new
+    `live.start` replaces their own session, and at the cap a start is refused (command ack `ok:false`, "the live
+    mic session limit is reached") unless it names a `replaceSessionId`, which ends that presenter with
+    `ending "taken over"` — see [Several presenters on the live mic](#several-presenters-on-the-live-mic).
   - *API* (`apps/api/src/modules/liveMic/`): mirrors the encoder's snapshot (adopted from the next heartbeat after an
-    api restart; reads as "no session" once the encoder has been silent for 15 s). `GET /live-mic/state` →
-    `{session|null, musicVolume}`; `POST /live-mic/session {takeOver?}` → **201** `{sessionId, wsPath, token,
-    expiresAt, musicVolume}` once the encoder reports the session (≤ 3 s, else **503** + a stop command), **409**
-    `{error, active:{sessionId,userName,startedAt}}` when someone else is on air — also when only the encoder knew
-    (it re-publishes `live.state` right before refusing with "a live mic session is already active", so the api
-    answers 409 with that session even with an empty mirror) — and an immediate 503 when the encoder refuses for
-    another reason; `POST /live-mic/stop` stops whatever is on air (404 if nothing); `POST /live-mic/session/:id/stop`
-    (409 if `:id` isn't the active session); `POST /live-mic/music-volume {volume}` persists
+    api restart; reads as "no sessions" once the encoder has been silent for 15 s). `GET /live-mic/state` →
+    `{sessions[], session (deprecated), musicVolume}`; `POST /live-mic/session {replaceSessionId?}` → **201**
+    `{sessionId, wsPath, token, expiresAt, musicVolume}` once the encoder reports the session (≤ 3 s, else **503** + a
+    stop command), **409** `{error, reason:"capReached", max, sessions[], active}` when 4 others are on air — also when
+    only the encoder knew (it re-publishes `live.state` right before refusing, so the api answers 409 with the list
+    even with an empty mirror) — or `reason:"replaceGone"` when the session to replace is no longer on air, and an
+    immediate 503 when the encoder refuses for another reason; `POST /live-mic/stop` stops every session on air (404
+    if none); `POST /live-mic/session/:id/stop` stops one (404 if nobody knows it); `POST /live-mic/music-volume {volume}` persists
     `StationSettings.liveMusicVolume` (default 0.3) and publishes it — and the api re-sends the saved value whenever
     the encoder reports a different one (e.g. its 0.3 default after a restart).
   - *Control panel* (`lib/liveMicStore.ts`, `components/LiveMicControls.tsx`, `NavSidebar.tsx`): the broadcast lives
     in a module-level zustand store, so route changes never end or orphan it. Go-live opens the mic first, then
-    creates the session, then does the hello/ready handshake. Every tab shows "ON AIR by <user> since <time>" (from
-    `/live-mic/state` + `live.state` + heartbeat) with **Stop broadcast** / **Take over** for non-broadcasting tabs, a
-    global on-air strip in the sidebar, a `beforeunload` confirm while live and `bye` on `pagehide`. Input level
+    creates the session, then does the hello/ready handshake. Every tab lists "ON AIR by <user> since <time>" for each
+    presenter (from `/live-mic/state` + `live.state` + heartbeat, talking dot from `live.levels`) with **Stop** (and
+    **Replace** when the mic is full) per presenter, a global on-air box in the sidebar listing everyone, a `beforeunload` confirm while live and `bye` on `pagehide`. Input level
     meter with clip indicator, **Mic ready** (keeps the mic open and warm between broadcasts, see *Browser* above;
     the meter runs while ready), **Test microphone** (meter only, no session), device picker that never prompts on page
     load (`enumerateDevices` + `devicechange`, falls back to the default input when the saved one vanished, locked
@@ -1243,7 +1501,7 @@ The project started as an infrastructure-first scaffold; every feature below has
   `apps/api/src/modules/status/monitorCache.ts`) -- see the **Monitor** section near the top. The encoder resolves
   its mixer into a `MonitorState` and publishes it on `radio.encoder.status.monitor` on every change (including
   the mixer's mic duck engaging or releasing, `mic.ducked`) and on every heartbeat tick; the api caches the latest in Redis (`monitor:current`) and serves it with the api clock and the
-  receive time at `GET /status/monitor` (MANAGER and ADMIN; `Cache-Control: no-store`; `state` is `null` before
+  receive time at `GET /status/monitor` (any logged-in user; `Cache-Control: no-store`; `state` is `null` before
   the first message). Verified by unit tests (mix model, clock sync, engine adapter fakes, the NATS schema, the api
   cache) and end to end on 2026-12-06 in headless Chrome against the dev stack, through Caddy (`:8000`, baked build)
   and the Vite dev server (`:5173`), with real clicks and keyboard (CDP), a fake mic, on-air audio decoded from the
@@ -1434,6 +1692,42 @@ The project started as an infrastructure-first scaffold; every feature below has
 **Stubbed:** nothing, as of this pass — see the **Live Mic** and **Voice Track** entries above.
 
 ## Troubleshooting
+
+**Everyone was logged out after upgrading to 0.4.0.** Expected, once: tokens now carry a session version (`sv`)
+and older ones are refused. Log in again.
+
+**"forbidden" (403) on an action that used to work.** Since 0.4.0 each write needs a permission key; the response
+lists the missing ones in `required`. An ADMIN has every key; a MANAGER only the stored ones (existing MANAGERs got
+everything except `users.manage`, `audit.view` and `settings.stream`). See [Users and permissions](#users-and-permissions).
+
+**A button is greyed out / a page or menu entry is missing in the control panel.** The panel hides or disables what
+your permissions don't allow — hover a disabled button to see which key it needs. After an admin grants you a key,
+switch away from the tab and back (or wait for the 10-minute refresh): the panel re-reads `/auth/me` on focus. If a
+button still answers "You don't have permission to do that.", the api refused it — that is the authority, the panel
+only mirrors it.
+
+**"at least one active admin must remain" (409) / "you cannot ... yourself" (409) on the Users page.** Lockout
+protection: the last active ADMIN can't be demoted or deactivated, and nobody can deactivate or demote themselves or
+remove their own `users.manage`. Promote or create another ADMIN first. A non-ADMIN with `users.manage` gets 403 when
+editing an ADMIN, changing a role or granting a key it doesn't hold itself (the response lists them in `keys`).
+
+**Logged out right after someone edited my account.** Expected for a password reset, a role change, deactivation or
+"Log out everywhere" — they bump the session version. Permission changes don't log you out; they apply on the next
+request.
+
+**Someone shows as online after closing the panel / a user flickers in and out of the online list.** A tab is
+removed on `pagehide` (best effort) or after 45 s without a heartbeat, so a crashed browser lingers for up to 45 s.
+The opposite — a user dropping out while their tab is open — means the tab's heartbeat stopped: the heartbeat clock
+runs in a Web Worker to escape Chrome's intensive throttling of hidden tabs, but a browser that freezes background
+tabs entirely (memory/energy saver, mobile), or one without Worker support (falls back to a throttled main-thread
+timer), still drops the user until the tab is visible again (it beats immediately on `visibilitychange`). The ON
+AIR chip is not affected: it comes from the encoder. A heartbeat answered **429** means the user has 20 panel tabs
+open already (`PRESENCE_MAX_TABS_PER_USER`); close some, or wait 45 s for crashed ones to expire.
+
+**No one can log in as an admin (locked out).** Set `SEED_ADMIN_RESET_PASSWORD=true` and `SEED_ADMIN_PASSWORD` in
+`.env`, start the stack once (`docker compose up -d`; in dev run the seed by hand, see Getting started), log in, then
+set `SEED_ADMIN_RESET_PASSWORD=false` again — while it is `true` every start resets the password and logs the admin
+out.
 
 **Port 80 already in use.** Set `WEBSERVER_HOST_PORT=8000` (or any free port) in `.env` and update
 `PUBLIC_BASE_URL` to match (e.g. `http://localhost:8000`) — don't edit `docker-compose.yml`'s port mapping directly,
@@ -1630,10 +1924,12 @@ with `docker compose exec garage /garage key delete --yes <old-id>`), or reset t
 (Redis is the exception — `requirepass` isn't stored in its persisted data at all, so recreating that one container,
 e.g. `docker compose up -d --force-recreate redis`, is enough.)
 
-**Live mic: "go on air" says someone is already on air (409), or the ON AIR banner won't go away.** The api has
-no session state of its own: it mirrors the encoder's `radio.encoder.status.live.state` / heartbeat `live` snapshot
-(`apps/api/src/modules/liveMic/liveMicSessionState.ts`). A real broadcast in another tab or by another manager is
-shown with **Stop broadcast** / **Take over** — use those. If the banner sticks with nobody actually on air, check
+**Live mic: "The live mic is full" / ON AIR reads "Mic full" (409 `capReached`), or the ON AIR banner won't go
+away.** Up to 4 presenters can be on air at once; the 5th is refused. Someone has to stop first, or a user with
+`live.manageOthers` uses **Replace** on one of them. Your own session in another tab never blocks you (it is
+replaced). The api's session list mirrors the encoder's `radio.encoder.status.live.state` / heartbeat `live` snapshot
+(`apps/api/src/modules/liveMic/liveMicSessionState.ts`); a real broadcast in another tab or by another manager is
+listed with **Stop** — use that. If the banner sticks with nobody actually on air, check
 that the encoder is publishing heartbeats (System Status page): once it has been silent for 15 s the api reports no
 session, and the panel re-asks the api when its own feed goes quiet.
 
@@ -1641,6 +1937,18 @@ session, and the panel re-asks the api when its own feed goes quiet.
 the encoder to report the new session on `live.state`; it then sends a stop for it and gives up. Check `docker compose
 logs encoder` (is it running and connected to NATS?) and `docker compose logs api` for `[live-mic]` lines. A 503
 whose text starts with "the encoder refused the live session" carries the encoder's own reason instead.
+
+**Live mic: with several presenters on air there is a long echo, or voices sound doubled / phasey.** A long
+(~1 s, repeating) echo means someone on air is listening to the stream (header Stream monitor or the public player)
+on **speakers**: their mic re-airs everyone. Headphones are mandatory for every presenter; the panel asks for the
+"I'm on headphones" confirmation before the Stream monitor can be turned on while anyone is on air. Doubled or
+phasey voices (slapback, comb filtering) mean two presenters are in the **same room** with two open mics — each voice
+reaches the mix twice with a shifting offset. Use one session per room, with several mics through a mixer into one
+browser. Presenters only hear each other through the delayed stream: take turns, or use an external talkback.
+
+**Live mic: my broadcast in one tab stopped when I went on air in another ("replaced by your new session").**
+Expected: one live-mic session per user. Going on air anywhere replaces your own previous session (other presenters
+are not affected).
 
 **Live mic: the broadcast ends right after an encoder restart ("The encoder no longer accepts this broadcast").**
 Expected: the encoder keeps sessions in memory only, so after a restart it answers the browser's reconnect with 4001

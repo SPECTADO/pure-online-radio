@@ -18,7 +18,10 @@ import { StationSettingsPage } from "./routes/StationSettingsPage";
 import { StreamSettingsPage } from "./routes/StreamSettingsPage";
 import { ScratchPadSettingsPage } from "./routes/ScratchPadSettingsPage";
 import { SystemStatusPage } from "./routes/SystemStatusPage";
+import { UsersPage } from "./routes/UsersPage";
+import { AuditPage } from "./routes/AuditPage";
 import { NotFoundPage } from "./routes/NotFoundPage";
+import { RequirePermission } from "./components/RequirePermission";
 
 export function App() {
   return (
@@ -41,9 +44,39 @@ export function App() {
           <Route path="external-streams" element={<ExternalStreamsPage />} />
           <Route path="settings/queue-rules" element={<QueueRulesPage />} />
           <Route path="settings/station" element={<StationSettingsPage />} />
-          <Route path="settings/stream" element={<StreamSettingsPage />} />
+          <Route
+            path="settings/stream"
+            element={
+              <RequirePermission perm="settings.stream">
+                <StreamSettingsPage />
+              </RequirePermission>
+            }
+          />
           <Route path="settings/scratch-pad" element={<ScratchPadSettingsPage />} />
-          <Route path="system-status" element={<SystemStatusPage />} />
+          <Route
+            path="settings/users"
+            element={
+              <RequirePermission perm="users.manage">
+                <UsersPage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="settings/audit"
+            element={
+              <RequirePermission perm="audit.view">
+                <AuditPage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="system-status"
+            element={
+              <RequirePermission perm="system.view">
+                <SystemStatusPage />
+              </RequirePermission>
+            }
+          />
         </Route>
 
         <Route path="*" element={<NotFoundPage />} />

@@ -9,11 +9,13 @@ import { Modal } from "../components/Modal";
 import { ClockWheelModal } from "../components/ClockWheelModal";
 import { rowActionButton, rowActionButtonDanger } from "../lib/buttonStyles";
 import { usePodcasts } from "../lib/podcasts";
+import { gateProps, useCan } from "../lib/permissions";
 
 export function ClockWheelEditorPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const canManage = useCan("rules.manage");
   const [showEdit, setShowEdit] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
   const podcastsQuery = usePodcasts();
@@ -53,11 +55,21 @@ export function ClockWheelEditorPage() {
         </div>
         {query.data && (
           <div className="flex gap-2">
-            <button type="button" onClick={() => setShowEdit(true)} className={rowActionButton}>
+            <button
+              type="button"
+              {...gateProps(canManage, "rules.manage")}
+              onClick={() => setShowEdit(true)}
+              className={rowActionButton}
+            >
               Edit
             </button>
             {!query.data.isDefault && (
-              <button type="button" onClick={() => setShowDelete(true)} className={rowActionButtonDanger}>
+              <button
+                type="button"
+                {...gateProps(canManage, "rules.manage")}
+                onClick={() => setShowDelete(true)}
+                className={rowActionButtonDanger}
+              >
                 Delete
               </button>
             )}

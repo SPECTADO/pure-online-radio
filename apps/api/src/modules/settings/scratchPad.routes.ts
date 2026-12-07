@@ -1,19 +1,17 @@
 import { Router } from "express";
 import { Prisma, prisma } from "@spectado/database";
 import { ScratchPadSchema, UpdateScratchPadRequestSchema } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { ensureScratchPad, toScratchPadDTO } from "./scratchPad.js";
+import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const scratchPadRoutes = Router();
 
-scratchPadRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
-
-scratchPadRoutes.get("/", async (_req, res) => {
+scratchPadRoutes.get("/", authOnly(), async (_req, res) => {
   const scratchPad = await ensureScratchPad();
   res.json(ScratchPadSchema.parse(toScratchPadDTO(scratchPad)));
 });
 
-scratchPadRoutes.put("/", async (req, res) => {
+scratchPadRoutes.put("/", allow("scratchpad.edit"), async (req, res) => {
   const parsed = UpdateScratchPadRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });

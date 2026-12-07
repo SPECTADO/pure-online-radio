@@ -12,14 +12,14 @@ import type {
 import type { Logger } from "../util/logger.js";
 
 /**
- * The one seam to the live-mic code: the monitor's `mic` field. `active` is "a session is on air", from the same
+ * The one seam to the live-mic code: the monitor's `mic` field. `active` is "any presenter's session is live", from the same
  * `live.state` snapshot the heartbeat embeds. `ducked` is the mixer's own duck state (Mixer.micDuckEngaged: the mic
  * is delivering audio, or the duck is holding after it stopped) -- the panel ramps its music duck on that flag's
  * transitions, so it cannot be derived from the session state: an `ending` session still plays its buffered tail
  * (ducked), a `reconnecting` one holds for a moment, and a `live` one is not ducked before its first audio.
  */
 export function monitorMicFromLiveState(snapshot: LiveStateSnapshot, ducked: boolean): MonitorMic {
-  return { active: snapshot.session?.state === "live", ducked, musicVolume: snapshot.musicVolume };
+  return { active: snapshot.sessions.some((s) => s.state === "live"), ducked, musicVolume: snapshot.musicVolume };
 }
 
 export interface MonitorStateTrackerOptions {

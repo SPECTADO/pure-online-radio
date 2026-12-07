@@ -1,11 +1,9 @@
 import { Router } from "express";
 import { prisma } from "@spectado/database";
 import { SeparationRulesSchema, UpdateSeparationRulesRequestSchema, type SeparationRulesDTO } from "@spectado/shared-types";
-import { requireAuth, requireRole } from "../../middleware/auth.js";
+import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const separationRulesRoutes = Router();
-
-separationRulesRoutes.use(requireAuth, requireRole("MANAGER", "ADMIN"));
 
 function toSeparationRulesDTO(rule: {
   artistSeparationMinutes: number;
@@ -21,7 +19,7 @@ function toSeparationRulesDTO(rule: {
   };
 }
 
-separationRulesRoutes.get("/", async (_req, res) => {
+separationRulesRoutes.get("/", authOnly(), async (_req, res) => {
   const rule = await prisma.separationRule.findFirst({ where: { scope: "GLOBAL" } });
   if (!rule) {
     res.status(404).json({ error: "global separation rule not seeded" });
@@ -31,7 +29,7 @@ separationRulesRoutes.get("/", async (_req, res) => {
   res.json(SeparationRulesSchema.parse(toSeparationRulesDTO(rule)));
 });
 
-separationRulesRoutes.patch("/", async (req, res) => {
+separationRulesRoutes.patch("/", allow("rules.manage"), async (req, res) => {
   const rule = await prisma.separationRule.findFirst({ where: { scope: "GLOBAL" } });
   if (!rule) {
     res.status(404).json({ error: "global separation rule not seeded" });

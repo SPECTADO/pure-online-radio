@@ -27,8 +27,10 @@
 #   WEBSERVER_HOST_PORT (80), WEBSERVER_HTTPS_PORT (443)     host ports
 #   IMAGE_TAG (latest)          pin a release, e.g. 0.1.0; `edge` = newest main build
 #   IMAGE_REGISTRY (ghcr.io/spectado/pure-online-radio)      for forks / mirrors
-#   SEED_ADMIN_USERNAME (admin), SEED_ADMIN_RESET_PASSWORD (false; `true` = set the admin's password
-#                               back to SEED_ADMIN_PASSWORD on the next start -- lost-password recovery)
+#   SEED_ADMIN_USERNAME (admin), SEED_ADMIN_RESET_PASSWORD (false; `true` = on the next start set the admin's
+#                               password back to SEED_ADMIN_PASSWORD, re-activate it, restore role ADMIN and
+#                               log it out everywhere -- lost-password / lockout recovery. Set it back to
+#                               `false` afterwards: the seed runs on EVERY start and would reset it each time)
 #   POSTGRES_USER (radio), POSTGRES_DB (radio), S3_BUCKET (spectado-media), COOKIE_SECURE,
 #   JWT_ACCESS_TTL (15m), JWT_REFRESH_TTL (7d), MUSICBRAINZ_USER_AGENT
 #   PODCAST_ALLOW_PRIVATE_NETWORKS (false; `true` = allow podcast feeds/episodes on LAN/private addresses)
@@ -132,7 +134,9 @@ services:
       retries: 10
 
   # One-shot on every start: applies pending DB migrations, then the idempotent seed (first admin
-  # user + baseline rows). An existing admin's password is left alone unless SEED_ADMIN_RESET_PASSWORD=true.
+  # user + baseline rows). An existing admin's password is left alone unless SEED_ADMIN_RESET_PASSWORD=true
+  # (lockout recovery: also re-activates the account, restores ADMIN and logs it out everywhere -- set it
+  # back to false afterwards, or every start resets it again).
   api-migrate:
     image: ${IMAGE_REGISTRY:-ghcr.io/spectado/pure-online-radio}/api:${IMAGE_TAG:-latest}
     restart: "no"

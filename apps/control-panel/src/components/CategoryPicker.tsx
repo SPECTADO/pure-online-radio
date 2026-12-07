@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ALL_CATEGORY_NAME, type CategoryDTO } from "@spectado/shared-types";
 import { apiClient } from "../lib/apiClient";
 import { showToast } from "../lib/toastStore";
+import { useCan } from "../lib/permissions";
 
 interface CategoryPickerProps {
   selectedIds: string[];
@@ -15,6 +16,8 @@ interface CategoryPickerProps {
  * choice (see ads.routes.ts / songs.routes.ts resolveCategoryIds). */
 export function CategoryPicker({ selectedIds, onChange }: CategoryPickerProps) {
   const queryClient = useQueryClient();
+  // Creating a category inline is a separate permission from editing the item: hidden without it.
+  const canCreate = useCan("library.categories.manage");
   const [newName, setNewName] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -71,23 +74,25 @@ export function CategoryPicker({ selectedIds, onChange }: CategoryPickerProps) {
         ))}
       </div>
 
-      <div className="mt-2 flex gap-2">
-        <input
-          type="text"
-          value={newName}
-          onChange={(e) => setNewName(e.target.value)}
-          placeholder="New category name"
-          className="flex-1 rounded-md border border-slate-300 px-2 py-1 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500"
-        />
-        <button
-          type="button"
-          disabled={!newName.trim() || createMutation.isPending}
-          onClick={() => createMutation.mutate(newName.trim())}
-          className="rounded-md border border-slate-300 px-3 py-1 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          + Add
-        </button>
-      </div>
+      {canCreate && (
+        <div className="mt-2 flex gap-2">
+          <input
+            type="text"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="New category name"
+            className="flex-1 rounded-md border border-slate-300 px-2 py-1 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500"
+          />
+          <button
+            type="button"
+            disabled={!newName.trim() || createMutation.isPending}
+            onClick={() => createMutation.mutate(newName.trim())}
+            className="rounded-md border border-slate-300 px-3 py-1 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            + Add
+          </button>
+        </div>
+      )}
       {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
       <p className="mt-1 text-xs text-slate-400">Always also added to "{ALL_CATEGORY_NAME}".</p>
     </div>

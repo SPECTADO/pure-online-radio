@@ -31,3 +31,35 @@ export const loginRateLimit = rateLimit({
   keyGenerator: (req) => loginKey(req.ip ? ipKeyGenerator(req.ip) : undefined, req.body),
   message: { error: "too many login attempts, try again later" },
 });
+
+/** Failed logins allowed per IP per 15 min, whatever usernames are tried. */
+export const LOGIN_IP_FAILURE_LIMIT = 50;
+
+/**
+ * Second throttle for POST /auth/login, keyed on the IP alone: the IP+username limiter above lets one
+ * client rotate usernames forever, and every failure writes an `auth.loginFailed` audit row (kept 90 days).
+ * Past this limit the request is refused before the handler, so no audit row is written either. High
+ * enough that a shared office NAT is not locked out by a few mistyped passwords.
+ */
+export const loginIpRateLimit = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: LOGIN_IP_FAILURE_LIMIT,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => `ip:${req.ip ? ipKeyGenerator(req.ip) : "unknown"}`,
+  message: { error: "too many login attempts, try again later" },
+});
+
+/** Brute-force throttle for POST /auth/change-password (which checks the current password): like login,
+ * 10 failed attempts per 15 min, keyed by the logged-in user (it runs after the auth guard). Stops a
+ * stolen session from being used to guess the password. */
+export const changePasswordRateLimit = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => `user:${req.user?.id ?? (req.ip ? ipKeyGenerator(req.ip) : "unknown")}`,
+  message: { error: "too many password change attempts, try again later" },
+});

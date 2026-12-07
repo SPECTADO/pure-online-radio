@@ -6,10 +6,11 @@ import { getObjectStream } from "../../lib/storage.js";
 import { getNowPlaying } from "../nowPlaying/nowPlayingCache.js";
 import { ensureStationSettings, toStationSettingsDTO } from "../settings/stationSettings.js";
 import { pipeObjectToResponse } from "../../lib/streamAudioResponse.js";
+import { publicRoute, reviewedMiddleware } from "../../middleware/routeAccess.js";
 
 export const publicRoutes = Router();
 
-publicRoutes.use(publicRateLimit);
+publicRoutes.use(reviewedMiddleware(publicRateLimit));
 
 const FALLBACK_NOW_PLAYING: NowPlayingDTO = {
   isLive: false,
@@ -23,19 +24,19 @@ const FALLBACK_NOW_PLAYING: NowPlayingDTO = {
   mode: "LIVE",
 };
 
-publicRoutes.get("/now-playing", async (_req, res) => {
+publicRoutes.get("/now-playing", publicRoute(), async (_req, res) => {
   const cached = await getNowPlaying();
   res.json(NowPlayingSchema.parse(cached ?? FALLBACK_NOW_PLAYING));
 });
 
-publicRoutes.get("/station", async (_req, res) => {
+publicRoutes.get("/station", publicRoute(), async (_req, res) => {
   const settings = await ensureStationSettings();
   res.json(StationSettingsSchema.parse(toStationSettingsDTO(settings)));
 });
 
 // Streamed (not a direct S3 URL, which a browser can never reach) --
 // same reasoning as the library's cover-art routes, just public + singleton.
-publicRoutes.get("/station/logo", async (_req, res) => {
+publicRoutes.get("/station/logo", publicRoute(), async (_req, res) => {
   const settings = await prisma.stationSettings.findFirst({ select: { logoKey: true } });
   if (!settings?.logoKey) {
     res.status(404).json({ error: "no station logo set" });
@@ -50,7 +51,7 @@ publicRoutes.get("/station/logo", async (_req, res) => {
 
 // A song's cover art for listeners: now-playing points here (lib/publicCoverArt.ts) because the library's own
 // /library/songs/:id/cover-art route needs a manager login. Cover art is public by nature (it is shown on air).
-publicRoutes.get("/songs/:id/cover-art", async (req, res) => {
+publicRoutes.get("/songs/:id/cover-art", publicRoute(), async (req, res) => {
   const song = await prisma.song.findUnique({
     where: { id: req.params.id },
     select: { coverArtKey: true },
@@ -68,7 +69,7 @@ publicRoutes.get("/songs/:id/cover-art", async (req, res) => {
 
 // The Garage copy of a podcast's cover image (podcastIngest.ts syncPodcastImage) -- public because the
 // player renders it as coverArtUrl while an episode is on air. Same pattern as /station/logo.
-publicRoutes.get("/podcasts/:id/image", async (req, res) => {
+publicRoutes.get("/podcasts/:id/image", publicRoute(), async (req, res) => {
   const podcast = await prisma.podcast.findUnique({
     where: { id: req.params.id },
     select: { imageKey: true, imageMimeType: true },

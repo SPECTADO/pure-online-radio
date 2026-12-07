@@ -6,6 +6,8 @@ import helmet from "helmet";
 import { pinoHttp } from "pino-http";
 import { logger } from "./logger.js";
 import { errorHandler } from "./middleware/errorHandler.js";
+import { mountRoutes, publicRoute, reviewedMiddleware } from "./middleware/routeAccess.js";
+import { auditRoutes } from "./modules/audit/audit.routes.js";
 import { authRoutes } from "./modules/auth/auth.routes.js";
 import { clockWheelsRoutes } from "./modules/clockWheels/clockWheels.routes.js";
 import { externalStreamsRoutes } from "./modules/externalStreams/externalStreams.routes.js";
@@ -17,6 +19,7 @@ import { songsRoutes } from "./modules/library/songs.routes.js";
 import { voiceTracksRoutes } from "./modules/library/voiceTracks.routes.js";
 import { liveMicRoutes } from "./modules/liveMic/liveMic.routes.js";
 import { podcastsRoutes } from "./modules/podcasts/podcasts.routes.js";
+import { presenceRoutes } from "./modules/presence/presence.routes.js";
 import { publicRoutes } from "./modules/public/public.routes.js";
 import { queueRoutes } from "./modules/queue/queue.routes.js";
 import { realtimeRoutes } from "./modules/realtime/realtime.routes.js";
@@ -26,6 +29,7 @@ import { separationRulesRoutes } from "./modules/settings/separationRules.routes
 import { stationRoutes } from "./modules/settings/station.routes.js";
 import { streamSettingsRoutes } from "./modules/settings/streamSettings.routes.js";
 import { statusRoutes } from "./modules/status/status.routes.js";
+import { usersRoutes } from "./modules/users/users.routes.js";
 import { isNatsConnected } from "./nats/client.js";
 import { redis } from "./redis/client.js";
 
@@ -39,15 +43,18 @@ export function createApp(): Express {
   // and the Vite dev proxies set `xfwd` so they append the real peer address like Caddy does.
   app.set("trust proxy", 1);
 
-  app.use(helmet());
+  // Plain `app.use` middleware must be wrapped in reviewedMiddleware(): routeAccess.test.ts reports any
+  // other `use` layer as an unguarded endpoint (brief amendment 9).
+
+  app.use(reviewedMiddleware(helmet()));
   // Same-origin via the Caddy proxy in front of api/control-panel/player, so a
   // permissive reflect-origin CORS config is fine for v1.
-  app.use(cors({ origin: true, credentials: true }));
-  app.use(cookieParser());
-  app.use(express.json());
-  app.use(pinoHttp({ logger }));
+  app.use(reviewedMiddleware(cors({ origin: true, credentials: true })));
+  app.use(reviewedMiddleware(cookieParser()));
+  app.use(reviewedMiddleware(express.json()));
+  app.use(reviewedMiddleware(pinoHttp({ logger })));
 
-  app.get("/healthz", async (_req, res) => {
+  app.get("/healthz", publicRoute(), async (_req, res) => {
     const checks: Record<string, "ok" | "error"> = {
       database: "ok",
       redis: "ok",
@@ -74,28 +81,33 @@ export function createApp(): Express {
     res.status(healthy ? 200 : 503).json({ status: healthy ? "ok" : "error", checks });
   });
 
-  app.use("/auth", authRoutes);
-  app.use("/realtime", realtimeRoutes);
-  app.use("/library/categories", categoriesRoutes);
-  app.use("/library/songs", songsRoutes);
-  app.use("/library/jingles", jinglesRoutes);
-  app.use("/library/ads", adsRoutes);
-  app.use("/library/voice-tracks", voiceTracksRoutes);
-  app.use("/podcasts", podcastsRoutes);
-  app.use("/queue", queueRoutes);
-  app.use("/schedule", scheduleRoutes);
-  app.use("/clock-wheels", clockWheelsRoutes);
-  app.use("/settings/separation-rules", separationRulesRoutes);
-  app.use("/settings/station", stationRoutes);
-  app.use("/settings/scratch-pad", scratchPadRoutes);
-  app.use("/settings/stream", streamSettingsRoutes);
-  app.use("/external-streams", externalStreamsRoutes);
-  app.use("/live-mic", liveMicRoutes);
-  app.use("/internal", internalRoutes);
-  app.use("/public", publicRoutes);
-  app.use("/status", statusRoutes);
+  // Every route below is registered with an access guard as its first handler (middleware/routeAccess.ts);
+  // routeAccess.test.ts checks them all against the reviewed table in routePermissions.ts.
+  mountRoutes(app, "/auth", authRoutes);
+  mountRoutes(app, "/realtime", realtimeRoutes);
+  mountRoutes(app, "/library/categories", categoriesRoutes);
+  mountRoutes(app, "/library/songs", songsRoutes);
+  mountRoutes(app, "/library/jingles", jinglesRoutes);
+  mountRoutes(app, "/library/ads", adsRoutes);
+  mountRoutes(app, "/library/voice-tracks", voiceTracksRoutes);
+  mountRoutes(app, "/podcasts", podcastsRoutes);
+  mountRoutes(app, "/queue", queueRoutes);
+  mountRoutes(app, "/schedule", scheduleRoutes);
+  mountRoutes(app, "/clock-wheels", clockWheelsRoutes);
+  mountRoutes(app, "/settings/separation-rules", separationRulesRoutes);
+  mountRoutes(app, "/settings/station", stationRoutes);
+  mountRoutes(app, "/settings/scratch-pad", scratchPadRoutes);
+  mountRoutes(app, "/settings/stream", streamSettingsRoutes);
+  mountRoutes(app, "/external-streams", externalStreamsRoutes);
+  mountRoutes(app, "/live-mic", liveMicRoutes);
+  mountRoutes(app, "/internal", internalRoutes);
+  mountRoutes(app, "/public", publicRoutes);
+  mountRoutes(app, "/status", statusRoutes);
+  mountRoutes(app, "/users", usersRoutes);
+  mountRoutes(app, "/audit", auditRoutes);
+  mountRoutes(app, "/presence", presenceRoutes);
 
-  app.use(errorHandler);
+  app.use(reviewedMiddleware(errorHandler));
 
   return app;
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { isBroadcastingPhase, useLiveMicStore } from "../lib/liveMicStore";
-import { useMonitorStore, prepareMonitor, type MonitorMode, type MonitorStatus } from "../lib/monitor/monitorStore";
+import { useMonitorStore, prepareMonitor, monitorModeNeedsHeadphones, type MonitorMode, type MonitorStatus } from "../lib/monitor/monitorStore";
 import { canSelectOutputDevice } from "../lib/audio/outputDevices";
 import { useAudioOutputDevices } from "../lib/useAudioInputDevices";
 import { usePopover } from "../lib/usePopover";
@@ -67,6 +67,7 @@ export function MonitorControl() {
   const setMicMonitor = useMonitorStore((s) => s.setMicMonitor);
   const setMicMonitorVolume = useMonitorStore((s) => s.setMicMonitorVolume);
   const onAir = useLiveMicStore((s) => isBroadcastingPhase(s.phase));
+  const anyoneOnAir = useLiveMicStore((s) => (s.server?.sessions ?? []).some((x) => x.state !== "ending"));
 
   const { isOpen, setIsOpen, ref } = usePopover<HTMLDivElement>();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -92,7 +93,7 @@ export function MonitorControl() {
   }, [isOpen, ref]);
 
   const micOn = micMonitor.state === "on" || micMonitor.state === "starting";
-  const modeBlocked = onAir && !headphonesConfirmed;
+  const modeBlocked = (m: MonitorMode) => !headphonesConfirmed && monitorModeNeedsHeadphones(m, onAir, anyoneOnAir);
 
   function handleRadioKeyDown(e: KeyboardEvent<HTMLButtonElement>, index: number) {
     const delta = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
@@ -140,7 +141,7 @@ export function MonitorControl() {
             >
               {MODES.map((m, i) => {
                 const selected = mode === m.mode;
-                const disabled = m.mode !== "off" && modeBlocked;
+                const disabled = modeBlocked(m.mode);
                 return (
                   <button
                     key={m.mode}
@@ -219,7 +220,9 @@ export function MonitorControl() {
               <div className="space-y-2">
                 <p className="text-xs text-slate-500">
                   On air, the microphone has no echo cancellation: a monitor on speakers goes straight back to air.
-                  {onAir && " You're on air -- confirm headphones to turn the monitor on."}
+                  {onAir
+                    ? " You're on air -- confirm headphones to turn the monitor on."
+                    : anyoneOnAir && " Someone is on air -- confirm headphones to turn the Stream monitor on."}
                 </p>
                 <button
                   type="button"

@@ -250,7 +250,9 @@ umask 077
   echo "IMAGE_TAG=$TAG"
   echo
   echo "# --- First admin (control panel login). Changing the password here later has no effect unless"
-  echo "# you also set SEED_ADMIN_RESET_PASSWORD=true for one start. ---"
+  echo "# you also set SEED_ADMIN_RESET_PASSWORD=true for one start (lockout recovery: it also re-activates"
+  echo "# the admin, restores role ADMIN and logs it out everywhere). Set it back to false afterwards --"
+  echo "# the seed runs on every start and would reset the password each time. ---"
   echo "SEED_ADMIN_USERNAME=$ADMIN_USER"
   echo "SEED_ADMIN_PASSWORD=$ADMIN_PASSWORD"
   echo

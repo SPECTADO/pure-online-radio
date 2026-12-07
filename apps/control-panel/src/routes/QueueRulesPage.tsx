@@ -6,6 +6,7 @@ import { showToast } from "../lib/toastStore";
 import { ComingSoon } from "../components/ComingSoon";
 import { formatDateTime } from "../lib/format";
 import { useTimeFormat } from "../lib/useTimeFormat";
+import { gateProps, ReadOnlyNotice, useCan } from "../lib/permissions";
 
 const inputClass =
   "w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500";
@@ -14,6 +15,7 @@ const labelClass = "mb-1 block text-sm font-medium text-slate-700";
 const STATION_KEY = ["settings", "station"];
 
 function QueuePlanningSection() {
+  const canEdit = useCan("rules.manage");
   const timeFormat = useTimeFormat();
   const queryClient = useQueryClient();
   const query = useQuery({
@@ -69,32 +71,35 @@ function QueuePlanningSection() {
 
       {query.data && (
         <form onSubmit={handleSubmit}>
-          <label>
-            <span className={labelClass}>Plan the queue ahead by (minutes)</span>
-            <input
-              type="number"
-              min={1}
-              value={horizonMinutes}
-              onChange={(e) => setHorizonMinutes(Number(e.target.value))}
-              className={`max-w-xs ${inputClass}`}
-            />
-          </label>
-          <p className="mt-1 text-xs text-slate-400">
-            How far ahead the clock wheel keeps the queue filled -- e.g. 240 = 4 hours.
-          </p>
+          {/* Read-only without rules.manage: a disabled fieldset disables every input and Save at once. */}
+          <fieldset disabled={!canEdit} className="min-w-0">
+            <label>
+              <span className={labelClass}>Plan the queue ahead by (minutes)</span>
+              <input
+                type="number"
+                min={1}
+                value={horizonMinutes}
+                onChange={(e) => setHorizonMinutes(Number(e.target.value))}
+                className={`max-w-xs ${inputClass}`}
+              />
+            </label>
+            <p className="mt-1 text-xs text-slate-400">
+              How far ahead the clock wheel keeps the queue filled -- e.g. 240 = 4 hours.
+            </p>
 
-          <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-4">
-            <span className="text-xs text-slate-400">Last updated {formatDateTime(query.data.updatedAt, timeFormat)}</span>
-            <button
-              type="submit"
-              disabled={updateMutation.isPending}
-              className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {updateMutation.isPending ? "Saving…" : "Save changes"}
-            </button>
-          </div>
+            <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-4">
+              <span className="text-xs text-slate-400">Last updated {formatDateTime(query.data.updatedAt, timeFormat)}</span>
+              <button
+                type="submit"
+                {...gateProps(canEdit, "rules.manage", { disabled: updateMutation.isPending })}
+                className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {updateMutation.isPending ? "Saving…" : "Save changes"}
+              </button>
+            </div>
 
-          {error && <div className="mt-4 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
+            {error && <div className="mt-4 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
+          </fieldset>
         </form>
       )}
     </div>
@@ -102,6 +107,7 @@ function QueuePlanningSection() {
 }
 
 function CrossfadeDefaultsSection() {
+  const canEdit = useCan("rules.manage");
   const timeFormat = useTimeFormat();
   const queryClient = useQueryClient();
   const query = useQuery({
@@ -165,43 +171,46 @@ function CrossfadeDefaultsSection() {
 
       {query.data && (
         <form onSubmit={handleSubmit}>
-          <div className="grid grid-cols-2 gap-4">
-            <label>
-              <span className={labelClass}>Default mix-in (seconds)</span>
-              <input
-                type="number"
-                min={0}
-                step={0.5}
-                value={mixInSeconds}
-                onChange={(e) => setMixInSeconds(Number(e.target.value))}
-                className={inputClass}
-              />
-            </label>
-            <label>
-              <span className={labelClass}>Default mix-out (seconds)</span>
-              <input
-                type="number"
-                min={0}
-                step={0.5}
-                value={mixOutSeconds}
-                onChange={(e) => setMixOutSeconds(Number(e.target.value))}
-                className={inputClass}
-              />
-            </label>
-          </div>
+          {/* Read-only without rules.manage: a disabled fieldset disables every input and Save at once. */}
+          <fieldset disabled={!canEdit} className="min-w-0">
+            <div className="grid grid-cols-2 gap-4">
+              <label>
+                <span className={labelClass}>Default mix-in (seconds)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={0.5}
+                  value={mixInSeconds}
+                  onChange={(e) => setMixInSeconds(Number(e.target.value))}
+                  className={inputClass}
+                />
+              </label>
+              <label>
+                <span className={labelClass}>Default mix-out (seconds)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={0.5}
+                  value={mixOutSeconds}
+                  onChange={(e) => setMixOutSeconds(Number(e.target.value))}
+                  className={inputClass}
+                />
+              </label>
+            </div>
 
-          <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-4">
-            <span className="text-xs text-slate-400">Last updated {formatDateTime(query.data.updatedAt, timeFormat)}</span>
-            <button
-              type="submit"
-              disabled={updateMutation.isPending}
-              className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {updateMutation.isPending ? "Saving…" : "Save changes"}
-            </button>
-          </div>
+            <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-4">
+              <span className="text-xs text-slate-400">Last updated {formatDateTime(query.data.updatedAt, timeFormat)}</span>
+              <button
+                type="submit"
+                {...gateProps(canEdit, "rules.manage", { disabled: updateMutation.isPending })}
+                className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {updateMutation.isPending ? "Saving…" : "Save changes"}
+              </button>
+            </div>
 
-          {error && <div className="mt-4 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
+            {error && <div className="mt-4 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
+          </fieldset>
         </form>
       )}
     </div>
@@ -209,6 +218,7 @@ function CrossfadeDefaultsSection() {
 }
 
 function SeparationRulesSection() {
+  const canEdit = useCan("rules.manage");
   const timeFormat = useTimeFormat();
   const queryClient = useQueryClient();
   const query = useQuery({
@@ -275,51 +285,54 @@ function SeparationRulesSection() {
 
       {query.data && (
         <form onSubmit={handleSubmit}>
-          <div className="flex flex-col gap-4">
-            <label>
-              <span className={labelClass}>Artist separation (minutes)</span>
-              <input
-                type="number"
-                min={0}
-                value={artistSeparationMinutes}
-                onChange={(e) => setArtistSeparationMinutes(Number(e.target.value))}
-                className={inputClass}
-              />
-            </label>
-            <label>
-              <span className={labelClass}>Album separation (minutes)</span>
-              <input
-                type="number"
-                min={0}
-                value={albumSeparationMinutes}
-                onChange={(e) => setAlbumSeparationMinutes(Number(e.target.value))}
-                className={inputClass}
-              />
-            </label>
-            <label>
-              <span className={labelClass}>Song separation (minutes)</span>
-              <input
-                type="number"
-                min={0}
-                value={songSeparationMinutes}
-                onChange={(e) => setSongSeparationMinutes(Number(e.target.value))}
-                className={inputClass}
-              />
-            </label>
-          </div>
+          {/* Read-only without rules.manage: a disabled fieldset disables every input and Save at once. */}
+          <fieldset disabled={!canEdit} className="min-w-0">
+            <div className="flex flex-col gap-4">
+              <label>
+                <span className={labelClass}>Artist separation (minutes)</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={artistSeparationMinutes}
+                  onChange={(e) => setArtistSeparationMinutes(Number(e.target.value))}
+                  className={inputClass}
+                />
+              </label>
+              <label>
+                <span className={labelClass}>Album separation (minutes)</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={albumSeparationMinutes}
+                  onChange={(e) => setAlbumSeparationMinutes(Number(e.target.value))}
+                  className={inputClass}
+                />
+              </label>
+              <label>
+                <span className={labelClass}>Song separation (minutes)</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={songSeparationMinutes}
+                  onChange={(e) => setSongSeparationMinutes(Number(e.target.value))}
+                  className={inputClass}
+                />
+              </label>
+            </div>
 
-          <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-4">
-            <span className="text-xs text-slate-400">Last updated {formatDateTime(query.data.updatedAt, timeFormat)}</span>
-            <button
-              type="submit"
-              disabled={updateMutation.isPending}
-              className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {updateMutation.isPending ? "Saving…" : "Save changes"}
-            </button>
-          </div>
+            <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-4">
+              <span className="text-xs text-slate-400">Last updated {formatDateTime(query.data.updatedAt, timeFormat)}</span>
+              <button
+                type="submit"
+                {...gateProps(canEdit, "rules.manage", { disabled: updateMutation.isPending })}
+                className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {updateMutation.isPending ? "Saving…" : "Save changes"}
+              </button>
+            </div>
 
-          {error && <div className="mt-4 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
+            {error && <div className="mt-4 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
+          </fieldset>
         </form>
       )}
     </div>
@@ -330,6 +343,7 @@ export function QueueRulesPage() {
   return (
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl font-semibold text-slate-900">Queue Rules</h1>
+      <ReadOnlyNotice perm="rules.manage" />
 
       <div className="flex max-w-md flex-col gap-6">
         <QueuePlanningSection />

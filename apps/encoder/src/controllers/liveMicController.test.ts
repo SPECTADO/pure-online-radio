@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LIVE_MIC_CLOSE_CODES,
-  LIVE_MIC_START_ALREADY_ACTIVE_ERROR,
+  LIVE_MIC_START_CAP_REACHED_ERROR,
+  LiveLevelsStatusSchema,
   LiveStateStatusSchema,
+  type LiveLevelsStatus,
   type LiveStartCommand,
   type LiveStateSnapshot,
 } from "@spectado/shared-types";
@@ -53,6 +55,7 @@ function startCommand(overrides: Partial<LiveStartCommand> = {}): LiveStartComma
     userName: "Alice",
     musicVolume: 0.25,
     takeOver: false,
+    replaceSessionId: null,
     ...overrides,
   };
 }
@@ -63,6 +66,7 @@ describe("LiveMicController", () => {
   let mixer: FakeMixer;
   let server: FakeServer;
   let published: LiveStateSnapshot[];
+  let levels: Omit<LiveLevelsStatus, "ts">[];
   let lines: string[];
   let decoders: FakeMicDecoder[];
   let controller: LiveMicController;
@@ -73,6 +77,7 @@ describe("LiveMicController", () => {
     mixer = new FakeMixer();
     server = new FakeServer();
     published = [];
+    levels = [];
     const captured = capturingLogger();
     lines = captured.lines;
     const fake = fakeDecoderFactory();
@@ -81,6 +86,8 @@ describe("LiveMicController", () => {
       mixer,
       server,
       publishState: (s) => published.push(structuredClone(s)),
+      publishLevels: (l) => levels.push(structuredClone(l)),
+      maxSessions: 2,
       logger: captured.logger,
       micSourceOptions: { createDecoder: fake.factory },
     });
@@ -96,17 +103,16 @@ describe("LiveMicController", () => {
   it("authorizes a session as `connecting`, mounts its source without audio, and publishes it", async () => {
     await controller.handleLiveStart(startCommand());
     const snap = controller.snapshot();
-    expect(snap).toEqual({
-      session: {
-        sessionId: "sess-1",
-        userId: "u1",
-        userName: "Alice",
-        startedAt: new Date(T0).toISOString(),
-        expiresAt: new Date(T0 + 6 * 3600_000).toISOString(),
-        state: "connecting",
-      },
-      musicVolume: 0.25,
-    });
+    const info = {
+      sessionId: "sess-1",
+      userId: "u1",
+      userName: "Alice",
+      startedAt: new Date(T0).toISOString(),
+      expiresAt: new Date(T0 + 6 * 3600_000).toISOString(),
+      state: "connecting",
+    };
+    // `session` is the deprecated single-session mirror for pre-0.4.0 consumers.
+    expect(snap).toEqual({ sessions: [info], session: info, musicVolume: 0.25 });
     expect(published.at(-1)).toEqual(snap);
     expect(LiveStateStatusSchema.parse({ ts: new Date().toISOString(), ...snap })).toBeTruthy();
     expect(mixer.musicVolume).toBe(0.25);
@@ -210,24 +216,139 @@ describe("LiveMicController", () => {
     expect(controller.snapshot().session).toBeNull();
   });
 
-  it("rejects a second session unless takeOver is set; takeOver ends the old one with `taken over`", async () => {
+  it("a new session of the same user replaces their own (another tab) with `replaced by your new session`", async () => {
     await controller.handleLiveStart(startCommand());
     controller.attach("sess-1", "opus-webm");
-    const before = published.length;
-    const refusal = controller.handleLiveStart(startCommand({ sessionId: "sess-2", userName: "Bob" }));
-    await expect(refusal).rejects.toThrow(new RegExp(`^${LIVE_MIC_START_ALREADY_ACTIVE_ERROR} \\(sess-1, Alice\\)$`));
-    // The refusal re-publishes the current state (before the ack) so the api can answer 409 with who is on air.
-    expect(published.slice(before).map((p) => p.session?.sessionId)).toEqual(["sess-1"]);
-    expect(controller.snapshot().session?.sessionId).toBe("sess-1");
-
-    await controller.handleLiveStart(startCommand({ sessionId: "sess-2", userName: "Bob", takeOver: true }));
-    expect(server.ended).toEqual([{ sessionId: "sess-1", reason: "taken over", code: LIVE_MIC_CLOSE_CODES.sessionEnded }]);
-    expect(controller.snapshot().session).toMatchObject({ sessionId: "sess-2", userName: "Bob", state: "connecting" });
+    await controller.handleLiveStart(startCommand({ sessionId: "sess-2", commandId: "c2" }));
+    expect(server.ended).toEqual([
+      { sessionId: "sess-1", reason: "replaced by your new session", code: LIVE_MIC_CLOSE_CODES.sessionEnded },
+    ]);
+    // The replaced session is no longer published, only the new one.
+    expect(controller.snapshot().sessions.map((s) => s.sessionId)).toEqual(["sess-2"]);
     await flushMicrotasks();
-    // The old (silent) session's source is gone; the new one is mounted.
     expect(mixer.sources.size).toBe(1);
-    // The taken-over browser is told its session ended (terminal 4008), not that its token is bad.
+    // The replaced browser is told its session ended (terminal 4008), not that its token is bad.
     expect(controller.authorize("sess-1", TOKEN)).toBe("ended");
+  });
+
+  it("two users are on air at once; stopping one keeps the other", async () => {
+    await controller.handleLiveStart(startCommand());
+    await controller.handleLiveStart(startCommand({ sessionId: "sess-b", commandId: "c2", userId: "u2", userName: "Bob" }));
+    controller.attach("sess-1", "opus-webm");
+    controller.attach("sess-b", "opus-webm");
+    expect(server.ended).toEqual([]);
+    expect(controller.snapshot().sessions.map((s) => [s.sessionId, s.state])).toEqual([
+      ["sess-1", "live"],
+      ["sess-b", "live"],
+    ]);
+    expect(controller.onAirCount).toBe(2);
+    expect(mixer.sources.size).toBe(2);
+    // Each socket is routed to its own session.
+    controller.audio("sess-b", chunk(20, 0.5));
+    expect(controller.stats("sess-b")!.bufferMs).toBe(20);
+    expect(controller.stats("sess-1")!.bufferMs).toBe(0);
+    expect(controller.authorize("sess-b", TOKEN)).toBe("ok");
+
+    await controller.handleLiveStop({ commandId: "c3", sessionId: "sess-1" });
+    await flushMicrotasks();
+    expect(controller.snapshot().sessions.map((s) => [s.sessionId, s.state])).toEqual([["sess-b", "live"]]);
+    expect(server.ended.map((e) => e.sessionId)).toEqual(["sess-1"]);
+    expect(mixer.sources.size).toBe(1);
+  });
+
+  it("refuses a start beyond the cap (state published first); replaceSessionId makes room with `taken over`", async () => {
+    await controller.handleLiveStart(startCommand());
+    await controller.handleLiveStart(startCommand({ sessionId: "sess-b", commandId: "c2", userId: "u2", userName: "Bob" }));
+    const before = published.length;
+    const refusal = controller.handleLiveStart(startCommand({ sessionId: "sess-c", commandId: "c3", userId: "u3", userName: "Cid" }));
+    await expect(refusal).rejects.toThrow(new RegExp(`^${LIVE_MIC_START_CAP_REACHED_ERROR} \\(2\\)$`));
+    // The refusal re-publishes the current state (before the ack) so the api can answer 409 with who is on air.
+    expect(published.slice(before).map((p) => p.sessions.map((s) => s.sessionId))).toEqual([["sess-1", "sess-b"]]);
+    expect(mixer.sources.size).toBe(2);
+
+    // The same user is never refused: their own session is replaced, so the count stays at the cap.
+    await controller.handleLiveStart(startCommand({ sessionId: "sess-b2", commandId: "c4", userId: "u2", userName: "Bob" }));
+    expect(controller.snapshot().sessions.map((s) => s.sessionId)).toEqual(["sess-1", "sess-b2"]);
+
+    // A replaceSessionId that is not on air does not make room.
+    await expect(
+      controller.handleLiveStart(startCommand({ sessionId: "sess-c", commandId: "c5", userId: "u3", replaceSessionId: "nope" })),
+    ).rejects.toThrow(LIVE_MIC_START_CAP_REACHED_ERROR);
+
+    await controller.handleLiveStart(
+      startCommand({ sessionId: "sess-c", commandId: "c6", userId: "u3", userName: "Cid", replaceSessionId: "sess-1" }),
+    );
+    expect(server.ended.at(-1)).toEqual({ sessionId: "sess-1", reason: "taken over", code: LIVE_MIC_CLOSE_CODES.sessionEnded });
+    expect(controller.snapshot().sessions.map((s) => s.sessionId)).toEqual(["sess-b2", "sess-c"]);
+  });
+
+  it("an `ending` session does not count toward the cap", async () => {
+    await controller.handleLiveStart(startCommand());
+    controller.attach("sess-1", "opus-webm");
+    controller.audio("sess-1", chunk(1_000));
+    await controller.handleLiveStart(startCommand({ sessionId: "sess-b", commandId: "c2", userId: "u2" }));
+    await controller.handleLiveStop({ commandId: "c3", sessionId: "sess-1" });
+    expect(controller.snapshot().sessions.map((s) => s.state)).toEqual(["ending", "connecting"]);
+    await controller.handleLiveStart(startCommand({ sessionId: "sess-c", commandId: "c4", userId: "u3" }));
+    expect(controller.onAirCount).toBe(2);
+  });
+
+  it("one presenter's draining tail does not hold back another presenter's new session", async () => {
+    await controller.handleLiveStart(startCommand());
+    controller.attach("sess-1", "opus-webm");
+    controller.audio("sess-1", chunk(1_500));
+    const alice = [...mixer.sources][0]!;
+    vi.advanceTimersByTime(600);
+    expect(alice.getFrame()).not.toBeNull();
+    controller.bye("sess-1"); // Alice's tail is draining
+
+    await controller.handleLiveStart(startCommand({ sessionId: "sess-b", commandId: "c2", userId: "u2", userName: "Bob" }));
+    controller.attach("sess-b", "opus-webm");
+    const bob = [...mixer.sources].find((s) => s !== alice)!;
+    controller.audio("sess-b", chunk(1_000));
+    vi.advanceTimersByTime(600);
+    // Both play in the same tick: Bob does not wait for Alice's tail (unlike a new session of Alice herself).
+    expect(alice.getFrame()).not.toBeNull();
+    expect(bob.getFrame()).not.toBeNull();
+    // Alice's ending session is still published until her tail has drained.
+    expect(controller.snapshot().sessions.map((s) => [s.sessionId, s.state])).toEqual([
+      ["sess-1", "ending"],
+      ["sess-b", "live"],
+    ]);
+  });
+
+  it("publishes live.levels talking flags on change only, and an empty list once the last session is gone", async () => {
+    await controller.handleLiveStart(startCommand());
+    await controller.handleLiveStart(startCommand({ sessionId: "sess-b", commandId: "c2", userId: "u2", userName: "Bob" }));
+    controller.attach("sess-1", "opus-webm");
+    controller.attach("sess-b", "opus-webm");
+    controller.audio("sess-1", chunk(2_000, 0.5)); // Alice talks (-6 dBFS)
+    controller.audio("sess-b", chunk(2_000, 0.001)); // Bob's open mic is quiet (-60 dBFS)
+    const [alice, bob] = [...mixer.sources];
+    vi.advanceTimersByTime(600);
+    for (let i = 0; i < 5; i++) {
+      alice!.getFrame();
+      bob!.getFrame();
+    }
+    controller.tickLevels();
+    expect(levels.at(-1)).toEqual({
+      sessions: [
+        { sessionId: "sess-1", userId: "u1", talking: true },
+        { sessionId: "sess-b", userId: "u2", talking: false },
+      ],
+    });
+    expect(LiveLevelsStatusSchema.parse({ ts: new Date().toISOString(), ...levels.at(-1)! })).toBeTruthy();
+    const count = levels.length;
+    controller.tickLevels(); // nothing played since, but within the hold: unchanged -> not re-published
+    expect(levels.length).toBe(count);
+    vi.advanceTimersByTime(1_500); // past the hold with nothing played: Alice stops talking
+    expect(levels.at(-1)!.sessions.map((l) => l.talking)).toEqual([false, false]);
+
+    await controller.handleLiveStop({ commandId: "c3", sessionId: "sess-1" });
+    await controller.handleLiveStop({ commandId: "c4", sessionId: "sess-b" });
+    controller.shutdown();
+    controller.tickLevels();
+    expect(levels.at(-1)).toEqual({ sessions: [] });
   });
 
   it("treats a duplicate live.start for the active session as a no-op", async () => {
@@ -444,7 +565,7 @@ describe("LiveMicController", () => {
   it("applies and publishes music volume changes", async () => {
     controller.handleSetMusicVolume({ commandId: "c3", volume: 0.6 });
     expect(mixer.musicVolume).toBe(0.6);
-    expect(published.at(-1)).toEqual({ session: null, musicVolume: 0.6 });
+    expect(published.at(-1)).toEqual({ sessions: [], session: null, musicVolume: 0.6 });
   });
 
   it("reports stats for the session's socket", async () => {
