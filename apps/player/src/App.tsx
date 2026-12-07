@@ -9,14 +9,13 @@ import { AudioElement } from "./components/AudioElement";
 import { ConnectionErrorBanner } from "./components/ConnectionErrorBanner";
 import { StationHeader } from "./components/StationHeader";
 import { StationFooter } from "./components/StationFooter";
+import { VOLUME_STORAGE_KEY, parseStoredVolume } from "./lib/volume";
 
 /** Consecutive failed now-playing polls before we show the connection banner. */
 const FAILURE_THRESHOLD = 3;
-const VOLUME_STORAGE_KEY = "spectado-player-volume";
 
 function loadStoredVolume(): number {
-  const stored = typeof window !== "undefined" ? Number(localStorage.getItem(VOLUME_STORAGE_KEY)) : NaN;
-  return Number.isFinite(stored) && stored >= 0 && stored <= 1 ? stored : 1;
+  return parseStoredVolume(typeof window !== "undefined" ? localStorage.getItem(VOLUME_STORAGE_KEY) : null);
 }
 
 export function App() {
