@@ -326,6 +326,7 @@ describe("PATCH /settings/station is gated per field", () => {
     logoKey: null,
     logoMimeType: null,
     timeFormat: "24h",
+    timeZone: "UTC",
     queuePlanningHorizonMinutes: 240,
     defaultMixInDurationMs: 5000,
     defaultMixOutDurationMs: 5000,
@@ -364,5 +365,26 @@ describe("PATCH /settings/station is gated per field", () => {
     });
     expect(denied.status).toBe(403);
     expect(denied.body.required).toEqual(["rules.manage"]);
+  });
+
+  it("timeZone is a station field (settings.station) and must be a valid IANA zone", async () => {
+    db.station = station();
+    db.user = userWith(["rules.manage"]);
+    const denied = await call("PATCH", "/settings/station", { cookie: validCookie(), form: { timeZone: "Europe/Prague" } });
+    expect(denied.status).toBe(403);
+    expect(denied.body.required).toEqual(["settings.station"]);
+    // Echoing the current zone back is not a change.
+    const echo = await call("PATCH", "/settings/station", {
+      cookie: validCookie(),
+      form: { timeZone: "UTC", queuePlanningHorizonMinutes: "120" },
+    });
+    expect(echo.status).toBe(200);
+
+    db.user = userWith(["settings.station"]);
+    const ok = await call("PATCH", "/settings/station", { cookie: validCookie(), form: { timeZone: "Europe/Prague" } });
+    expect(ok.status).toBe(200);
+    expect(ok.body.timeZone).toBe("Europe/Prague");
+    const invalid = await call("PATCH", "/settings/station", { cookie: validCookie(), form: { timeZone: "Mars/Olympus" } });
+    expect(invalid.status).toBe(400);
   });
 });

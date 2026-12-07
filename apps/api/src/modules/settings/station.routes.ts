@@ -29,6 +29,7 @@ export function stationFieldsChanged(
     description: string | null;
     links: unknown;
     timeFormat: string;
+    timeZone: string;
     queuePlanningHorizonMinutes: number;
     defaultMixInDurationMs: number;
     defaultMixOutDurationMs: number;
@@ -43,6 +44,7 @@ export function stationFieldsChanged(
     existing.name !== next.name ||
     (existing.description ?? null) !== (next.description ?? null) ||
     existing.timeFormat !== next.timeFormat ||
+    existing.timeZone !== next.timeZone ||
     canonicalJson(existing.links ?? []) !== canonicalJson(next.links);
   return { station, programming };
 }
@@ -86,6 +88,7 @@ stationRoutes.patch("/", allowAny("settings.station", "rules.manage"), stationLo
     links,
     removeLogo: req.body.removeLogo === "true",
     timeFormat: optionalStringField(req.body.timeFormat) ?? existing.timeFormat,
+    timeZone: optionalStringField(req.body.timeZone)?.trim() ?? existing.timeZone,
     queuePlanningHorizonMinutes:
       optionalStringField(req.body.queuePlanningHorizonMinutes) ?? String(existing.queuePlanningHorizonMinutes),
     defaultMixInDurationMs:
@@ -112,6 +115,7 @@ stationRoutes.patch("/", allowAny("settings.station", "rules.manage"), stationLo
     description: parsed.data.description ?? null,
     links: parsed.data.links as Prisma.InputJsonValue,
     timeFormat: parsed.data.timeFormat,
+    timeZone: parsed.data.timeZone,
     queuePlanningHorizonMinutes: parsed.data.queuePlanningHorizonMinutes,
     defaultMixInDurationMs: parsed.data.defaultMixInDurationMs,
     defaultMixOutDurationMs: parsed.data.defaultMixOutDurationMs,

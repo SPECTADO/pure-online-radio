@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { StationLinkDTO, StationLinkPlatform, StationSettingsDTO, TimeFormat } from "@spectado/shared-types";
-import { StationLinkPlatformSchema } from "@spectado/shared-types";
+import { detectLocalTimeZone, isValidTimeZone, StationLinkPlatformSchema } from "@spectado/shared-types";
 import { apiClient, apiUrl, ApiError } from "../lib/apiClient";
 import { showToast } from "../lib/toastStore";
 import { rowActionButton, rowActionButtonDanger } from "../lib/buttonStyles";
@@ -15,6 +15,17 @@ const inputClass = `w-full ${fieldClass}`;
 const labelClass = "mb-1 block text-sm font-medium text-slate-700";
 
 const PLATFORMS = StationLinkPlatformSchema.options;
+
+/** IANA zone names for the input's suggestion list, where the browser can enumerate them. */
+const TIME_ZONE_SUGGESTIONS: string[] = (() => {
+  const intl = Intl as typeof Intl & { supportedValuesOf?: (key: "timeZone") => string[] };
+  try {
+    const zones = intl.supportedValuesOf?.("timeZone") ?? [];
+    return zones.includes("UTC") ? zones : ["UTC", ...zones];
+  } catch {
+    return ["UTC"];
+  }
+})();
 
 const PLATFORM_LABELS: Record<StationLinkPlatform, string> = {
   WEBSITE: "Website",
@@ -41,6 +52,9 @@ export function StationSettingsPage() {
   const [description, setDescription] = useState("");
   const [links, setLinks] = useState<StationLinkDTO[]>([]);
   const [timeFormat, setTimeFormat] = useState<TimeFormat>("12h");
+  const [timeZone, setTimeZone] = useState("UTC");
+  const browserTimeZone = detectLocalTimeZone();
+  const timeZoneValid = isValidTimeZone(timeZone.trim());
   const [logoFile, setLogoFile] = useState<File | null>(null);
   const [logoPreviewUrl, setLogoPreviewUrl] = useState<string | null>(null);
   const [removeLogo, setRemoveLogo] = useState(false);
@@ -65,6 +79,7 @@ export function StationSettingsPage() {
     setDescription(query.data.description ?? "");
     setLinks(query.data.links);
     setTimeFormat(query.data.timeFormat);
+    setTimeZone(query.data.timeZone);
   }, [query.data]);
 
   const updateMutation = useMutation({
@@ -98,6 +113,10 @@ export function StationSettingsPage() {
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    if (!timeZoneValid) {
+      setError(`"${timeZone}" is not a known IANA time zone (e.g. Europe/Prague, UTC)`);
+      return;
+    }
 
     const formData = new FormData();
     formData.set("name", name.trim());
@@ -107,6 +126,7 @@ export function StationSettingsPage() {
       JSON.stringify(links.map((link) => ({ ...link, url: link.url.trim() })).filter((link) => link.url !== "")),
     );
     formData.set("timeFormat", timeFormat);
+    formData.set("timeZone", timeZone.trim());
     if (logoFile) {
       formData.set("logo", logoFile);
     } else if (removeLogo) {
@@ -212,6 +232,39 @@ export function StationSettingsPage() {
                   </button>
                 ))}
               </div>
+
+              <label className="mt-5 block">
+                <span className={labelClass}>Station time zone</span>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={timeZone}
+                    onChange={(e) => setTimeZone(e.target.value)}
+                    list="station-time-zones"
+                    spellCheck={false}
+                    aria-invalid={!timeZoneValid}
+                    className={`flex-1 ${fieldClass} ${timeZoneValid ? "" : "border-red-400 focus:border-red-500 focus:ring-red-500"}`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setTimeZone(browserTimeZone)}
+                    disabled={timeZone === browserTimeZone}
+                    className={rowActionButton}
+                  >
+                    Use browser time zone ({browserTimeZone})
+                  </button>
+                </div>
+                <datalist id="station-time-zones">
+                  {TIME_ZONE_SUGGESTIONS.map((zone) => (
+                    <option key={zone} value={zone} />
+                  ))}
+                </datalist>
+              </label>
+              <p className={`mt-1 text-xs ${timeZoneValid ? "text-slate-500" : "text-red-600"}`}>
+                {timeZoneValid
+                  ? "IANA name, e.g. Europe/Prague. Reports use it for month boundaries."
+                  : "Unknown time zone: use an IANA name such as Europe/Prague or UTC."}
+              </p>
             </div>
 
             <div className="rounded-lg border border-slate-200 bg-white p-6">

@@ -5,6 +5,8 @@ import { config } from "./config/env.js";
 import { logger } from "./logger.js";
 import { connectNats, disconnectNats } from "./nats/client.js";
 import { startEncoderStatusSubscriber } from "./nats/subscriber.js";
+import { startSongMetadataBackfill } from "./modules/library/songMetadataBackfill.js";
+import { startListenerCollector, stopListenerCollector } from "./modules/listeners/listenerService.js";
 import { startLiveMicRevocationGuard } from "./modules/users/liveMicRevocation.js";
 import { redis } from "./redis/client.js";
 import { startPresenceSweeper, startScheduler, stopScheduler } from "./scheduler/index.js";
@@ -19,6 +21,10 @@ async function main(): Promise<void> {
   startEncoderStatusSubscriber();
   const schedulerTimer = startScheduler();
   const presenceTimer = startPresenceSweeper();
+  // Caddy's .m3u8 access log (a rolling file on the shared listener_log volume) -> live listener count, minute samples, listenersAtStart (ADR-0020).
+  void startListenerCollector();
+  // One-shot, fire-and-forget: fills rights metadata (v0.5.0) on songs never scanned; logs its counts.
+  startSongMetadataBackfill();
 
   const app = createApp();
   const server = createServer(app);
@@ -35,6 +41,7 @@ async function main(): Promise<void> {
 
     stopScheduler(schedulerTimer);
     stopScheduler(presenceTimer);
+    stopListenerCollector();
     server.close();
 
     await Promise.allSettled([disconnectNats(), redis.quit(), prisma.$disconnect()]);

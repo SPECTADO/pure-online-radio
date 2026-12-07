@@ -45,6 +45,8 @@ export const NATS_SUBJECTS = {
     // Full presence snapshot (who is logged in to the panel, who can control the broadcast, Mic ready);
     // published by the api on every change. See dto/presence.ts.
     presence: "radio.control.presence",
+    // Live HLS listener count {listeners, at}, published by the api every 10 s. See dto/listeners.ts.
+    listeners: "radio.control.listeners",
   },
 } as const;
 

@@ -180,6 +180,16 @@ model Song {
   mixInDurationMs Int?
   mixOutPointMs    Int?
   mixOutDurationMs Int?
+
+  // Rights & credits for the airplay report (v0.5.0, ADR-0021). Filled from tags on upload and by the
+  // idempotent metadata backfill (apps/api/src/modules/library/songMetadataBackfill.ts), which only fills
+  // null fields and stamps metadataScannedAt so each song's file is parsed once.
+  composer          String? // several joined with "; "
+  lyricist          String? // several joined with "; "
+  publisher         String?
+  isrc              String?
+  year              Int?
+  metadataScannedAt DateTime?
   createdById   String?
   createdBy     User?     @relation("SongCreatedBy", fields: [createdById], references: [id])
   createdAt     DateTime  @default(now())
@@ -567,6 +577,8 @@ model StationSettings {
   // Music level (0..1) while a live mic session is on air; sent to the encoder in every
   // LiveStartCommand -- see apps/api/src/modules/liveMic.
   liveMusicVolume Float @default(0.3)
+  // IANA time zone name; month boundaries of the airplay report are computed in it (v0.5.0).
+  timeZone     String   @default("UTC")
   updatedAt    DateTime @updatedAt
   updatedById  String?
   updatedBy    User?    @relation(fields: [updatedById], references: [id])
@@ -672,12 +684,32 @@ model PlaybackHistoryEntry {
   durationMs       Int?
   titleSnapshot    String // denormalized: history stays correct if Song/Jingle later edited/deleted
   artistSnapshot   String?
+  // Rights snapshots for the airplay report (v0.5.0, ADR-0021); null for non-song items. The report falls
+  // back to the Song's current values when a snapshot is null and the Song still exists.
+  albumSnapshot     String?
+  composerSnapshot  String?
+  lyricistSnapshot  String?
+  publisherSnapshot String?
+  isrcSnapshot      String?
+  // Listener count when the item started (from the api's HLS listener collector); null when unknown.
+  listenersAtStart  Int?
   stationId        String?
   createdAt        DateTime          @default(now())
 
   @@index([songId, startedAt])
   @@index([startedAt])
   @@index([podcastEpisodeId]) // the podcast "already played?" lookup (skipIfAlreadyPlayed)
+}
+
+// ── Listener samples (v0.5.0) ─────────────────────────────────────────────
+// One row per minute, written by the api's listener sampler. `listeners` is the distinct HLS clients seen
+// during the minute, `peak` the maximum of the 10-second "active in the last 60 s" readings inside it.
+// Kept 25 months, pruned by the api scheduler.
+model ListenerSample {
+  id        String   @id @default(cuid())
+  at        DateTime @unique // start of the minute (UTC)
+  listeners Int
+  peak      Int
 }
 
 // ── Command audit log (API -> NATS command publishing) ───────────────────

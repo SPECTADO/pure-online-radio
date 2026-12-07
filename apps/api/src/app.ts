@@ -8,6 +8,7 @@ import { logger } from "./logger.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { mountRoutes, publicRoute, reviewedMiddleware } from "./middleware/routeAccess.js";
 import { auditRoutes } from "./modules/audit/audit.routes.js";
+import { reportsRoutes } from "./modules/reports/reports.routes.js";
 import { authRoutes } from "./modules/auth/auth.routes.js";
 import { clockWheelsRoutes } from "./modules/clockWheels/clockWheels.routes.js";
 import { externalStreamsRoutes } from "./modules/externalStreams/externalStreams.routes.js";
@@ -105,6 +106,7 @@ export function createApp(): Express {
   mountRoutes(app, "/status", statusRoutes);
   mountRoutes(app, "/users", usersRoutes);
   mountRoutes(app, "/audit", auditRoutes);
+  mountRoutes(app, "/reports", reportsRoutes);
   mountRoutes(app, "/presence", presenceRoutes);
 
   app.use(reviewedMiddleware(errorHandler));

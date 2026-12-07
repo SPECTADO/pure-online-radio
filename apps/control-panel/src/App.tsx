@@ -20,6 +20,7 @@ import { ScratchPadSettingsPage } from "./routes/ScratchPadSettingsPage";
 import { SystemStatusPage } from "./routes/SystemStatusPage";
 import { UsersPage } from "./routes/UsersPage";
 import { AuditPage } from "./routes/AuditPage";
+import { ReportsPage } from "./routes/ReportsPage";
 import { NotFoundPage } from "./routes/NotFoundPage";
 import { RequirePermission } from "./components/RequirePermission";
 
@@ -66,6 +67,14 @@ export function App() {
             element={
               <RequirePermission perm="audit.view">
                 <AuditPage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="reports"
+            element={
+              <RequirePermission perm="reports.view">
+                <ReportsPage />
               </RequirePermission>
             }
           />

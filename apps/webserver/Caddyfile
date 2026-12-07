@@ -47,6 +47,48 @@ http://127.0.0.1:9991 {
 # instead -- that case legitimately wants Host-based matching, since the
 # cert itself is scoped to that one hostname anyway.
 {$SITE_ADDRESS:http://:80} {
+	# Listener counting (README "Listener counting", ADR-0020): every .m3u8
+	# request is logged to this named logger instead (`log_name` in the
+	# @m3u8 block below), one JSON line per request, into a small rolling file
+	# on the `listener_log` volume (tmpfs, shared read-only with the api, whose
+	# collector tails it). A local file on purpose, not a network writer:
+	# - the write is a plain append to memory, so a stopped, restarting, slow
+	#   or recreated api can never block or fail a playlist response. A TCP
+	#   `net` writer would: its Write has no deadline and holds the request
+	#   goroutine, and measured on this Caddy version a paused receiver hung
+	#   every playlist request once the socket buffer filled, and a killed one
+	#   hung them for minutes (TCP retransmits to a vanished IP).
+	# - there is no address to resolve. The earlier UDP writer resolved `api`
+	#   once and kept sending to that IP forever, so an api recreated onto a
+	#   new IP was silently counted as 0 listeners until Caddy restarted.
+	# Bounded: at most this file plus one rolled backup (each <= 1 MiB and
+	# rolled at least every 10 min while requests arrive), so raw client
+	# IPs/User-Agents stay in that tmpfs for minutes, not days. Response headers are dropped to keep lines
+	# small. The path is fixed and must match the api's LISTENER_LOG_FILE
+	# (apps/api/src/modules/listeners/listenerService.ts).
+	#
+	# Order matters: this block must come BEFORE the plain stdout `log`
+	# below. Verified directly against this Caddy version (`caddy adapt`):
+	# the adapter makes the LAST `log` of a site the server's
+	# default_logger_name, so with this block last every request (segments,
+	# API, SPA) went to this logger and the stdout access log went silent.
+	log hls_listeners {
+		output file /var/log/listeners/playlists.log {
+			mode 0644
+			roll_size 1MiB
+			roll_keep 1
+			roll_compression none
+			roll_interval 10m
+		}
+		format filter {
+			wrap json
+			fields {
+				resp_headers delete
+				request>tls delete
+			}
+		}
+	}
+
 	log {
 		output stdout
 		format console
@@ -119,6 +161,12 @@ http://127.0.0.1:9991 {
 	# named `@matcher` -- a bare extension glob needs the latter.
 	@m3u8 path *.m3u8
 	handle @m3u8 {
+		# Playlist requests go to the listener log file (see `log
+		# hls_listeners` above) instead of the stdout access log -- every HLS
+		# player re-fetches its media playlist every few seconds, so this is
+		# exactly the signal a listener count needs. Segments still log to
+		# stdout as before.
+		log_name hls_listeners
 		root * /var/www/hls
 		header Cache-Control "no-store"
 		header Access-Control-Allow-Origin "*"

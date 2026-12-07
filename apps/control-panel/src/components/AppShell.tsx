@@ -8,6 +8,7 @@ import { natsClient } from "../lib/natsClient";
 import { refreshAccessToken } from "../lib/apiClient";
 import { useLiveMicStore } from "../lib/liveMicStore";
 import { usePresenceStore } from "../lib/presenceStore";
+import { useListenerStore } from "../lib/listenerStore";
 import { useAuthStore } from "../lib/authStore";
 import { watchBroadcastPermission } from "../lib/liveMicPermissionGuard";
 
@@ -26,6 +27,8 @@ export function AppShell() {
   useEffect(() => useLiveMicStore.getState().init(), []);
   // Presence: heartbeat this tab, and keep the "who is online" snapshot for the TopBar (see presenceStore.ts).
   useEffect(() => usePresenceStore.getState().init(), []);
+  // Live HLS listener count for the TopBar chip (see listenerStore.ts).
+  useEffect(() => useListenerStore.getState().init(), []);
   // live.broadcast removed by an admin while this tab holds Mic ready or a mic test: close the microphone.
   useEffect(() => watchBroadcastPermission(), []);
 

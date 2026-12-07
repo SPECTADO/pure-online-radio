@@ -55,6 +55,15 @@ volumes:
   hls_output:
   caddy_data:
   caddy_config:
+  # Listener counting (ADR-0020): Caddy's rolling .m3u8 access-log file, written by the webserver and tailed
+  # read-only by the api. tmpfs: memory only, never written to disk (the lines hold client IPs/User-Agents),
+  # emptied when no container uses it. The Caddyfile's roll settings keep it at ~2 MiB; 16m is headroom.
+  listener_log:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=16m,mode=0755"
 
 services:
   postgres:
@@ -186,6 +195,9 @@ services:
         condition: service_completed_successfully
       nats:
         condition: service_healthy
+    volumes:
+      # Read-only: the api tails Caddy's playlist log for listener counting (ADR-0020).
+      - "listener_log:/var/log/listeners:ro"
     networks: [data, edge]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:3000/healthz"]
@@ -234,6 +246,8 @@ services:
         condition: service_started
     volumes:
       - "hls_output:/var/www/hls:ro"
+      # Caddy writes the playlist log here; the api tails it (listener counting, ADR-0020).
+      - "listener_log:/var/log/listeners"
       - "caddy_data:/data"
       - "caddy_config:/config"
     environment:

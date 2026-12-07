@@ -42,6 +42,7 @@ export const PERMISSION_KEYS = [
   "system.view",
   "users.manage",
   "audit.view",
+  "reports.view",
 ] as const;
 
 export const PermissionSchema = z.enum(PERMISSION_KEYS);
@@ -178,6 +179,7 @@ export const PERMISSION_GROUPS: readonly PermissionGroup[] = [
       { key: "system.view", label: "System status" },
       { key: "users.manage", label: "Users", description: "Create and edit users and their permissions" },
       { key: "audit.view", label: "Audit log" },
+      { key: "reports.view", label: "Reports", description: "Monthly airplay report and listener statistics" },
     ],
   },
 ];
@@ -186,9 +188,19 @@ export const PERMISSION_GROUPS: readonly PermissionGroup[] = [
  * powers introduced with v0.4.0. Everything else matches what a MANAGER could do before. */
 export const ADMINISTRATION_PERMISSIONS: readonly Permission[] = ["users.manage", "audit.view", "settings.stream"];
 
+/** Keys added after 0.4.0. They are not part of the 0.4.0 MANAGER backfill (that migration is frozen);
+ * each one's own migration decides who gets it -- e.g. 0.5.0 gives `reports.view` to MANAGERs holding
+ * `audit.view` (20261209120000_reporting_metadata_listeners). */
+export const PERMISSIONS_ADDED_AFTER_0_4_0: readonly Permission[] = ["reports.view"];
+
 /** What the 0.4.0 migration gave every existing MANAGER (kept in sync with the migration SQL by a test). */
 export const MANAGER_BACKFILL_PERMISSIONS: readonly Permission[] = PERMISSION_KEYS.filter(
-  (key) => !ADMINISTRATION_PERMISSIONS.includes(key),
+  (key) => !ADMINISTRATION_PERMISSIONS.includes(key) && !PERMISSIONS_ADDED_AFTER_0_4_0.includes(key),
+);
+
+/** The "Station manager" template: the 0.4.0 MANAGER set plus the reports (0.5.0). Canonical order. */
+const STATION_MANAGER_PERMISSIONS: readonly Permission[] = PERMISSION_KEYS.filter(
+  (key) => MANAGER_BACKFILL_PERMISSIONS.includes(key) || key === "reports.view",
 );
 
 export interface PermissionTemplate {
@@ -215,9 +227,10 @@ export const PERMISSION_TEMPLATES: readonly PermissionTemplate[] = [
   {
     id: "station-manager",
     label: "Station manager",
-    description: "Everything except users, the audit log and stream settings (what a MANAGER had before 0.4.0).",
+    description:
+      "Everything except users, the audit log and stream settings (what a MANAGER had before 0.4.0), plus reports.",
     role: "MANAGER",
-    permissions: MANAGER_BACKFILL_PERMISSIONS,
+    permissions: STATION_MANAGER_PERMISSIONS,
   },
   {
     id: "program-director",

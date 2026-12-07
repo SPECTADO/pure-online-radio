@@ -29,6 +29,9 @@ vi.mock("../../middleware/internalOnly.js", () => ({ internalOnly: vi.fn() }));
 vi.mock("@spectado/database", () => ({ prisma: {} }));
 vi.mock("../../lib/storage.js", () => ({ getStorageStats: vi.fn(), isStorageHealthy: vi.fn() }));
 vi.mock("../../nats/client.js", () => ({ getNatsUptimeSec: vi.fn(), isNatsConnected: vi.fn() }));
+vi.mock("../listeners/listenerService.js", () => ({
+  currentListeners: () => ({ listeners: 4, at: "2026-12-07T12:00:10.000Z" }),
+}));
 
 const { statusRoutes } = await import("./status.routes.js");
 const { getMonitorState, setMonitorState } = await import("./monitorCache.js");
@@ -105,5 +108,14 @@ describe("GET /status/monitor", () => {
     const body = MonitorSnapshotResponseSchema.parse(await (await fetch(`${base}/status/monitor`)).json());
     expect(body.state).toEqual(state);
     expect(body.receivedAt).toBe("2026-12-06T10:00:05.010Z");
+  });
+});
+
+describe("GET /status/listeners", () => {
+  it("returns the live count, uncached", async () => {
+    const r = await fetch(`${base}/status/listeners`);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    expect(await r.json()).toEqual({ listeners: 4, at: "2026-12-07T12:00:10.000Z" });
   });
 });

@@ -7,6 +7,59 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
+Airplay reporting and listener counting (spec: `docs/briefs/v0.5.0-reporting.md`; ADR-0020, ADR-0021).
+
+**Upgrading from 0.4.x:**
+
+- Only existing MANAGER users that held `audit.view` get the new `reports.view` permission. Grant it to anyone
+  else who needs the Reports page in **Settings → Users**.
+- Users created from the old Station manager template now show as **"Custom"** in the user dialog, because the
+  template gained `reports.view`. Their permissions did not change; re-apply the template to match it again.
+- Take the new `deploy/docker-compose.yml` (or add its `listener_log` volume and the two `/var/log/listeners`
+  mounts on `api` and `webserver` to your copy, e.g. in Portainer). Without them the stream works as before, but
+  the listener count stays unavailable.
+
+### Added
+
+- **Migration `20261209120000_reporting_metadata_listeners`** with the whole 0.5.0 schema: rights columns on
+  `Song` (`composer`, `lyricist`, `publisher`, `isrc`, `year`, `metadataScannedAt`), rights and listener snapshots on
+  `PlaybackHistoryEntry` (`albumSnapshot`, `composerSnapshot`, `lyricistSnapshot`, `publisherSnapshot`,
+  `isrcSnapshot`, `listenersAtStart`), the per-minute `ListenerSample` table and `StationSettings.timeZone`
+  (default `UTC`). Existing MANAGER users that hold `audit.view` receive the new `reports.view` permission.
+- **`reports.view` permission** (System group; Admin and Station manager templates).
+- **Song rights & credits:** composer, lyricist, publisher, ISRC and year are read from the file's tags on upload,
+  editable in the song dialog's new "Rights & credits" section, and copied into the playback history when a song
+  airs. Applying a MusicBrainz result also fills an empty year.
+- **Metadata backfill for existing songs:** a one-shot job at api start reads each not-yet-scanned song's tags
+  (header only) and fills only empty fields; `POST /library/songs/rescan-metadata` (`library.music.edit`) queues
+  a re-run for songs that still have empty fields and answers 202 `{started: true}` at once (counts go to the api
+  log). The song dialog sends only the rights fields you changed.
+- **Station time zone** (Settings → Station Settings → Display, IANA name, "Use browser time zone" button). The
+  airplay report will use it for month boundaries.
+- **Listener counting** (ADR-0020): Caddy appends its `.m3u8` access-log lines to a small rolling file on a new
+  shared **`listener_log` volume** (tmpfs: memory only, 16 MiB cap; read-write on the webserver, read-only on the
+  api), and a collector in the api tails it. It counts distinct clients (client IP + User-Agent, hashed with a daily
+  in-memory salt; the api never stores or logs IPs or User-Agents) that fetched a playlist in the last 60 s. New: a
+  headphone listener chip in the control panel's top bar, `GET /status/listeners`, the NATS subject
+  `radio.control.listeners` (every 10 s), one `ListenerSample` row per minute (distinct listeners and peak, kept 25
+  months) and `listenersAtStart` on each played item's history row. No new env vars and no new ports. Playlists
+  never wait on the api (a local file append), and an api recreated onto a new IP keeps counting without restarting
+  the webserver. At most 8 User-Agents are counted per client IP and 200 000 clients in total (a full set drops new
+  clients instead of scanning), so faked requests can inflate the count only within those bounds.
+- **Monthly airplay report** (ADR-0021): a new Reports page (`reports.view`) with a month picker (default: the
+  previous month, boundaries at local midnight in the station time zone, DST-correct), kind filter (default songs
+  only), plays/summary views with the rights columns (history snapshot first, the song's current value as a
+  fallback), totals (plays, distinct songs, average listeners at start, listener-hours), per-play average and peak
+  listeners from the minute samples, a "Download CSV" button and an hourly listeners-over-time chart. New api
+  routes `GET /reports/airplay`, `GET /reports/airplay.csv` (UTF-8 with BOM, `;`, CRLF, decimal comma, formula-
+  injection guard; `airplay-YYYY-MM-plays.csv` / `-summary.csv`) and `GET /reports/listeners`.
+
+### Changed
+
+- The webserver's stdout access log no longer shows playlist (`.m3u8`) requests; they go to the listener collector.
+
 ## [0.4.1] - 2026-12-07
 
 ### Fixed
@@ -208,7 +261,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.2.0...v0.3.0
