@@ -1133,9 +1133,8 @@ audit-logged (`CommandAuditLog` in Postgres) server-side.
 The project started as an infrastructure-first scaffold; every feature below has since been implemented. Current breakdown:
 
 **v0.4.0 (multi-user)** — users with per-user permissions, user management and audit, a permission-aware panel,
-presence and several presenters on the live mic — is implemented and covered by automated tests (all five phases
-below), but not yet released. Still open: a manual pass in real browsers (a Read-only and a Presenter user clicking
-through the panel, two-browser presence, and the two-browser on-air test, Chrome + Safari, listening to the mix).
+presence and several presenters on the live mic — is released (2026-12-07): covered by automated tests (all five
+phases below) and checked by hand in the browser.
 
 **Real and verified:**
 

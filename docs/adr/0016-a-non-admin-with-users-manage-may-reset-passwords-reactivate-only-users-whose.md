@@ -2,7 +2,7 @@
 spoor_id: f8d3097d-a764-4092-a08a-9eb02173e5ad
 adr: 16
 title: A non-ADMIN with users.manage may reset passwords/reactivate only users whose every key it could grant (else 403 with keys)
-status: proposed
+status: accepted
 date: 2026-12-07
 deciders: [ladislav.soukup@gmail.com]
 drafted_from: [m47]

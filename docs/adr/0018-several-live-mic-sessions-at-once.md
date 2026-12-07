@@ -2,7 +2,7 @@
 spoor_id: b2d91ef2-4b01-4016-b0e3-6f0ede29114d
 adr: 18
 title: Several live-mic sessions at once (up to 4, one per user), with a separate live.levels talking subject
-status: proposed
+status: accepted
 date: 2026-12-07
 deciders: [Ladislav Soukup (product decisions), Claude (design)]
 tags: [v0-4-0, live-mic]

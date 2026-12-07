@@ -2,7 +2,7 @@
 spoor_id: 1f6cfefa-b901-4c33-96cd-11bccce8fdea
 adr: 17
 title: Presence transport is a per-tab HTTP heartbeat into Redis with a TTL, published as full snapshots on radio.control.presence
-status: proposed
+status: accepted
 date: 2026-12-07
 deciders: [Ladislav Soukup (product decisions), Claude (design)]
 drafted_from: [m52, m53]

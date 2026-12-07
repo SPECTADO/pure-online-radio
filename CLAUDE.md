@@ -18,9 +18,8 @@ The project began as a deliberately scoped "scaffold only" pass (infrastructure 
 the HLS pipeline, the DB schema), and the station-management features have since been implemented on top of it —
 queue resolution, library upload, clock wheels/scheduling, jingle/mic/relay mixing, the live mic, and podcasts (RSS
 episodes queued by rotation rules or by hand, streamed on air through the api's private-network-guarded proxy --
-never cached; see README "Podcasts" and ADR-0010). v0.4.0 (multi-user, `docs/briefs/v0.4.0-multi-user.md`; ADR-0014 to ADR-0018) is implemented on
-`feature/0.4.0-multi-user` but unreleased (versions are 0.4.0; the manual browser checks listed in README
-"Implementation status" are still open): phase 1
+never cached; see README "Podcasts" and ADR-0010). v0.4.0 (multi-user, `docs/briefs/v0.4.0-multi-user.md`; ADR-0014 to ADR-0018) is released
+(verified by hand in the browser by the user): phase 1
 (permission keys on every api route, per-request user lookup, `sessionVersion` revocation; README "Users and
 permissions", ADR-0014), phase 2 (users CRUD, change password, `AuditEvent` log + Settings → Users / Audit Log),
 phase 3 (panel gating: `useCan`/`<Can>`/`gateProps`/`RequirePermission` in

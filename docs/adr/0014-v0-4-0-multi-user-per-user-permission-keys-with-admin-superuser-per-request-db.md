@@ -2,7 +2,7 @@
 spoor_id: 8d07dac2-c421-413b-880c-b7e61c0f457d
 adr: 14
 title: "Permission model: per-user permission keys with ADMIN as superuser, code-only templates, per-request DB authz and sessionVersion revocation"
-status: proposed
+status: accepted
 date: 2026-12-07
 deciders: [Ladislav Soukup (product decisions), Claude (design)]
 drafted_from: [m43]

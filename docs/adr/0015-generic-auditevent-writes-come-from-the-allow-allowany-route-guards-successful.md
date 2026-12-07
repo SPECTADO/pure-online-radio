@@ -2,7 +2,7 @@
 spoor_id: f43da79d-2acb-4ee0-8cfc-48ac2233004b
 adr: 15
 title: Generic AuditEvent writes come from the allow()/allowAny() route guards (successful writes, field names only), explicit audits for auth/users
-status: proposed
+status: accepted
 date: 2026-12-07
 deciders: [ladislav.soukup@gmail.com]
 drafted_from: [m46]

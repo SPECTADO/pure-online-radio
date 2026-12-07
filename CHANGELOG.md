@@ -5,7 +5,9 @@ All notable changes to this project are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Each release has a matching git tag (`vX.Y.Z`), and pushing that tag
 publishes Docker images tagged with the same version to GHCR (see `.github/workflows/docker-publish.yml`).
 
-## [Unreleased] - 0.4.0 (multi-user)
+## [Unreleased]
+
+## [0.4.0] - 2026-12-07
 
 Several users with per-user permissions, presence and several presenters on the live mic. Spec:
 `docs/briefs/v0.4.0-multi-user.md`; decisions: ADR-0014 (permission model), ADR-0015 (audit), ADR-0016 (password
@@ -197,7 +199,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/SPECTADO/pure-online-radio/releases/tag/v0.1.0
