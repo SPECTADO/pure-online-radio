@@ -9,8 +9,7 @@ import { onNewLiveSession } from "../liveMic/liveMicSessionState.js";
  * mirror of the encoder state: a session whose start was still being confirmed when its user was
  * deactivated (or lost `live.broadcast`), and any session on air while the mirror was empty (just after an
  * api restart). Whenever the mirror learns of a new session, the owner is re-read from the database and the
- * session is stopped if they may no longer broadcast. A session without a user id (pre-0.4.0 encoder
- * command) is left alone. Best effort: errors are logged. Complements stopLiveSessionsOf, which also covers
+ * session is stopped if they may no longer broadcast. A session without a user id is left alone. Best effort: errors are logged. Complements stopLiveSessionsOf, which also covers
  * sessions this api issued (its sessionId -> userId map, brief amendment 6) but cannot stop a start the encoder
  * has not received yet -- the encoder ignores a stop for a session it does not know.
  */

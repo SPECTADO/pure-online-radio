@@ -16,7 +16,6 @@ const start = {
   userId: "u1",
   userName: "alice",
   musicVolume: 0.3,
-  takeOver: false,
 };
 
 beforeEach(() => {

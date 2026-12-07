@@ -27,8 +27,7 @@ phase 3 (panel gating: `useCan`/`<Can>`/`gateProps`/`RequirePermission` in
 (presence: Redis heartbeat per panel tab, `radio.control.presence` snapshot, top-bar `PresenceIndicator`; README
 "Presence (who is online)") and phase 5 (several presenters on the live mic: up to 4 sessions, one per user,
 `sessions[]` + `live.levels` contract, api `sessionId → userId` issuance map; README "Several presenters on the live
-mic", ADR-0018) are in. The live-mic contract still sends/accepts the legacy single `session` for one release --
-remove it in 0.5.0. A new panel action must be gated with the same key as its api route. A new api route must be registered with a
+mic", ADR-0018) are in. A new panel action must be gated with the same key as its api route. A new api route must be registered with a
 guard from `apps/api/src/middleware/routeAccess.ts` and added to `apps/api/src/routePermissions.ts`, or the
 route-matrix test fails; writes behind `allow()`/`allowAny()` are audited automatically (`apps/api/src/lib/audit.ts`).
 v0.5.0 (reporting + listener counting, `docs/briefs/v0.5.0-reporting.md`; ADR-0020, ADR-0021) is released

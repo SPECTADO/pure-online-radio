@@ -14,7 +14,6 @@ function liveStart(overrides: Record<string, unknown> = {}) {
     userId: "u1",
     userName: "Alice",
     musicVolume: 0.3,
-    takeOver: false,
     ...overrides,
   };
 }

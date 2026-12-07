@@ -14,6 +14,12 @@ import type { MicSource } from "../sources/micSource.js";
 import { f32Chunk, fakeDecoderFactory, toneSamples, type FakeMicDecoder } from "../sources/mic/__tests__/fakeMicDecoder.js";
 import { capturingLogger } from "../__tests__/helpers.js";
 
+/** The session a test cares about: the first one not `ending`, else the first, else null. */
+function primary(snapshot: { sessions: import("@spectado/shared-types").LiveSessionInfo[] }): import("@spectado/shared-types").LiveSessionInfo | null {
+  return snapshot.sessions.find((x) => x.state !== "ending") ?? snapshot.sessions[0] ?? null;
+}
+
+
 const T0 = Date.parse("2026-12-05T10:00:00.000Z");
 const TOKEN = "s3cret-token-value-1234567890";
 
@@ -54,7 +60,6 @@ function startCommand(overrides: Partial<LiveStartCommand> = {}): LiveStartComma
     userId: "u1",
     userName: "Alice",
     musicVolume: 0.25,
-    takeOver: false,
     replaceSessionId: null,
     ...overrides,
   };
@@ -98,7 +103,7 @@ describe("LiveMicController", () => {
     vi.useRealTimers();
   });
 
-  const state = () => controller.snapshot().session?.state ?? null;
+  const state = () => primary(controller.snapshot())?.state ?? null;
 
   it("authorizes a session as `connecting`, mounts its source without audio, and publishes it", async () => {
     await controller.handleLiveStart(startCommand());
@@ -111,8 +116,7 @@ describe("LiveMicController", () => {
       expiresAt: new Date(T0 + 6 * 3600_000).toISOString(),
       state: "connecting",
     };
-    // `session` is the deprecated single-session mirror for pre-0.4.0 consumers.
-    expect(snap).toEqual({ sessions: [info], session: info, musicVolume: 0.25 });
+    expect(snap).toEqual({ sessions: [info], musicVolume: 0.25 });
     expect(published.at(-1)).toEqual(snap);
     expect(LiveStateStatusSchema.parse({ ts: new Date().toISOString(), ...snap })).toBeTruthy();
     expect(mixer.musicVolume).toBe(0.25);
@@ -144,7 +148,7 @@ describe("LiveMicController", () => {
     controller.audio("sess-1", chunk(20)); // audio flowing again cancels the grace timer
     vi.advanceTimersByTime(60_000);
     expect(state()).toBe("live");
-    expect(published.map((p) => p.session?.state)).toEqual(["connecting", "live", "reconnecting", "live"]);
+    expect(published.map((p) => primary(p)?.state)).toEqual(["connecting", "live", "reconnecting", "live"]);
   });
 
   it("ends a session whose socket keeps reconnecting without ever sending audio, 20 s after the first drop", async () => {
@@ -184,9 +188,9 @@ describe("LiveMicController", () => {
     vi.advanceTimersByTime(20_000);
     expect(server.ended).toEqual([{ sessionId: "sess-1", reason: "reconnect timeout", code: LIVE_MIC_CLOSE_CODES.sessionEnded }]);
     await flushMicrotasks();
-    expect(controller.snapshot().session).toBeNull();
+    expect(primary(controller.snapshot())).toBeNull();
     expect(mixer.sources.size).toBe(0);
-    expect(published.map((p) => p.session?.state ?? null)).toEqual(["connecting", "live", "reconnecting", "ending", null]);
+    expect(published.map((p) => primary(p)?.state ?? null)).toEqual(["connecting", "live", "reconnecting", "ending", null]);
     expect(controller.authorize("sess-1", TOKEN)).toBe("ended");
   });
 
@@ -197,7 +201,7 @@ describe("LiveMicController", () => {
     vi.advanceTimersByTime(1);
     expect(server.ended[0]?.reason).toBe("connect timeout");
     await flushMicrotasks();
-    expect(controller.snapshot().session).toBeNull();
+    expect(primary(controller.snapshot())).toBeNull();
   });
 
   it("ends the session at its expiresAt", async () => {
@@ -213,7 +217,7 @@ describe("LiveMicController", () => {
     await expect(controller.handleLiveStart(startCommand({ expiresAt: new Date(T0 - 1).toISOString() }))).rejects.toThrow(
       /expired/,
     );
-    expect(controller.snapshot().session).toBeNull();
+    expect(primary(controller.snapshot())).toBeNull();
   });
 
   it("a new session of the same user replaces their own (another tab) with `replaced by your new session`", async () => {
@@ -363,7 +367,7 @@ describe("LiveMicController", () => {
     await controller.handleLiveStop({ commandId: "c2", sessionId: "sess-1" });
     await flushMicrotasks();
     await expect(controller.handleLiveStart(startCommand())).rejects.toThrow("already ended");
-    expect(controller.snapshot().session).toBeNull();
+    expect(primary(controller.snapshot())).toBeNull();
     expect(mixer.sources.size).toBe(0);
   });
 
@@ -373,7 +377,7 @@ describe("LiveMicController", () => {
     await controller.handleLiveStop({ commandId: "c2", sessionId: "sess-1" });
     expect(server.ended[0]).toEqual({ sessionId: "sess-1", reason: "stopped", code: LIVE_MIC_CLOSE_CODES.sessionEnded });
     await flushMicrotasks();
-    expect(controller.snapshot().session).toBeNull();
+    expect(primary(controller.snapshot())).toBeNull();
 
     await controller.handleLiveStart(startCommand({ sessionId: "sess-2" }));
     controller.attach("sess-2", "opus-webm");
@@ -398,7 +402,7 @@ describe("LiveMicController", () => {
     expect(frames).toBe(99);
     await flushMicrotasks();
     expect(mixer.sources.size).toBe(0);
-    expect(controller.snapshot().session).toBeNull();
+    expect(primary(controller.snapshot())).toBeNull();
   });
 
   it("a quick restart plays the previous session's tail out completely and starts the new one right after it", async () => {
@@ -436,7 +440,7 @@ describe("LiveMicController", () => {
     expect(oldFrames).toBe(75);
     await flushMicrotasks();
     expect(mixer.sources.has(old)).toBe(false);
-    expect(controller.snapshot().session?.sessionId).toBe("sess-2");
+    expect(primary(controller.snapshot())?.sessionId).toBe("sess-2");
   });
 
   it("a new session fades out a previous session's unusually long backlog instead of waiting for it", async () => {
@@ -455,7 +459,7 @@ describe("LiveMicController", () => {
     expect(old.getFrame()).toBeNull();
     await flushMicrotasks();
     expect(mixer.sources.has(old)).toBe(false);
-    expect(controller.snapshot().session?.sessionId).toBe("sess-2");
+    expect(primary(controller.snapshot())?.sessionId).toBe("sess-2");
   });
 
   it("spawns a decoder per attached socket in the announced format, and ends it when the socket drops", async () => {
@@ -565,7 +569,7 @@ describe("LiveMicController", () => {
   it("applies and publishes music volume changes", async () => {
     controller.handleSetMusicVolume({ commandId: "c3", volume: 0.6 });
     expect(mixer.musicVolume).toBe(0.6);
-    expect(published.at(-1)).toEqual({ sessions: [], session: null, musicVolume: 0.6 });
+    expect(published.at(-1)).toEqual({ sessions: [], musicVolume: 0.6 });
   });
 
   it("reports stats for the session's socket", async () => {

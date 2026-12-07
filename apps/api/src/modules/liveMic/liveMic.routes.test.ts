@@ -6,7 +6,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   ALL_PERMISSIONS,
   LIVE_MIC_MAX_SESSIONS,
-  LIVE_MIC_START_ALREADY_ACTIVE_ERROR,
   LIVE_MIC_START_CAP_REACHED_ERROR,
   type LiveSessionInfo,
   type Permission,
@@ -138,21 +137,13 @@ afterEach(() => {
 const others = (n: number) => Array.from({ length: n }, (_, i) => info(`o${i}`, "live", `other${i}`, `user${i}`));
 
 describe("live mic routes", () => {
-  it("GET /state returns every mirrored session (plus the legacy `session`) and the persisted volume", async () => {
+  it("GET /state returns every mirrored session and the persisted volume", async () => {
     onAir(info("x"), info("y", "live", "u3", "cid"));
     const res = await request(app).get("/live-mic/state");
     expect(res.status).toBe(200);
     expect(res.body.sessions.map((s: LiveSessionInfo) => s.sessionId)).toEqual(["x", "y"]);
-    expect(res.body.session.sessionId).toBe("x");
+    expect("session" in res.body).toBe(false);
     expect(res.body.musicVolume).toBe(0.45);
-  });
-
-  it("the mirror accepts a pre-0.4.0 encoder's single `session` (one-release compatibility)", async () => {
-    const { LiveStateStatusSchema } = await import("@spectado/shared-types");
-    const parsed = LiveStateStatusSchema.parse({ ts: new Date().toISOString(), session: info("legacy"), musicVolume: 0.3 });
-    state.applyLiveSnapshot(parsed, parsed.ts);
-    const res = await request(app).get("/live-mic/state");
-    expect(res.body.sessions.map((s: LiveSessionInfo) => s.sessionId)).toEqual(["legacy"]);
   });
 
   it("POST /session returns 201 with ws path (no token in it) once the encoder reports", async () => {
@@ -162,15 +153,15 @@ describe("live mic routes", () => {
     expect(res.body.token).toMatch(/^[0-9a-f]{48}$/);
     expect(res.body.musicVolume).toBe(0.45);
     expect(publishStart).toHaveBeenCalledWith(
-      expect.objectContaining({ userName: "alice", musicVolume: 0.45, takeOver: false, replaceSessionId: null }),
+      expect.objectContaining({ userName: "alice", musicVolume: 0.45, replaceSessionId: null }),
     );
   });
 
-  it("POST /session goes on air next to someone else (several presenters), no takeOver", async () => {
+  it("POST /session goes on air next to someone else (several presenters)", async () => {
     onAir(info("bobs"));
     const res = await request(app).post("/live-mic/session").send({});
     expect(res.status).toBe(201);
-    expect(publishStart).toHaveBeenCalledWith(expect.objectContaining({ takeOver: false, replaceSessionId: null }));
+    expect(publishStart).toHaveBeenCalledWith(expect.objectContaining({ replaceSessionId: null }));
     const after = await request(app).get("/live-mic/state");
     expect(after.body.sessions.map((s: LiveSessionInfo) => s.sessionId)).toEqual(["bobs", res.body.sessionId]);
   });
@@ -179,8 +170,8 @@ describe("live mic routes", () => {
     onAir(info("mine", "live", "u1", "alice"));
     const res = await request(app).post("/live-mic/session").send({});
     expect(res.status).toBe(201);
-    // takeOver=true only for a pre-0.4.0 encoder, and only because everything on air is the caller's own.
-    expect(publishStart).toHaveBeenCalledWith(expect.objectContaining({ takeOver: true, replaceSessionId: null }));
+    expect(publishStart).toHaveBeenCalledWith(expect.objectContaining({ replaceSessionId: null }));
+    expect(publishStart.mock.calls[0]![0]).not.toHaveProperty("takeOver");
   });
 
   it(`POST /session answers 409 capReached (listing everyone) when ${LIVE_MIC_MAX_SESSIONS} others are on air`, async () => {
@@ -190,7 +181,7 @@ describe("live mic routes", () => {
     expect(res.body.reason).toBe("capReached");
     expect(res.body.max).toBe(LIVE_MIC_MAX_SESSIONS);
     expect(res.body.sessions.map((s: { sessionId: string }) => s.sessionId)).toEqual(["o0", "o1", "o2", "o3"]);
-    expect(res.body.active.sessionId).toBe("o0");
+    expect("active" in res.body).toBe(false);
     expect(publishStart).not.toHaveBeenCalled();
   });
 
@@ -203,7 +194,7 @@ describe("live mic routes", () => {
     onAir(...others(LIVE_MIC_MAX_SESSIONS));
     const res = await request(app).post("/live-mic/session").send({ replaceSessionId: "o2" });
     expect(res.status).toBe(201);
-    expect(publishStart).toHaveBeenCalledWith(expect.objectContaining({ replaceSessionId: "o2", takeOver: false }));
+    expect(publishStart).toHaveBeenCalledWith(expect.objectContaining({ replaceSessionId: "o2" }));
   });
 
   it("POST /session with a replaceSessionId that is no longer on air answers 409 replaceGone", async () => {
@@ -255,15 +246,6 @@ describe("live mic routes", () => {
     expect(res.status).toBe(409);
     expect(res.body.reason).toBe("capReached");
     expect(res.body.sessions).toHaveLength(LIVE_MIC_MAX_SESSIONS);
-  });
-
-  it("a pre-0.4.0 encoder's busy refusal is a 409 too (not 503 with the raw refusal), even if its state never arrives", async () => {
-    publishStart.mockImplementation(async (p: { commandId: string }) => {
-      state.applyCommandAck({ commandId: p.commandId, ok: false, error: `${LIVE_MIC_START_ALREADY_ACTIVE_ERROR} (busy, bob)` });
-    });
-    const res = await request(app).post("/live-mic/session").send({});
-    expect(res.status).toBe(409);
-    expect(res.body.error).not.toContain("refused");
   });
 
   it("POST /session answers 503 at once when the encoder refuses for another reason", async () => {
@@ -368,10 +350,11 @@ describe("live mic routes", () => {
       expect(publishStart).not.toHaveBeenCalled();
     });
 
-    it("never forwards a legacy takeOver while the mirror is empty (fail closed)", async () => {
+    it("ignores a legacy takeOver in the request body and never forwards one", async () => {
       const res = await request(app).post("/live-mic/session").send({ takeOver: true });
       expect(res.status).toBe(201);
-      expect(publishStart).toHaveBeenCalledWith(expect.objectContaining({ takeOver: false, replaceSessionId: null }));
+      expect(publishStart).toHaveBeenCalledWith(expect.objectContaining({ replaceSessionId: null }));
+      expect(publishStart.mock.calls[0]![0]).not.toHaveProperty("takeOver");
     });
   });
 

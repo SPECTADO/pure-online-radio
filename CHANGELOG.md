@@ -7,6 +7,20 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-08
+
+### Fixed
+
+- **Public player: a long title (podcast episodes) widened the page into a horizontal scroll.** The track info now has
+  a bounded width; the title wraps to at most two lines with an ellipsis (full text in the tooltip).
+
+### Removed
+
+- **Live mic pre-0.4.0 compatibility.** `live.state`, the heartbeat's `live` and `GET /live-mic/state` no longer send
+  or accept the single `session` field (only `sessions[]`); the heartbeat's `activeSlots.micSessions` is required;
+  the `takeOver` flag is gone from `POST /live-mic/session` (now ignored) and from the encoder command; the 409 body
+  no longer has `active`. A 0.3.x encoder no longer works with this api: update all images together.
+
 ## [0.5.0] - 2026-12-07
 
 Airplay reporting and listener counting (spec: `docs/briefs/v0.5.0-reporting.md`; ADR-0020, ADR-0021).
@@ -261,7 +275,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.3.0...v0.4.0

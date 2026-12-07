@@ -104,7 +104,6 @@ export function startEncoderStatusSubscriber(): void {
         logger.warn({ subject, issues: parsed.error.issues }, "[nats] invalid live.state status payload");
         return;
       }
-      // `sessions` is always set: a pre-0.4.0 encoder's single `session` is upgraded by the shared schema.
       applyLiveSnapshot({ sessions: parsed.data.sessions, musicVolume: parsed.data.musicVolume }, parsed.data.ts);
       void reconcileEncoderMusicVolume(parsed.data.musicVolume);
       return;

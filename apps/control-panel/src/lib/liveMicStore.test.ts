@@ -435,16 +435,15 @@ describe("several presenters", () => {
     state,
   });
 
-  it("keeps every session from live.state (no deprecated `session` kept) and upgrades a legacy GET body", async () => {
+  it("keeps every session from GET /state and live.state", async () => {
     await setup(0);
-    h.state.getResult = { session: info("legacy", "u9"), musicVolume: 0.3 };
+    h.state.getResult = { sessions: [info("g", "u9")], musicVolume: 0.3 };
     const off = store().init();
     await flush();
-    expect(store().server).toEqual({ sessions: [info("legacy", "u9")], musicVolume: 0.3 });
+    expect(store().server).toEqual({ sessions: [info("g", "u9")], musicVolume: 0.3 });
     h.state.nats.get("radio.encoder.status.live.state")!({
       ts: TS,
       sessions: [info("a", "u1"), info("b", "u2")],
-      session: info("a", "u1"),
       musicVolume: 0.4,
     });
     expect(store().server).toEqual({ sessions: [info("a", "u1"), info("b", "u2")], musicVolume: 0.4 });
@@ -524,9 +523,11 @@ describe("several presenters", () => {
     expect(h.state.posts.some((p) => p.path.endsWith("/stop"))).toBe(false);
   });
 
-  it("describeConflict handles replaceGone and a legacy `active`-only body", async () => {
+  it("describeConflict handles replaceGone and a capReached body", async () => {
     await setup(0);
     expect(mod.describeConflict({ error: "x", reason: "replaceGone" })).toContain("no longer on air");
-    expect(mod.describeConflict({ error: "x", active: { sessionId: "s", userName: "Bob", startedAt: TS } })).toContain("Bob is on air");
+    expect(
+      mod.describeConflict({ error: "x", reason: "capReached", max: 4, sessions: [{ sessionId: "s", userName: "Bob", startedAt: TS }] }),
+    ).toContain("Bob is on air");
   });
 });

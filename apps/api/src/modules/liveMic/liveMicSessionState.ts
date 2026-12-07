@@ -13,8 +13,7 @@ import { logger } from "../../logger.js";
  * session's lifetime from wall-clock time. In-process memory is enough: docker-compose.yml runs a single `api`
  * instance.
  *
- * Several presenters can be on air at once (v0.4.0): the snapshot holds `sessions[]`. A pre-0.4.0 encoder's
- * single `session` is upgraded to a one-element list by the shared schema, so nothing here reads `session`.
+ * Several presenters can be on air at once (v0.4.0): the snapshot holds `sessions[]`.
  *
  * The only time-based rule is encoder liveness: if no snapshot has arrived for HEARTBEAT_STALE_MS (the same
  * threshold GET /status uses to call the encoder offline), the encoder is presumed down and nothing it last
