@@ -2,7 +2,7 @@
 spoor_id: 4361339c-ac7b-470e-ba46-40d75e6c19a5
 adr: 12
 title: On-air podcast audio goes through the api's signed stream proxy; the encoder never opens a feed-supplied URL
-status: proposed
+status: accepted
 date: 2026-12-07
 deciders: [ladislav.soukup@gmail.com]
 drafted_from: [m34]

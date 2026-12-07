@@ -2,7 +2,7 @@
 spoor_id: da7d5cc6-fe41-439b-a747-a4b6754004a1
 adr: 11
 title: "Live mic: 250 ms timeslice with 600 ms hold (~0.9 s latency), Safari 5.5 s capture warm-up gate, presenter Skip/Start waits for the mic tail"
-status: proposed
+status: accepted
 date: 2026-12-07
 deciders: [ladislav.soukup@gmail.com]
 drafted_from: [m32]
@@ -12,7 +12,7 @@ anchors: [packages/shared-types/src/live-mic/protocol.ts, apps/encoder/src/contr
 # ADR-0011: Live mic latency pass — 250 ms chunks, Safari capture warm-up, song start waits for the presenter
 
 - **Date:** 2026-12-07
-- **Status:** Proposed (pending owner review)
+- **Status:** Accepted (owner, 2026-12-07)
 - **Deciders:** Ladislav Soukup reported the three problems (quiet start in Safari, the next song starting ~2.5 s
   before the presenter finished, ~2.6 s mic latency) and suggested delaying the song start by the mic latency; the
   design and the constants were chosen by Claude (agent), pending owner review
