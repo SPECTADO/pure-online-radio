@@ -7,6 +7,8 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
 ### Added
 
 - **Podcasts as a playable source** (ADR-0010). Add an RSS feed on the new Podcasts page; the api refreshes it on a
@@ -19,6 +21,11 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 - Episode audio is not stored: it is streamed on air through the api's stream proxy, which applies the
   private-network guard to every redirect hop. New optional variables `PODCAST_ALLOW_PRIVATE_NETWORKS` (default
   `false`) and `INTERNAL_API_URL` (default `http://api:3000`).
+- **Live mic "Mic ready"** (ADR-0013): warms the mic up without going on air and keeps it ready until released or
+  the page is left, so ON AIR is instant even in Safari. ON AIR on a cold mic shows a cancellable countdown and then
+  goes on air by itself; after OFF AIR the mic stays ready.
+- **Collapsible "Mic settings"** on the Dashboard, closed by default, with a one-line summary (device, mic and music
+  volume, voice processing). ON AIR, Mic ready and the level meter stay visible.
 
 ### Fixed
 
@@ -26,8 +33,8 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
   listeners); it now uses a public `/public/songs/:id/cover-art` route.
 - **Public player started at volume 0** for first-time visitors.
 - **Live mic in Safari started ~25–30 dB too quiet for the first seconds** (WebKit warms the capture up for ~5 s
-  with echo cancellation off). Going ON AIR in Safari/WebKit now waits until the capture is 5.5 s old ("Starting
-  mic…", cancellable); an already-open capture (Test microphone / Hear my mic) goes live at once (ADR-0011).
+  with echo cancellation off). Going ON AIR in Safari/WebKit now waits until the capture is 5.5 s old (a cancellable
+  countdown); a warm capture (Mic ready, Test microphone, Hear my mic) goes live at once (ADR-0011).
 - **The next song started ~2.5 s before the presenter finished.** Skip/Start now waits for the mic audio still
   buffered or in flight (at most 3 s); natural ends, mix-out and scheduled advances never wait.
 
@@ -121,6 +128,7 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/SPECTADO/pure-online-radio/releases/tag/v0.1.0
