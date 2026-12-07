@@ -7,6 +7,22 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-08
+
+### Added
+
+- **System Status: listeners over the last 24 hours.** A chart under Components (5-minute average as an area, the
+  5-minute peak faint, hour ticks in the station time zone, shaded "no data" stretches) with the current, 24-hour
+  peak and 24-hour average counts, refreshed every minute. New endpoint `GET /status/listeners/history?hours=24`
+  (`system.view`; `hours` 1–48, clamped to 48): 5-minute buckets (10-minute above 24 h) of the `ListenerSample`
+  minutes with `avg`/`max`, plus `current`, `average`, `peak`/`peakAt` and the station time zone. The Reports
+  page's listeners chart now shares the same SVG component and keeps its labels readable on narrow screens.
+- **System Status: web server routing diagram.** How Caddy routes each public path (clients → Caddy → API, NATS,
+  encoder live mic, HLS files, control panel and player SPAs), with notes such as prefix stripping, websocket,
+  caching and the `.m4s` Range hop, each target coloured by its live health and the API's internal dependencies
+  (Postgres, Redis, Garage) shown behind it. The route table (`apps/control-panel/src/lib/webRouting.ts`) is
+  checked against `apps/webserver/Caddyfile` by a test, so the two can't drift.
+
 ## [0.5.1] - 2026-12-08
 
 ### Fixed
@@ -275,7 +291,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.4.0...v0.4.1

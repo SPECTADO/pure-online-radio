@@ -11,6 +11,8 @@ import type {
 import { apiClient, ApiError } from "../lib/apiClient";
 import { formatBytes, formatTimeOfDay, formatUptime } from "../lib/format";
 import { useTimeFormat } from "../lib/useTimeFormat";
+import { ListenerHistoryCard } from "../components/ListenerHistoryCard";
+import { WebRoutingDiagram } from "../components/WebRoutingDiagram";
 
 const STATUS_KEY = ["system-status"];
 
@@ -45,6 +47,7 @@ export function SystemStatusPage() {
       {status && (
         <>
           <ComponentsSection components={status.components} />
+          <ListenerHistoryCard />
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
             {status.queue !== null ? (
               <QueueSection queue={status.queue} />
@@ -64,6 +67,7 @@ export function SystemStatusPage() {
           ) : (
             <UnavailableSection title="Active items by category" />
           )}
+          <WebRoutingDiagram components={status.components} />
         </>
       )}
     </div>
