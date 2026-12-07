@@ -88,5 +88,7 @@ whenever the status of a feature changes.
   solely so `.m4s` byte-range errors can be remapped, since `file_server`'s own errors bypass `handle_errors`;
   `encode gzip` is scoped per-route, not global, because it silently breaks Range requests) — read the comments
   in-file and the matching README Troubleshooting entries before changing it.
+  Adding/removing/renaming a `handle`/`handle_path`/`redir` there also means updating the System Status routing
+  table `apps/control-panel/src/lib/webRouting.ts` (`webRouting.test.ts` parses the Caddyfile and fails on drift).
 
 @AGENTS.md

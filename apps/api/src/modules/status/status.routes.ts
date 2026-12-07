@@ -3,11 +3,14 @@ import { prisma } from "@spectado/database";
 import {
   HEARTBEAT_STALE_MS,
   ListenerCountSchema,
+  ListenerHistoryQuerySchema,
+  ListenerHistorySchema,
   MonitorSnapshotResponseSchema,
   SystemStatusSchema,
   type CategoryLibraryStatsDTO,
   type ComponentStatusDTO,
   type LibraryStatsDTO,
+  type ListenerHistoryDTO,
   type MonitorSnapshotResponseDTO,
   type QueueStatsDTO,
   type SystemStatusDTO,
@@ -19,6 +22,8 @@ import { getRedisUptimeSec, redis } from "../../redis/client.js";
 import { getLatestHeartbeat } from "./heartbeatCache.js";
 import { getMonitorState } from "./monitorCache.js";
 import { currentListeners } from "../listeners/listenerService.js";
+import { bucketMinutesFor, buildListenerHistory, historyWindow } from "../listeners/listenerHistory.js";
+import { ensureStationSettings } from "../settings/stationSettings.js";
 import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const statusRoutes = Router();
@@ -273,4 +278,43 @@ statusRoutes.get("/monitor", authOnly(), async (_req, res) => {
 statusRoutes.get("/listeners", authOnly(), (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.json(ListenerCountSchema.parse(currentListeners()));
+});
+
+/**
+ * The System Status listener chart: the last `hours` (default 24, clamped to 48) of ListenerSample minutes in
+ * 5-minute (10-minute above 24 h) buckets with avg/max, the window's mean and peak, and the live count.
+ * `system.view`, like the rest of the System Status data (GET /status).
+ */
+statusRoutes.get("/listeners/history", allow("system.view"), async (req, res, next) => {
+  const parsed = ListenerHistoryQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: "invalid query", issues: parsed.error.issues });
+    return;
+  }
+  try {
+    const { hours } = parsed.data;
+    const now = Date.now();
+    const bucketMinutes = bucketMinutesFor(hours);
+    const { from, to } = historyWindow(hours, bucketMinutes, now);
+    const [{ timeZone }, samples] = await Promise.all([
+      ensureStationSettings(),
+      prisma.listenerSample.findMany({
+        where: { at: { gte: from, lt: to } },
+        select: { at: true, listeners: true, peak: true },
+      }),
+    ]);
+    const body: ListenerHistoryDTO = {
+      hours,
+      bucketMinutes,
+      timeZone,
+      from: from.toISOString(),
+      to: to.toISOString(),
+      current: currentListeners(now),
+      ...buildListenerHistory(samples, from, to, bucketMinutes),
+    };
+    res.setHeader("Cache-Control", "no-store");
+    res.json(ListenerHistorySchema.parse(body));
+  } catch (err) {
+    next(err);
+  }
 });

@@ -82,7 +82,7 @@ Wheels, and encoder/stream configuration.
 <tr>
 <td width="50%">
 <img src="screenshots/systemStatus.png" alt="System Status">
-<br><sub><b>System Status</b> — per-component health and uptime, current queue depth, and library/storage breakdown.</sub>
+<br><sub><b>System Status</b> — per-component health and uptime, the last 24 hours of listeners, current queue depth, library/storage breakdown, and a diagram of how the web server routes requests to each module.</sub>
 </td>
 <td width="50%"></td>
 </tr>
@@ -808,7 +808,9 @@ every value already in `.env` (including any variables you added yourself). In P
   `garage`/`garage-init` from your copy of the compose file; `api` depends on `garage-init`).
 - **Customising Caddy.** The Caddyfile is baked into the `webserver` image. For a one-off change, mount your own over
   `/etc/caddy/Caddyfile`; for a lasting one, change `apps/webserver/Caddyfile` and build your own images (fork +
-  `IMAGE_REGISTRY`).
+  `IMAGE_REGISTRY`). The System Status page's "Web server routing" diagram is a typed mirror of the Caddyfile's
+  `handle`/`handle_path`/`redir` directives (`apps/control-panel/src/lib/webRouting.ts`); adding, removing or
+  renaming one there without updating that table fails `webRouting.test.ts`.
 
 ### Image publishing (GitHub Packages)
 
@@ -1150,6 +1152,12 @@ data per minute and per played item. Design and rejected alternatives:
   `{listeners, at}` on `radio.control.listeners`; `GET /status/listeners` (any logged-in user) returns the same
   shape computed on the spot. The panel loads it once (and after a NATS reconnect), then follows the subject
   (`apps/control-panel/src/lib/listenerStore.ts`, `ListenerCountChip`).
+- **Last 24 hours.** `GET /status/listeners/history?hours=24` (`system.view`, like `GET /status`; `hours` 1–48,
+  default 24, larger values are clamped to 48) returns the minute samples of the window in 5-minute buckets (10-minute
+  above 24 h) with `avg` (mean distinct listeners) and `max` (highest minute peak), `null` for buckets without samples,
+  plus the window's `average`, `peak`/`peakAt`, the live `current` count and `StationSettings.timeZone`
+  (`ListenerHistorySchema` in `packages/shared-types/src/dto/listeners.ts`). The System Status page charts it under
+  Components (refreshed every minute, hour ticks in the station time zone; stretches without data are shaded).
 - **Minute samples.** On each minute boundary the api upserts a `ListenerSample {at (minute start, UTC), listeners,
   peak}`: `listeners` = distinct clients seen during that minute, `peak` = the highest of that minute's 10-second
   readings. Minutes with nobody listening are written as zeros, so a missing row means the api was down across that
