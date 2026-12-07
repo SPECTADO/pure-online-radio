@@ -1,4 +1,5 @@
 import { Prisma, prisma, type ScheduleTriggerType } from "@spectado/database";
+import { isEpisodePlayed, resolvePodcastEpisodeForAir } from "../lib/podcastEpisodeSelection.js";
 import { logger } from "../logger.js";
 import { publishAdvanceCommand } from "../nats/publishers.js";
 import { isTimeTriggerDue } from "./triggerEngine.js";
@@ -8,6 +9,8 @@ const ruleWithItemsInclude = {
 } satisfies Prisma.ScheduleRuleInclude;
 
 type RuleWithItems = Prisma.ScheduleRuleGetPayload<{ include: typeof ruleWithItemsInclude }>;
+type RuleItem = RuleWithItems["items"][number];
+type Materialized = { item: RuleItem; podcastEpisodeId: string | null };
 
 const TIME_TRIGGERED_TYPES: ScheduleTriggerType[] = ["ONE_TIME", "WEEKLY", "INTERVAL"];
 
@@ -22,6 +25,61 @@ async function advanceRuleWithoutFiring(rule: RuleWithItems, now: Date): Promise
       isActive: rule.triggerType === "ONE_TIME" ? false : rule.isActive,
     },
   });
+}
+
+/**
+ * Which of the rule's items to queue this occurrence, in order:
+ *  - library media: kept while it still has media attached (a ScheduleRuleItem whose media was deleted
+ *    -- FK ON DELETE SET NULL -- would otherwise materialize as a media-less queue row every firing).
+ *  - PODCAST, dynamic (podcastSelection): resolved now (also re-resolved at play time); with
+ *    skipIfAlreadyPlayed an aired-or-already-queued episode skips the item (no fallback to older).
+ *  - PODCAST, fixed (podcastEpisodeId): skipped while the podcast is inactive/deleted, or when
+ *    skipIfAlreadyPlayed and the episode has aired.
+ * A skipped podcast item only drops THAT item, never the rest of the block.
+ */
+async function materializeItems(rule: RuleWithItems): Promise<Materialized[]> {
+  const result: Materialized[] = [];
+  let orphaned = 0;
+  for (const item of rule.items) {
+    if (item.mediaKind !== "PODCAST") {
+      if (item.songId ?? item.jingleId ?? item.adId ?? item.voiceTrackId) result.push({ item, podcastEpisodeId: null });
+      else orphaned++;
+      continue;
+    }
+
+    let episodeId: string | null = null;
+    if (item.podcastId && item.podcastSelection) {
+      const episode = await resolvePodcastEpisodeForAir(prisma, {
+        podcastId: item.podcastId,
+        selection: item.podcastSelection,
+        skipIfAlreadyPlayed: item.skipIfAlreadyPlayed,
+      });
+      episodeId = episode?.id ?? null;
+    } else if (item.podcastId && item.podcastEpisodeId) {
+      const podcast = await prisma.podcast.findFirst({
+        where: { id: item.podcastId, isActive: true, deletedAt: null },
+        select: { id: true },
+      });
+      const skip = !podcast || (item.skipIfAlreadyPlayed && (await isEpisodePlayed(prisma, item.podcastEpisodeId)));
+      episodeId = skip ? null : item.podcastEpisodeId;
+    }
+
+    if (episodeId) {
+      result.push({ item, podcastEpisodeId: episodeId });
+    } else {
+      logger.info(
+        { ruleId: rule.id, itemId: item.id, podcastId: item.podcastId },
+        "podcast rule item skipped (podcast inactive / already played / no episode)",
+      );
+    }
+  }
+  if (orphaned > 0) {
+    logger.warn(
+      { ruleId: rule.id, skipped: orphaned },
+      "schedule rule has items with no media attached (deleted?) -- skipping them",
+    );
+  }
+  return result;
 }
 
 /** Materializes one ScheduledItem per ScheduleRuleItem (in order), then -- for AT_TIME
@@ -49,22 +107,16 @@ async function fireScheduleRule(rule: RuleWithItems, now: Date): Promise<void> {
     return;
   }
 
-  // A ScheduleRuleItem whose media was deleted (FK is ON DELETE SET NULL) would materialize as a
-  // media-less queue row -- skip it rather than queueing a poison item on every firing.
-  const items = rule.items.filter((item) => item.songId ?? item.jingleId ?? item.adId ?? item.voiceTrackId);
-  if (items.length < rule.items.length) {
-    logger.warn(
-      { ruleId: rule.id, skipped: rule.items.length - items.length },
-      "schedule rule has items with no media attached (deleted?) -- skipping them",
-    );
-  }
+  const items = await materializeItems(rule);
   if (items.length === 0) {
+    // Nothing to play this occurrence (deleted media, or every podcast item skipped) -- return before
+    // the AT_TIME advance below: an all-skipped rule must not cut what's currently on air.
     await advanceRuleWithoutFiring(rule, now);
     return;
   }
 
   await prisma.$transaction(async (tx) => {
-    for (const [index, item] of items.entries()) {
+    for (const [index, { item, podcastEpisodeId }] of items.entries()) {
       await tx.scheduledItem.create({
         data: {
           scheduledFor: now,
@@ -74,6 +126,9 @@ async function fireScheduleRule(rule: RuleWithItems, now: Date): Promise<void> {
           jingleId: item.jingleId,
           adId: item.adId,
           voiceTrackId: item.voiceTrackId,
+          podcastEpisodeId,
+          podcastSelection: item.mediaKind === "PODCAST" ? item.podcastSelection : null,
+          skipIfAlreadyPlayed: item.mediaKind === "PODCAST" ? item.skipIfAlreadyPlayed : false,
           status: "PENDING",
           scheduleRuleId: rule.id,
           createdById: rule.createdById,

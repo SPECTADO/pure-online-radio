@@ -3,8 +3,24 @@ import { z } from "zod";
 export const RoleSchema = z.enum(["MANAGER", "ADMIN"]);
 export type Role = z.infer<typeof RoleSchema>;
 
-export const MediaKindSchema = z.enum(["SONG", "JINGLE", "AD", "VOICE_TRACK"]);
+// PODCAST = a PodcastEpisode, streamed by the encoder straight from the publisher's enclosure URL
+// (never stored in Garage) -- see ADR-0010 and dto/podcast.ts.
+export const MediaKindSchema = z.enum(["SONG", "JINGLE", "AD", "VOICE_TRACK", "PODCAST"]);
 export type MediaKind = z.infer<typeof MediaKindSchema>;
+
+/** How a podcast clock-wheel step / schedule-rule item / queue item picks its episode. Deliberately
+ * separate from SelectionStrategy (which picks from a filtered pool under separation rules):
+ * LATEST = newest available episode by publishedAt, SECOND_LATEST = newest - 1, RANDOM = uniform
+ * among available episodes (minus already-played ones when skipIfAlreadyPlayed). */
+export const PodcastEpisodeSelectionSchema = z.enum(["LATEST", "SECOND_LATEST", "RANDOM"]);
+export type PodcastEpisodeSelection = z.infer<typeof PodcastEpisodeSelectionSchema>;
+
+/** UI labels; also the display title of a dynamic podcast item in a schedule rule. */
+export const PODCAST_SELECTION_LABELS: Record<PodcastEpisodeSelection, string> = {
+  LATEST: "Latest episode",
+  SECOND_LATEST: "Second latest (latest − 1)",
+  RANDOM: "Random episode",
+};
 
 export const SelectionStrategySchema = z.enum(["RANDOM", "LEAST_RECENTLY_PLAYED", "WEIGHTED_RECENCY"]);
 export type SelectionStrategy = z.infer<typeof SelectionStrategySchema>;

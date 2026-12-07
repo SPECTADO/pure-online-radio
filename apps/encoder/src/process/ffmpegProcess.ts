@@ -71,6 +71,15 @@ export class FfmpegProcess extends EventEmitter {
     return this.child?.stdin ?? null;
   }
 
+  /** Backpressure for decode sources: stop / restart reading stdout (ffmpeg then blocks on its pipe write). */
+  pauseStdout(): void {
+    this.child?.stdout.pause();
+  }
+
+  resumeStdout(): void {
+    this.child?.stdout.resume();
+  }
+
   get pid(): number | undefined {
     return this.child?.pid;
   }

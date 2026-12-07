@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>An Atom feed</title>
+  <entry><title>Entry</title><link rel="enclosure" href="https://cdn.example.com/a.mp3"/></entry>
+</feed>

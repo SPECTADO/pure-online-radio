@@ -20,6 +20,7 @@ enum MediaKind {
   JINGLE
   AD
   VOICE_TRACK
+  PODCAST // a PodcastEpisode, streamed from the publisher's enclosure URL (not Garage) -- ADR-0010
 }
 
 enum SelectionStrategy {
@@ -90,6 +91,16 @@ enum PlaybackMediaKind {
   EXTERNAL_STREAM
   LIVE_MIC
   VOICE_TRACK
+  PODCAST
+}
+
+// How a podcast rule/step/queue item picks its episode. Separate from SelectionStrategy on purpose
+// (see ADR-0010): those strategies pick from a filtered candidate pool under separation rules, which
+// is meaningless for podcasts (and LATEST/SECOND_LATEST are meaningless for songs).
+enum PodcastEpisodeSelection {
+  LATEST // newest available episode by publishedAt
+  SECOND_LATEST // newest - 1
+  RANDOM // uniform among available episodes (minus already-played ones when skipIfAlreadyPlayed)
 }
 
 enum StreamCodec {
@@ -113,6 +124,7 @@ model User {
   createdJingles         Jingle[]               @relation("JingleCreatedBy")
   createdAds             Ad[]                  @relation("AdCreatedBy")
   createdVoiceTracks     VoiceTrack[]           @relation("VoiceTrackCreatedBy")
+  createdPodcasts        Podcast[]         @relation("PodcastCreatedBy")
   createdScheduledItems   ScheduledItem[]
   createdScheduleRules    ScheduleRule[]
   createdExternalStreams  ExternalStream[]
@@ -252,6 +264,74 @@ model VoiceTrack {
   playbackHistory   PlaybackHistoryEntry[]
 }
 
+// ── Podcasts (RSS feeds) ──────────────────────────────────────────────────
+// Episode audio is never stored: the encoder streams PodcastEpisode.enclosureUrl straight from the
+// publisher (ADR-0010). Only the cover image is copied into Garage (imageKey) so the public player
+// can show it without listeners' browsers contacting the publisher. Podcasts are soft-deleted
+// (isActive=false + deletedAt) so history/queue FKs to their episodes stay intact; re-adding the
+// same feedUrl revives the row -- see apps/api/src/modules/podcasts/.
+
+model Podcast {
+  id                     String    @id @default(cuid())
+  feedUrl                String    @unique // as entered (trimmed, URL-normalized via new URL().href)
+  title                  String
+  description            String? // plain text (HTML stripped), max 4000 chars
+  author                 String? // itunes:author
+  siteUrl                String? // channel <link>
+  imageUrl               String? // source URL from the feed (itunes:image@href, else image/url) -- change detection only
+  imageKey               String? // Garage copy: podcasts/{id}/image-<token><ext>
+  imageMimeType          String?
+  isActive               Boolean   @default(true) // false = not refreshed, never resolved/played, hidden from pickers
+  deletedAt              DateTime? // soft delete (DELETE /podcasts/:id); always paired with isActive=false
+  refreshIntervalMinutes Int       @default(30)
+  lastFetchAttemptAt     DateTime? // drives the refresh schedule (success or failure)
+  lastFetchedAt          DateTime? // last successful fetch+parse
+  lastFetchError         String? // null after a success; max 500 chars
+  httpEtag               String? // conditional GET (If-None-Match)
+  httpLastModified       String? // conditional GET (If-Modified-Since)
+  stationId              String?
+  createdById            String?
+  createdBy              User?     @relation("PodcastCreatedBy", fields: [createdById], references: [id])
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  episodes          PodcastEpisode[]
+  clockWheelSteps   ClockWheelStep[]
+  scheduleRuleItems ScheduleRuleItem[]
+
+  @@index([isActive, deletedAt])
+}
+
+model PodcastEpisode {
+  id                String   @id @default(cuid())
+  podcastId         String
+  podcast           Podcast  @relation(fields: [podcastId], references: [id], onDelete: Cascade)
+  guid              String // <guid> text, else the enclosure URL; > 1000 chars -> sha256 hex
+  title             String // max 500 chars
+  description       String? // plain text, max 2000 chars
+  publishedAt       DateTime // pubDate; missing/invalid -> kept from the existing row, else derived from feed order
+  enclosureUrl      String // normalized via new URL().href; http(s) only
+  mimeType          String // enclosure@type, else "audio/mpeg"
+  enclosureLength   Int? // bytes from enclosure@length; null if absent/0/invalid/> 2147483647
+  // Effective duration, always > 0: itunes:duration when present, else an estimate from
+  // enclosureLength at 128 kbps (or a 30 min fallback) with durationEstimated = true. The encoder
+  // ends a podcast on natural EOF; this only drives planning, history endedAt and the countdown.
+  durationMs        Int
+  durationEstimated Boolean  @default(false)
+  // false once the episode is no longer in the feed: excluded from LATEST/SECOND_LATEST/RANDOM,
+  // hidden from the episode list by default; a fixed (manually chosen) reference still plays.
+  isAvailable       Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  scheduledItems    ScheduledItem[]
+  scheduleRuleItems ScheduleRuleItem[]
+  playbackHistory   PlaybackHistoryEntry[]
+
+  @@unique([podcastId, guid])
+  @@index([podcastId, isAvailable, publishedAt])
+}
+
 // ── One-off scheduled items ──────────────────────────────────────────────
 
 model ScheduledItem {
@@ -270,6 +350,14 @@ model ScheduledItem {
   ad           Ad?                 @relation(fields: [adId], references: [id])
   voiceTrackId String?
   voiceTrack   VoiceTrack?         @relation(fields: [voiceTrackId], references: [id])
+  // mediaKind = PODCAST: the concrete episode (planned/resolved; may be replaced at claim time when
+  // podcastSelection is non-null -- see internal.routes.ts claimNextQueueItem). podcastSelection
+  // null = a fixed episode chosen by a manager. skipIfAlreadyPlayed: when the (re-)resolved episode
+  // already has a PlaybackHistoryEntry, the row is SKIPPED instead of played (no older fallback).
+  podcastEpisodeId    String?
+  podcastEpisode      PodcastEpisode?          @relation(fields: [podcastEpisodeId], references: [id])
+  podcastSelection    PodcastEpisodeSelection?
+  skipIfAlreadyPlayed Boolean                  @default(false)
   status       ScheduledItemStatus @default(PENDING)
   // Non-null when this row was materialized by a ScheduleRule firing (as opposed to a
   // manager manually queuing/one-off-scheduling an item) -- traceability only, doesn't
@@ -292,11 +380,11 @@ model ScheduledItem {
   playedAt     DateTime?
 
   playbackHistory PlaybackHistoryEntry[]
+  // NOTE: Prisma cannot express "exactly one of songId/jingleId/adId/voiceTrackId/podcastEpisodeId
+  // set, matching mediaKind" as a schema-level constraint. Enforce in the application layer (zod)
+  // and optionally add a hand-written CHECK constraint via a raw-SQL migration.
 
   @@index([scheduledFor, status])
-  // NOTE: Prisma cannot express "exactly one of songId/jingleId/adId set, matching mediaKind"
-  // as a schema-level constraint. Enforce in the application layer (zod) and optionally
-  // add a hand-written CHECK constraint via a raw-SQL migration.
 }
 
 // ── Clock wheels ─────────────────────────────────────────────────────────
@@ -342,6 +430,12 @@ model ClockWheelStep {
   categoryId        String? // null = all categories (any mediaKind)
   category          Category?         @relation(fields: [categoryId], references: [id])
   tag               String? // optional filter, e.g. jingle tag
+  // mediaKind = PODCAST only: which podcast, how to pick, and the skip toggle. For PODCAST steps
+  // categoryId/tag are always null and selectionStrategy is stored as RANDOM and ignored.
+  podcastId           String?
+  podcast             Podcast?                 @relation(fields: [podcastId], references: [id])
+  podcastSelection    PodcastEpisodeSelection?
+  skipIfAlreadyPlayed Boolean                  @default(false)
   createdAt         DateTime          @default(now())
 
   playbackHistory PlaybackHistoryEntry[]
@@ -405,8 +499,18 @@ model ScheduleRuleItem {
   ad             Ad?          @relation(fields: [adId], references: [id])
   voiceTrackId   String?
   voiceTrack     VoiceTrack?  @relation(fields: [voiceTrackId], references: [id])
-  // NOTE: same "exactly one of songId/jingleId/adId/voiceTrackId set, matching mediaKind"
-  // constraint as ScheduledItem -- enforced in the application layer (zod), not the schema.
+  // mediaKind = PODCAST: podcastId always set; then EITHER podcastSelection (dynamic, resolved at
+  // fire time) OR podcastEpisodeId (a fixed episode) -- exactly one, enforced in zod
+  // (refinePodcastItemRef in packages/shared-types/src/dto/podcast.ts).
+  podcastId           String?
+  podcast             Podcast?                 @relation(fields: [podcastId], references: [id])
+  podcastEpisodeId    String?
+  podcastEpisode      PodcastEpisode?          @relation(fields: [podcastEpisodeId], references: [id])
+  podcastSelection    PodcastEpisodeSelection?
+  skipIfAlreadyPlayed Boolean                  @default(false)
+  // NOTE: same "exactly one of songId/jingleId/adId/voiceTrackId/podcastEpisodeId (or podcastId
+  // on PODCAST items) set, matching mediaKind" constraint as ScheduledItem -- enforced in the
+  // application layer (zod), not the schema.
 
   @@unique([scheduleRuleId, order])
 }
@@ -544,6 +648,8 @@ model PlaybackHistoryEntry {
   ad               Ad?               @relation(fields: [adId], references: [id])
   voiceTrackId     String?
   voiceTrack       VoiceTrack?       @relation(fields: [voiceTrackId], references: [id])
+  podcastEpisodeId String?
+  podcastEpisode   PodcastEpisode?   @relation(fields: [podcastEpisodeId], references: [id])
   externalStreamId String?
   externalStream   ExternalStream?   @relation(fields: [externalStreamId], references: [id])
   source           PlaybackSource
@@ -561,6 +667,7 @@ model PlaybackHistoryEntry {
 
   @@index([songId, startedAt])
   @@index([startedAt])
+  @@index([podcastEpisodeId]) // the podcast "already played?" lookup (skipIfAlreadyPlayed)
 }
 
 // ── Command audit log (API -> NATS command publishing) ───────────────────

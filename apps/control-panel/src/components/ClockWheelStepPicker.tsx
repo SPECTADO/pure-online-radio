@@ -15,7 +15,14 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { CategoryDTO, MediaKind, SelectionStrategy } from "@spectado/shared-types";
+import {
+  PODCAST_SELECTION_LABELS,
+  type CategoryDTO,
+  type MediaKind,
+  type PodcastDTO,
+  type PodcastEpisodeSelection,
+  type SelectionStrategy,
+} from "@spectado/shared-types";
 import { rowActionButton, rowActionButtonDanger } from "../lib/buttonStyles";
 import { newId } from "../lib/id";
 
@@ -28,6 +35,19 @@ export interface EditableStep {
   selectionStrategy: SelectionStrategy;
   categoryId: string | null;
   tag: string;
+  /** PODCAST steps only (reset to null / "LATEST" / false whenever the kind is something else). */
+  podcastId: string | null;
+  podcastSelection: PodcastEpisodeSelection;
+  skipIfAlreadyPlayed: boolean;
+}
+
+const PODCAST_SELECTIONS = Object.keys(PODCAST_SELECTION_LABELS) as PodcastEpisodeSelection[];
+
+/** Changing a step's kind: away from PODCAST clears the podcast fields, to PODCAST clears category/tag (which a
+ * podcast step must not carry). */
+export function changeStepKind(mediaKind: MediaKind): Partial<EditableStep> {
+  if (mediaKind === "PODCAST") return { mediaKind, categoryId: null, tag: "" };
+  return { mediaKind, podcastId: null, podcastSelection: "LATEST", skipIfAlreadyPlayed: false };
 }
 
 const selectClass =
@@ -36,16 +56,27 @@ const selectClass =
 export function ClockWheelStepPicker({
   steps,
   categories,
+  podcasts,
   onChange,
 }: {
   steps: EditableStep[];
   categories: CategoryDTO[];
+  podcasts: PodcastDTO[];
   onChange: (steps: EditableStep[]) => void;
 }) {
   function addStep() {
     onChange([
       ...steps,
-      { key: newId(), mediaKind: "SONG", selectionStrategy: "RANDOM", categoryId: null, tag: "" },
+      {
+        key: newId(),
+        mediaKind: "SONG",
+        selectionStrategy: "RANDOM",
+        categoryId: null,
+        tag: "",
+        podcastId: null,
+        podcastSelection: "LATEST",
+        skipIfAlreadyPlayed: false,
+      },
     ]);
   }
 
@@ -85,6 +116,7 @@ export function ClockWheelStepPicker({
                   index={index}
                   step={step}
                   categories={categories}
+                  podcasts={podcasts}
                   onChange={(patch) => updateStep(step.key, patch)}
                   onRemove={() => removeStep(step.key)}
                 />
@@ -105,12 +137,14 @@ function StepRow({
   index,
   step,
   categories,
+  podcasts,
   onChange,
   onRemove,
 }: {
   index: number;
   step: EditableStep;
   categories: CategoryDTO[];
+  podcasts: PodcastDTO[];
   onChange: (patch: Partial<EditableStep>) => void;
   onRemove: () => void;
 }) {
@@ -137,48 +171,111 @@ function StepRow({
 
       <select
         value={step.mediaKind}
-        onChange={(e) => onChange({ mediaKind: e.target.value as MediaKind })}
+        onChange={(e) => onChange(changeStepKind(e.target.value as MediaKind))}
         className={selectClass}
       >
         <option value="SONG">Song</option>
         <option value="JINGLE">Jingle</option>
         <option value="AD">Ad</option>
+        <option value="PODCAST">Podcast</option>
       </select>
 
-      <select
-        value={step.categoryId ?? ""}
-        onChange={(e) => onChange({ categoryId: e.target.value || null })}
-        className={selectClass}
-      >
-        <option value="">All categories</option>
-        {categories.map((category) => (
-          <option key={category.id} value={category.id}>
-            {category.name}
-          </option>
-        ))}
-      </select>
+      {step.mediaKind === "PODCAST" ? (
+        <PodcastStepFields step={step} podcasts={podcasts} onChange={onChange} />
+      ) : (
+        <>
+          <select
+            value={step.categoryId ?? ""}
+            onChange={(e) => onChange({ categoryId: e.target.value || null })}
+            className={selectClass}
+          >
+            <option value="">All categories</option>
+            {categories.map((category) => (
+              <option key={category.id} value={category.id}>
+                {category.name}
+              </option>
+            ))}
+          </select>
 
-      <input
-        type="text"
-        value={step.tag}
-        onChange={(e) => onChange({ tag: e.target.value })}
-        placeholder="tag (optional)"
-        className={`w-28 ${selectClass}`}
-      />
+          <input
+            type="text"
+            value={step.tag}
+            onChange={(e) => onChange({ tag: e.target.value })}
+            placeholder="tag (optional)"
+            className={`w-28 ${selectClass}`}
+          />
 
-      <select
-        value={step.selectionStrategy}
-        onChange={(e) => onChange({ selectionStrategy: e.target.value as EditableStep["selectionStrategy"] })}
-        className={selectClass}
-      >
-        <option value="RANDOM">Random</option>
-        <option value="LEAST_RECENTLY_PLAYED">Least recently played</option>
-        <option value="WEIGHTED_RECENCY">Weighted (favor stale tracks)</option>
-      </select>
+          <select
+            value={step.selectionStrategy}
+            onChange={(e) => onChange({ selectionStrategy: e.target.value as EditableStep["selectionStrategy"] })}
+            className={selectClass}
+          >
+            <option value="RANDOM">Random</option>
+            <option value="LEAST_RECENTLY_PLAYED">Least recently played</option>
+            <option value="WEIGHTED_RECENCY">Weighted (favor stale tracks)</option>
+          </select>
+        </>
+      )}
 
       <button type="button" onClick={onRemove} className={`ml-auto ${rowActionButtonDanger}`}>
         Remove
       </button>
     </li>
+  );
+}
+
+function PodcastStepFields({
+  step,
+  podcasts,
+  onChange,
+}: {
+  step: EditableStep;
+  podcasts: PodcastDTO[];
+  onChange: (patch: Partial<EditableStep>) => void;
+}) {
+  // Active podcasts, plus the currently selected one even when it has been deactivated (the step then just skips).
+  const options = podcasts.filter((p) => p.isActive || p.id === step.podcastId);
+  const selectedMissing = step.podcastId !== null && !podcasts.some((p) => p.id === step.podcastId);
+
+  return (
+    <>
+      <select
+        value={step.podcastId ?? ""}
+        onChange={(e) => onChange({ podcastId: e.target.value || null })}
+        className={`max-w-[14rem] ${selectClass}`}
+        aria-label="Podcast"
+      >
+        <option value="">Choose a podcast…</option>
+        {selectedMissing && <option value={step.podcastId!}>(unknown podcast)</option>}
+        {options.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.title}
+            {p.isActive ? "" : " (inactive)"}
+          </option>
+        ))}
+      </select>
+
+      <select
+        value={step.podcastSelection}
+        onChange={(e) => onChange({ podcastSelection: e.target.value as PodcastEpisodeSelection })}
+        className={selectClass}
+        aria-label="Episode"
+      >
+        {PODCAST_SELECTIONS.map((selection) => (
+          <option key={selection} value={selection}>
+            {PODCAST_SELECTION_LABELS[selection]}
+          </option>
+        ))}
+      </select>
+
+      <label className="flex items-center gap-1.5 text-xs text-slate-600">
+        <input
+          type="checkbox"
+          checked={step.skipIfAlreadyPlayed}
+          onChange={(e) => onChange({ skipIfAlreadyPlayed: e.target.checked })}
+        />
+        Skip if already played
+      </label>
+    </>
   );
 }

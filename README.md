@@ -88,6 +88,17 @@ Wheels, and encoder/stream configuration.
 </tr>
 </table>
 
+**Podcasts** (Library → Podcasts, no screenshot yet): you add a podcast by pasting its RSS feed URL. Each row shows the
+cover, the latest episode, when the feed was last fetched (with the last fetch error, if there was one), the refresh
+interval, an active toggle and a manual refresh. Deleting a podcast is refused while a clock-wheel step, a
+schedule rule or a pending queue item still uses it. Expanding a podcast lists its episodes newest first. You can search them, preview one,
+see its play count, and queue it with "add to queue" or "play next". "Show episodes no longer in the feed" also lists
+episodes the feed has dropped, marked "not in feed". An inactive podcast's queue buttons are disabled. On the
+Dashboard, Quick Add has a Podcast row that queues an active podcast's latest episode, resolved again when it is
+played. The episode picker can queue any specific episode. The clock-wheel step picker and the schedule-rule item
+picker gain a **Podcast** kind: the latest episode, the second latest (newest − 1), a random episode, or (in
+schedule rules only) a fixed episode, each with its own "skip if already played" toggle. See [Podcasts](#podcasts).
+
 ### Monitor
 
 A pill in the control panel's header (left of the encoder badge) lets a manager listen to the station without opening
@@ -140,6 +151,7 @@ elements); browsers without it can only monitor on the system default output.
 - [Prerequisites](#prerequisites)
 - [Getting started (local development)](#getting-started-local-development)
 - [Deployment](#deployment)
+- [Podcasts](#podcasts)
 - [Configuration reference](#configuration-reference)
 - [NATS subject contract](#nats-subject-contract)
 - [Implementation status](#implementation-status)
@@ -162,7 +174,11 @@ elements); browsers without it can only monitor on the system default output.
    global artist/album/song separation rules — falling back to the one required Default wheel for any time no other
    active wheel's slot matches). All three tiers drain from the same underlying queue table, one item after another.
    The result is a signed, time-limited Garage URL the encoder decodes directly via ffmpeg — it never holds storage
-   credentials itself. When the queue is empty, the encoder falls back to real silence (not a filler tone).
+   credentials itself. **Podcast** episodes (RSS feeds the api refreshes on a schedule) are queued the same three ways
+   — a clock-wheel step or schedule-rule item picking the latest / second-latest / a random episode, or a manual add
+   of any episode — and are never stored: the encoder gets a signed URL of the api's guarded stream proxy, which
+   streams the publisher's enclosure (see [Podcasts](#podcasts)). When the queue is empty, the encoder falls back to
+   real silence (not a filler tone).
 3. **Encoding**: the encoder mixes whatever should currently be audible (queue track, jingle overlay, live mic
    overlay, or an external relay) into a single continuous PCM bus behind one look-ahead peak limiter, which a
    persistent ffmpeg process encodes into two HLS variants (low/high bitrate AAC) written to a shared volume. Live mic
@@ -215,8 +231,9 @@ flowchart TB
     API --> Redis
     API -->|"presigned URLs"| Garage
     API <-->|"cmd/control publish, status subscribe"| Nats
+    API -->|"podcast feeds + episode audio (private-network guard on every hop)"| Publishers["Podcast publishers (internet)"]
 
-    Encoder -->|"GET /internal/playback/next"| API
+    Encoder -->|"GET /internal/playback/next, podcast stream proxy"| API
     Encoder <-->|"cmd subscribe, status publish"| Nats
     Encoder -->|"writes HLS segments"| Web
 ```
@@ -225,7 +242,11 @@ Two Docker networks enforce the trust boundary: **`data`** (Postgres, Redis, Gar
 public internet, and only `api`/`encoder` bridge into it. **`edge`** carries only what Caddy needs to reach
 (`webserver`, plus `api`/`encoder`/`nats`, which all also join `edge` for exactly the proxied paths above). Garage in
 particular is never reached by a browser or by the encoder directly — uploads/reads go through the API, and the
-encoder only ever receives a short-lived presigned URL.
+encoder only ever receives a short-lived presigned URL (or, for a podcast episode, a signed URL of the api's own
+stream proxy). The **api** makes outbound internet requests to podcast publishers (feeds, cover images, episode
+audio); every one goes through `apps/api/src/lib/safeFetch.ts`, which refuses private/loopback/link-local addresses
+on every redirect hop unless `PODCAST_ALLOW_PRIVATE_NETWORKS=true`. The encoder never opens a feed-supplied URL
+itself, so a third-party feed can't point it at `http://nats:8222/...` or a LAN host.
 
 ### Components
 
@@ -305,6 +326,13 @@ erDiagram
     ClockWheel ||--o{ ClockWheelStep : contains
     ClockWheel |o--o{ SeparationRule : scopes
 
+    Podcast ||--o{ PodcastEpisode : "lists (feed)"
+    Podcast |o--o{ ClockWheelStep : "rotates (PODCAST step)"
+    Podcast |o--o{ ScheduleRuleItem : "queues (PODCAST item)"
+    PodcastEpisode |o--o{ ScheduledItem : queues
+    PodcastEpisode |o--o{ ScheduleRuleItem : "queues (fixed episode)"
+    PodcastEpisode |o--o{ PlaybackHistoryEntry : plays
+
     User {
         string id PK
         string username UK
@@ -360,6 +388,9 @@ erDiagram
         string songId FK
         string jingleId FK
         string adId FK
+        string podcastEpisodeId FK
+        PodcastEpisodeSelection podcastSelection "null = fixed episode"
+        boolean skipIfAlreadyPlayed
         ScheduledItemStatus status
         string scheduleRuleId FK
         string clockWheelStepId FK
@@ -382,6 +413,10 @@ erDiagram
         string songId FK
         string jingleId FK
         string adId FK
+        string podcastId FK
+        string podcastEpisodeId FK "fixed episode, or"
+        PodcastEpisodeSelection podcastSelection "dynamic"
+        boolean skipIfAlreadyPlayed
     }
 
     ClockWheel {
@@ -408,6 +443,33 @@ erDiagram
         SelectionStrategy selectionStrategy
         string categoryId FK
         string tag
+        string podcastId FK
+        PodcastEpisodeSelection podcastSelection
+        boolean skipIfAlreadyPlayed
+    }
+
+    Podcast {
+        string id PK
+        string feedUrl UK
+        string title
+        string imageKey "Garage copy of the cover"
+        boolean isActive
+        datetime deletedAt "soft delete"
+        int refreshIntervalMinutes
+        datetime lastFetchedAt
+        string lastFetchError
+    }
+
+    PodcastEpisode {
+        string id PK
+        string podcastId FK
+        string guid "UK with podcastId"
+        string title
+        datetime publishedAt
+        string enclosureUrl "never stored in Garage"
+        int durationMs
+        boolean durationEstimated
+        boolean isAvailable "still in the feed"
     }
 
     SeparationRule {
@@ -467,6 +529,7 @@ erDiagram
         string songId FK
         string jingleId FK
         string adId FK
+        string podcastEpisodeId FK
         string externalStreamId FK
         PlaybackSource source
         string clockWheelStepId FK
@@ -758,7 +821,8 @@ Media (songs, jingles, ads, voice tracks, cover art, station logo) lives in an S
   S3 key from `.env`, creates `S3_BUCKET`, grants the key. Re-running it is harmless.
 - The browser never talks to Garage, and neither does Caddy: cover art/audio previews are streamed through
   authenticated api routes, and the encoder only receives presigned GET URLs that name the internal `S3_ENDPOINT`
-  (`http://garage:3900`, region `garage`, path-style), fetched inside the Docker network.
+  (`http://garage:3900`, region `garage`, path-style), fetched inside the Docker network. (Podcast episodes are the
+  one thing on air that is *not* in Garage — only their cover images are copied there; see [Podcasts](#podcasts).)
 - Dev override publishes the S3 API on `127.0.0.1:9000` and the admin API on `127.0.0.1:3903` for host-side tools (there is no web console).
   Inspect with the CLI: `docker compose exec garage /garage status` / `bucket list` / `key list`.
 
@@ -774,6 +838,38 @@ rclone sync minio:spectado-media garage:spectado-media    # remotes: minio (prov
 The DB stores object keys only (`songs/<id>/original-<token>.mp3`, …), so a key-preserving copy needs no DB changes. Once
 satisfied, remove the old volume with `docker volume rm <project>_minio_data`.
 
+## Podcasts
+
+A podcast is an RSS feed added on the control panel's **Podcasts** page. Decisions and trade-offs:
+[ADR-0010](docs/adr/0010-podcast-episodes-are-streamed-directly-from-the-publisher-s-enclosure-url-not.md).
+
+- **Ingest** (`apps/api/src/modules/podcasts/`): the api fetches the feed on create, every
+  `refreshIntervalMinutes` (`scheduler/podcastRefreshScheduler.ts`, conditional GET) and on demand. Episodes are
+  diffed by `<guid>` (an item without one is identified by its enclosure URL, or — when that URL carries a query
+  string, often a per-request tracking token — by the URL path + title + pubDate). An episode that leaves the feed is
+  marked unavailable, not deleted: rotations skip it, but it can still be queued by hand ("Show episodes no longer
+  in the feed"); the newest 1000 such episodes are kept, older unreferenced ones are pruned. Episodes sharing a
+  pubDate are ordered as the feed lists them (their stored dates are nudged 1 ms apart). Only the cover image is
+  copied to Garage; episode audio never is.
+- **Queueing**: a clock-wheel step or schedule-rule item with `mediaKind = PODCAST` picks `LATEST`,
+  `SECOND_LATEST` (newest − 1) or `RANDOM`; a schedule-rule item or a manual add can also name a fixed episode. Each
+  has a **skip if already played** toggle: when the resolved episode has already *aired* (a `PlaybackHistoryEntry`
+  exists), the item is skipped — never replaced by an older episode. A pending row planned for later does not count
+  as aired (the fill engine only uses that for its own plan-time de-dup). Dynamic picks are re-resolved when the
+  encoder claims the row, so "latest" means latest at air time.
+- **On air**: the claim hands the encoder a signed URL of `GET /internal/podcast-episodes/:id/stream` — the api
+  streams the publisher's enclosure through `safeFetch` (private-network guard on every redirect hop), forwards byte
+  ranges, and refuses live streams (`icy-*` headers) and playlists. ffmpeg runs with `-max_redirects 0` and a demuxer
+  whitelist. A podcast plays to its natural EOF (never crossfaded); its duration is only the feed's claim
+  (`itunes:duration`) or an estimate, so now-playing always flags it `durationEstimated` — the dashboard switches to
+  elapsed time past it, and ASAP external streams wait for the episode to end instead of cutting it. Backstops: a
+  stall watchdog (25 s without audio), and `duration + max(10 min, 25 %)` (estimated durations: 3× within
+  90 min–4 h).
+- **Failures**: a stream that never produces audio (publisher 503, DNS failure, refused URL) is skipped at once (a
+  second failure in a row backs off), surfaced as an encoder warning, and reported back
+  (`POST /internal/playback/failed`): its history row is dropped and the queue row marked `SKIPPED`, so skip-if-played
+  rules don't treat it as aired.
+
 ## Configuration reference
 
 Most environment variables are documented in `.env.example`. Compose only forwards the variables it lists per service, so optional
@@ -788,7 +884,9 @@ effect from `.env` unless you add them to the service's `environment:` in `docke
 | `GARAGE_RPC_SECRET`, `GARAGE_ADMIN_TOKEN`                                     | garage, garage-init            | Garage's cluster RPC secret and admin-API bearer token (each `openssl rand -hex 32`); injected as env vars, never written into `garage.toml` |
 | `MUSICBRAINZ_USER_AGENT`                                                      | api                            | Sent on every song metadata search request; MusicBrainz asks for a descriptive value (ideally with a contact URL) instead of an API key                                                    |
 | `API_NATS_PASSWORD` / `ENCODER_NATS_PASSWORD` / `CONTROL_PANEL_NATS_PASSWORD` | nats, api, encoder             | Per-role NATS credentials; permissions enforced server-side in `infra/docker/nats/nats-server.conf.template`                                                                               |
-| `ENCODER_CALLBACK_TOKEN`                                                      | api, encoder                   | Shared secret guarding `GET /internal/playback/next`                                                                                                                                       |
+| `ENCODER_CALLBACK_TOKEN`                                                      | api, encoder                   | Shared secret guarding `GET /internal/playback/next` (and HMAC key of the encoder's signed podcast stream URLs)                                                                            |
+| `PODCAST_ALLOW_PRIVATE_NETWORKS`                                              | api                            | `false` (default): every podcast fetch (feed, cover image, episode audio — on air and in previews) is refused when any hop resolves to a private/loopback/link-local address. `true` only if you subscribe to feeds hosted on your LAN — it also lets a feed reach the stack's internal services |
+| `INTERNAL_API_URL`                                                            | api                            | Optional (default `http://api:3000`): the api's base URL as the encoder reaches it, used in podcast stream URLs. Only change it if you rename the `api` service; not wired through compose |
 | `JWT_SECRET`                                                                  | api                            | Signs the httpOnly access/refresh cookies issued on login                                                                                                                                  |
 | `PUBLIC_BASE_URL`                                                             | api                            | Public origin; drives the NATS-ws URL handed to the control panel and (by its scheme) the auth cookies' `Secure` flag. The SPAs' `env-config.js` is same-origin (`/api`) and no longer uses it |
 | `COOKIE_SECURE`                                                               | api                            | Optional `true`/`false` override for the auth cookies' `Secure` flag (default: follows `PUBLIC_BASE_URL`'s scheme)                                                                          |
@@ -805,7 +903,7 @@ Defined once in `packages/shared-types/src/nats/subjects.ts` and enforced at the
 | Namespace                | Publisher | Subscribers                    | Purpose                                                                                                   |
 | ------------------------ | --------- | ------------------------------ | --------------------------------------------------------------------------------------------------------- |
 | `radio.encoder.cmd.*`    | api       | encoder                        | Commands: advance/skip, set mode, play/stop jingle, start/stop live mic + set music-duck volume, start/stop/cancel external relay |
-| `radio.encoder.status.*` | encoder   | api, control-panel (read-only) | Telemetry: now-playing, queue-advanced, jingle/relay start-stop, `live.state` (live-mic session + music volume, also embedded in the heartbeat), `monitor` (the mix state for the panel's Realtime monitor: primary track/relay/silence, crossfade, jingle overlay, mic flag + music volume; sent on every change and again on every heartbeat tick; the api also caches the latest one for `GET /status/monitor`), errors, heartbeat, command acks |
+| `radio.encoder.status.*` | encoder   | api, control-panel (read-only) | Telemetry: now-playing (`durationEstimated: true` = no reliable end — every podcast episode, which plays to its natural EOF), queue-advanced, jingle/relay start-stop, `live.state` (live-mic session + music volume, also embedded in the heartbeat), `monitor` (the mix state for the panel's Realtime monitor: primary track/relay/silence, crossfade, jingle overlay, mic flag + music volume; sent on every change and again on every heartbeat tick; the api also caches the latest one for `GET /status/monitor`), errors, heartbeat, command acks |
 | `radio.control.*`        | api       | control-panel (read-only)      | API-originated broadcasts not sourced from the encoder: mode confirmation, queue-updated signal, alerts   |
 
 The control panel's browser NATS credential is **subscribe-only** across the board — every command flows
@@ -1257,6 +1355,15 @@ The project started as an infrastructure-first scaffold; every feature below has
     errors (a `master.m3u8` 404 during an encoder restart used to leave it "reconnecting…" forever). The generated
     `env-config.js` uses a same-origin `/api` base, so the SPAs work from any hostname the site is reached by.
 
+- **Podcasts** ([ADR-0010](docs/adr/0010-podcast-episodes-are-streamed-directly-from-the-publisher-s-enclosure-url-not.md)) — RSS feeds with scheduled refresh, latest / second-latest / random / fixed
+  episodes in clock-wheel steps, schedule rules and the manual queue, per-item skip-if-already-played, on-air
+  streaming through the api's guarded proxy (nothing cached), preview + Realtime monitor through the same proxy, and
+  a failed stream reported back so it doesn't count as aired. Verified end to end on the running stack over the API
+  (feed add/refresh/delete, manual and play-next adds, clock-wheel LATEST/SECOND_LATEST/RANDOM steps, schedule
+  rules with skip-if-played, a 404 enclosure falling through in under 0.5 s). Not yet click-tested in a browser:
+  the Podcasts page, the pickers and the "not in feed" toggle are covered by unit tests and API checks only. See
+  [Podcasts](#podcasts).
+
 **Stubbed:** nothing, as of this pass — see the **Live Mic** and **Voice Track** entries above.
 
 ## Troubleshooting
@@ -1588,6 +1695,44 @@ tokens minted before that are rejected. Log in again.
 **A weekly/interval rule or clock-wheel slot fires at the "wrong" hour.** Those times are UTC wall-clock (labeled
 "UTC" in the editors); a ONE_TIME date/time, by contrast, is entered in your browser's local time. There's no station
 timezone setting yet — enter UTC.
+
+**Adding a podcast feed returns `422 feed URL points to a private/internal address`.** This is the SSRF guard
+(`apps/api/src/lib/safeFetch.ts`). It refuses any feed, cover image or episode URL that resolves to a private,
+loopback or link-local address on any redirect hop, including the stack's own services (`postgres`, `nats`, …) and
+`169.254.169.254`. If the feed really is hosted on your LAN, set `PODCAST_ALLOW_PRIVATE_NETWORKS=true` for the api and
+recreate it (`docker compose up -d --no-deps api`). A plain restart doesn't re-read `.env`. Keep in mind that this
+also lets any feed reach the internal services.
+
+**A podcast "latest" step or rule never airs, or "Play latest" returns `422 no episode matches (… already aired)`.**
+That is "skip if already played" working as intended. Once the newest episode has aired, a LATEST (or SECOND_LATEST)
+pick with the toggle on is skipped. It never falls back to an older episode. A schedule rule logs "item skipped" and
+the encoder gets no advance. Turn the toggle off to replay, or use RANDOM, which with the toggle on only picks
+unplayed episodes. A row that is only *planned* in the queue doesn't count as aired, and neither does an episode
+whose stream failed before any audio. The encoder reports that failure (`POST /internal/playback/failed`), the api
+drops the history row and marks the queue row `SKIPPED`.
+
+**A podcast episode was skipped right away and the encoder logged an error.** The publisher's URL failed (404/503,
+DNS, a live stream or a playlist, or an address the guard refused). The api's stream proxy returns 502, ffmpeg ends
+within a fraction of a second and the next item starts. Check `docker compose logs api` for the `UnsafeUrlError` or
+the upstream status. Nothing is cached, so on-air playback depends on the publisher's CDN (ADR-0010).
+
+**The dashboard shows a podcast running past its end / "durationEstimated" is true although the feed has
+`itunes:duration`.** This is by design. A podcast always plays to its natural end of file, and its duration is only
+the feed's claim, so every podcast is flagged `durationEstimated`. The dashboard and the Realtime monitor treat it as
+open-ended, and an ASAP external stream waits for it (the relay starts at the end of the item *after* the podcast).
+The backstop ends an episode that overruns by `max(10 min, 25 %)`, or after 3× the estimate (90 min to 4 h) when the
+feed gave no duration.
+
+**Queue "planned" times or wheel-slot boundaries are off by up to one podcast episode.** The rotation fill starts its
+plan at *now* plus the pending queue. It does not count the remaining time of the item on air. This is older
+behaviour, not new with podcasts, but a 30-60-minute episode makes it visible. The rows still air in order, only
+their planned start times are early.
+
+**Adding or queueing a podcast returns `400 podcast is not active`, or a planned podcast row turns `SKIPPED`.** The
+podcast was deactivated. Manual adds and schedule rules are refused, and pending rotation rows are skipped when the
+encoder claims them. Deleting a podcast returns `409` while a clock-wheel step, a schedule rule or a pending queue item
+still uses it. Delete is a soft delete, so history keeps its rows, and adding the same feed URL again restores it with
+the same id.
 
 ## Releases
 

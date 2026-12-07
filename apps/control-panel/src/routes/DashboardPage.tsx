@@ -29,6 +29,7 @@ import { ProgressBar } from "../components/ProgressBar";
 import { MediaKindBadge } from "../components/MediaKindBadge";
 import { QuickAddSection } from "../components/QuickAddSection";
 import { ScheduledTag } from "../components/ScheduledTag";
+import { PodcastSelectionChip } from "../components/PodcastChip";
 
 const NOW_PLAYING_KEY = ["now-playing"];
 const QUEUE_KEY = ["queue"];
@@ -243,17 +244,33 @@ function NowPlayingSection({
               {nowPlaying.album ? ` · ${nowPlaying.album}` : ""}
             </div>
             {countdown && (
-              <div className="mt-2 flex items-center gap-2">
-                <div className="flex-1">
-                  <ProgressBar progress={countdown.progress} />
-                </div>
-                <span className="shrink-0 text-xs tabular-nums text-slate-500">-{formatDuration(countdown.remainingMs)}</span>
-              </div>
+              <NowPlayingProgress countdown={countdown} estimated={nowPlaying.durationEstimated ?? false} />
             )}
           </div>
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * Progress bar + remaining time. With an estimated duration (a podcast episode without itunes:duration, which plays
+ * to its real end) the countdown gets a "≈", and once the estimate has run out it shows the elapsed time over an
+ * indeterminate bar instead of sitting at -0:00.
+ */
+function NowPlayingProgress({ countdown, estimated }: { countdown: NonNullable<ReturnType<typeof useCountdown>>; estimated: boolean }) {
+  const overrun = estimated && countdown.remainingMs <= 0;
+  return (
+    <div className="mt-2 flex items-center gap-2">
+      <div className="flex-1">
+        <ProgressBar progress={countdown.progress} indeterminate={overrun} />
+      </div>
+      <span className="shrink-0 text-xs tabular-nums text-slate-500">
+        {overrun
+          ? `${formatDuration(countdown.elapsedMs)} elapsed`
+          : `${estimated ? "≈ " : ""}-${formatDuration(countdown.remainingMs)}`}
+      </span>
+    </div>
   );
 }
 
@@ -276,6 +293,7 @@ function upNextRowContent(row: UpNextDisplayEntry, timeFormat: ReturnType<typeof
           {row.entry.artist && <span className="truncate text-slate-400">— {row.entry.artist}</span>}
           {row.entry.scheduleRuleName && <ScheduledTag label="Scheduled" />}
           {row.entry.clockWheelName && <ScheduledTag label="Rotation" />}
+          {row.entry.podcastSelection && <PodcastSelectionChip selection={row.entry.podcastSelection} />}
           <span className="ml-auto shrink-0">
             <MediaKindBadge kind={row.entry.mediaKind} />
           </span>

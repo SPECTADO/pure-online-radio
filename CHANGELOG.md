@@ -7,6 +7,19 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+### Added
+
+- **Podcasts as a playable source** (ADR-0010). Add an RSS feed on the new Podcasts page; the api refreshes it on a
+  schedule. Episodes can be queued:
+  - by clock-wheel steps and schedule-rule items: the latest, the second-latest (newest − 1) or a random episode;
+  - by hand: "Queue latest" / "Play latest next", or any episode from the list (including ones no longer in the
+    feed), and a fixed episode in a schedule rule.
+  - Each rule/step/item has a "skip if already played" toggle: an episode that has already aired is skipped, never
+    replaced by an older one.
+- Episode audio is not stored: it is streamed on air through the api's stream proxy, which applies the
+  private-network guard to every redirect hop. New optional variables `PODCAST_ALLOW_PRIVATE_NETWORKS` (default
+  `false`) and `INTERNAL_API_URL` (default `http://api:3000`).
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

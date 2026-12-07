@@ -5,6 +5,8 @@ export interface Countdown {
   remainingMs: number;
   /** 0..1 fraction of `durationMs` elapsed. */
   progress: number;
+  /** Milliseconds since `startedAt` (not clamped to `durationMs`) -- for items whose duration is only an estimate. */
+  elapsedMs: number;
 }
 
 /** Live mm:ss-to-end + progress for anything with a `startedAt`/`durationMs`
@@ -22,6 +24,7 @@ export function useCountdown(startedAt: string | null, durationMs: number | null
 
   const elapsed = Date.now() - new Date(startedAt).getTime();
   return {
+    elapsedMs: Math.max(0, elapsed),
     remainingMs: Math.max(0, durationMs - elapsed),
     progress: Math.min(1, Math.max(0, elapsed / durationMs)),
   };

@@ -22,6 +22,27 @@ const SAFETY_MARGIN_MS = 5000;
 const FETCH_FAILURE_RETRY_MS = 5000;
 /** Ceiling for the exponential backoff after consecutive failed decodes (see QueueSource's "ended"). */
 const MAX_DECODE_FAILURE_BACKOFF_MS = 60_000;
+/** setTimeout's ceiling (~24.8 days); a longer delay overflows and fires immediately. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
+/** Backstop bounds for an estimated podcast duration (see podcastBackstopMs). */
+const ESTIMATED_PODCAST_BACKSTOP_MIN_MS = 90 * 60_000;
+const ESTIMATED_PODCAST_BACKSTOP_MAX_MS = 4 * 3_600_000;
+
+/** Last-resort backstop for PODCAST items (the real end is EOF; hangs are caught by QueueSource's stall
+ * watchdog). Generous because dynamic ad insertion makes real lengths differ from itunes:duration, and an
+ * estimated duration (no itunes:duration) can be far off in either direction -- but still bounded relative
+ * to it: 3x the estimate within [90 min, 4 h], so an "episode" that never reaches EOF (a live stream URL
+ * the stream proxy didn't recognise) can't hold the air for half a day. */
+export function podcastBackstopMs(directive: TrackDirectiveDTO): number {
+  const ms = directive.durationEstimated
+    ? Math.min(
+        ESTIMATED_PODCAST_BACKSTOP_MAX_MS,
+        Math.max(ESTIMATED_PODCAST_BACKSTOP_MIN_MS, 3 * directive.durationMs),
+      )
+    : directive.durationMs + Math.max(10 * 60_000, Math.round(directive.durationMs * 0.25));
+  return Math.min(ms, MAX_TIMER_DELAY_MS);
+}
 
 /** "auto" = boot / a source's natural end / a silence-retry or backstop timer; "mixout" = a song's
  * own proactive crossfade trigger at its mixOutPointMs (it's still audible -- see runAdvance). */
@@ -94,6 +115,11 @@ export class QueueController {
    * fetching again -- never dropped, or the item would be lost while recorded as played. */
   private deferredDirective: TrackDirectiveDTO | null = null;
   private consecutiveDecodeFailures = 0;
+  /** A failed PODCAST stream skips straight to the next item once (a dead publisher URL must not cause
+   * dead air); a further failure before any audio plays falls back to the normal backoff, so a station
+   * whose network is down doesn't burn through -- and record as played -- the whole queue in seconds.
+   * Reset together with consecutiveDecodeFailures on the next decoded audio. */
+  private immediateFailureSkipUsed = false;
 
   constructor(
     private readonly mixer: Mixer,
@@ -242,7 +268,7 @@ export class QueueController {
       (this.activeSource !== null || this.pendingTransition !== null);
 
     if (outgoingStillPlaying && !crossfadable) {
-      // Song -> jingle/ad/voice track/silence: no crossfade, and a hard cut
+      // Song -> jingle/ad/voice track/podcast/silence: no crossfade, and a hard cut
       // here would chop the song's last mix-out window. Let it play out; its
       // "ended" (or this backstop, for a hung decode) mounts what was fetched.
       if (directive?.type === "track") this.deferredDirective = directive;
@@ -379,12 +405,32 @@ export class QueueController {
     this.activeDirective = directive;
     source.once("audio", () => {
       this.consecutiveDecodeFailures = 0;
+      this.immediateFailureSkipUsed = false;
     });
+    const isPodcast = directive.mediaKind === "PODCAST";
     source.once("ended", (failed: boolean) => {
       if (this.activeSource !== source) return;
       if (!failed) {
+        if (isPodcast && source.stalled) {
+          this.reportPodcastProblem(`podcast episode "${directive.title}" stalled and was cut`);
+        }
         void this.beginCrossfade("auto", source);
         return;
+      }
+      if (isPodcast) {
+        this.reportPodcastProblem(`podcast episode "${directive.title}" could not be streamed`);
+        // It never aired: let the api drop the claim's history row, or skip-if-already-played rules
+        // would treat the episode as played forever (best-effort, never blocks the advance).
+        if (directive.scheduledItemId) void this.apiClient.reportPlaybackFailed(directive.scheduledItemId);
+        if (this.consecutiveDecodeFailures === 0 && !this.immediateFailureSkipUsed) {
+          this.immediateFailureSkipUsed = true;
+          this.logger.warn(
+            { mediaId: directive.mediaId, url: directive.url, stalled: source.stalled },
+            "podcast episode could not be streamed -- advancing to the next item immediately",
+          );
+          void this.beginCrossfade("auto", source);
+          return;
+        }
       }
       // Decode never worked (storage down, 403/404 URL, corrupt file). Advancing
       // straight away would claim -- and record as played -- the whole queue in
@@ -417,7 +463,11 @@ export class QueueController {
       album: null,
       coverArtUrl: directive.coverArtUrl,
       startedAt: ts,
+      // PODCAST: the feed's claim or an estimate, never the real end (EOF) -- so now-playing always flags
+      // it durationEstimated: the dashboard shows "≈" and switches to elapsed time past it, and the api's
+      // ASAP external streams wait for the item to change instead of cutting the episode.
       durationMs: onAirMs > 0 ? onAirMs : directive.durationMs,
+      durationEstimated: isPodcast || (directive.durationEstimated ?? false),
       mode: this.mode,
     });
     this.statusPublisher.publishQueueAdvanced({
@@ -437,10 +487,25 @@ export class QueueController {
       // play out instead of cutting its tail.
       this.scheduleAdvance(Math.max(0, directive.mixOutPointMs - directive.mixInPointMs), "mixout");
     } else {
-      // Non-song primary items (jingle/ad) are unchanged: driven by their
-      // own "ended" event above, with this fixed margin only as a
-      // hung-decode backstop.
-      this.scheduleAdvance(directive.durationMs + SAFETY_MARGIN_MS, "auto");
+      // Non-song primary items (jingle/ad/voice track/podcast) are driven by
+      // their own "ended" event above (a podcast never crossfades -- it ends
+      // at its natural EOF), with this timer only as a hung-decode backstop.
+      // A podcast's duration is only the feed's claim (or an estimate), so its
+      // backstop is far more generous -- QueueSource's stall watchdog is what
+      // actually catches a hung remote stream.
+      this.scheduleAdvance(
+        isPodcast ? podcastBackstopMs(directive) : directive.durationMs + SAFETY_MARGIN_MS,
+        "auto",
+      );
+    }
+  }
+
+  /** Surfaces a podcast streaming problem on radio.encoder.status.error. Never throws into the advance path. */
+  private reportPodcastProblem(message: string): void {
+    try {
+      this.statusPublisher.publishError("queue", message, "warning", true);
+    } catch (err) {
+      this.logger.warn({ err, message }, "failed to publish podcast error status");
     }
   }
 

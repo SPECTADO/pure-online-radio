@@ -4,7 +4,10 @@ import type { JingleDTO, MediaKind, SongDTO, VoiceTrackDTO } from "@spectado/sha
 import { apiClient } from "../lib/apiClient";
 import { useAddToQueue } from "../lib/useAddToQueue";
 import { formatDuration } from "../lib/format";
+import { usePodcasts } from "../lib/podcasts";
+import { rowActionButton } from "../lib/buttonStyles";
 import { MediaKindBadge } from "./MediaKindBadge";
+import { PodcastEpisodePickerModal } from "./PodcastEpisodePickerModal";
 
 const JINGLES_KEY = ["library", "jingles"];
 const VOICE_TRACKS_KEY = ["library", "voice-tracks"];
@@ -74,6 +77,8 @@ export function QuickAddSection() {
         className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500"
       />
 
+      <PodcastQuickAdd />
+
       {search.trim() !== "" && (
         <div className="mt-3 divide-y divide-slate-100 overflow-hidden rounded-md border border-slate-100">
           {results.length === 0 && (
@@ -124,5 +129,71 @@ export function QuickAddSection() {
         </div>
       )}
     </section>
+  );
+}
+
+/** "Podcast" row: queue the latest episode of an active podcast (re-resolved at play time, so an episode published
+ * meanwhile wins) or open the episode picker. Hidden when there are no active podcasts. */
+function PodcastQuickAdd() {
+  const addToQueue = useAddToQueue();
+  const podcastsQuery = usePodcasts();
+  const activePodcasts = useMemo(() => (podcastsQuery.data ?? []).filter((p) => p.isActive), [podcastsQuery.data]);
+  const [selectedId, setSelectedId] = useState("");
+  const [showPicker, setShowPicker] = useState(false);
+
+  if (activePodcasts.length === 0) return null;
+
+  const podcast = activePodcasts.find((p) => p.id === selectedId) ?? activePodcasts[0]!;
+  const hasEpisodes = podcast.episodeCount > 0;
+
+  function queueLatest(playNext: boolean) {
+    addToQueue.mutate({
+      mediaKind: "PODCAST",
+      mediaId: podcast.id,
+      podcastSelection: "LATEST",
+      title: podcast.latestEpisode?.title ?? `${podcast.title} (latest)`,
+      playNext,
+    });
+  }
+
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      <MediaKindBadge kind="PODCAST" />
+      <select
+        value={podcast.id}
+        onChange={(e) => setSelectedId(e.target.value)}
+        aria-label="Podcast"
+        className="min-w-0 flex-1 rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500"
+      >
+        {activePodcasts.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.title}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        disabled={!hasEpisodes || addToQueue.isPending}
+        onClick={() => queueLatest(false)}
+        className={rowActionButton}
+        title={podcast.latestEpisode ? `Latest: ${podcast.latestEpisode.title}` : undefined}
+      >
+        Queue latest
+      </button>
+      <button
+        type="button"
+        disabled={!hasEpisodes || addToQueue.isPending}
+        onClick={() => queueLatest(true)}
+        className={rowActionButton}
+      >
+        Play latest next
+      </button>
+      <button type="button" disabled={!hasEpisodes} onClick={() => setShowPicker(true)} className={rowActionButton}>
+        Pick episode…
+      </button>
+      {showPicker && (
+        <PodcastEpisodePickerModal podcastId={podcast.id} mode="queue" onClose={() => setShowPicker(false)} />
+      )}
+    </div>
   );
 }

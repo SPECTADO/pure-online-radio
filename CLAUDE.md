@@ -16,7 +16,9 @@ made, but superseded by README.md wherever the two disagree.
 
 The project began as a deliberately scoped "scaffold only" pass (infrastructure first: Docker networking, NATS auth,
 the HLS pipeline, the DB schema), and the station-management features have since been implemented on top of it —
-queue resolution, library upload, clock wheels/scheduling, jingle/mic/relay mixing, and the live mic.
+queue resolution, library upload, clock wheels/scheduling, jingle/mic/relay mixing, the live mic, and podcasts (RSS
+episodes queued by rotation rules or by hand, streamed on air through the api's private-network-guarded proxy --
+never cached; see README "Podcasts" and ADR-0010).
 
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)

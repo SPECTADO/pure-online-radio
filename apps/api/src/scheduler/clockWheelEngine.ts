@@ -1,6 +1,7 @@
 import { Prisma, prisma, type MediaKind, type SelectionStrategy } from "@spectado/database";
 import { logger } from "../logger.js";
 import { isSlotActiveAt } from "../lib/clockWheelSlot.js";
+import { resolvePodcastEpisode } from "../lib/podcastEpisodeSelection.js";
 import { ensureStationSettings } from "../modules/settings/stationSettings.js";
 import { MAX_CLOCK_WHEEL_FILL_ITEMS_PER_TICK } from "./constants.js";
 
@@ -8,14 +9,17 @@ const wheelInclude = { slots: true, steps: true } satisfies Prisma.ClockWheelInc
 type WheelWithRelations = Prisma.ClockWheelGetPayload<{ include: typeof wheelInclude }>;
 type Step = WheelWithRelations["steps"][number];
 
-const PLAYBACK_MEDIA_KIND: Record<MediaKind, "SONG" | "JINGLE" | "AD" | "VOICE_TRACK"> = {
+const PLAYBACK_MEDIA_KIND: Record<MediaKind, "SONG" | "JINGLE" | "AD" | "VOICE_TRACK" | "PODCAST"> = {
   SONG: "SONG",
   JINGLE: "JINGLE",
   AD: "AD",
   // Never actually produced for a clock-wheel step (the step-create UI only ever offers
-  // SONG/JINGLE/AD -- see ClockWheelStepPicker.tsx), but MediaKind is a shared enum so this
-  // Record must stay exhaustive over all 4 values to type-check.
+  // SONG/JINGLE/AD/PODCAST -- see ClockWheelStepPicker.tsx), but MediaKind is a shared enum so this
+  // Record must stay exhaustive over all values to type-check.
   VOICE_TRACK: "VOICE_TRACK",
+  // PODCAST steps never reach the separation/strategy lookups that use this map (they go through
+  // pickPodcastEpisodeForStep), but the Record must stay exhaustive.
+  PODCAST: "PODCAST",
 };
 
 /** First active, non-default wheel with a slot matching `at`, else the default wheel
@@ -287,11 +291,28 @@ async function pickMediaForStep(step: Step, expectedStart: Date): Promise<Picked
   return { mediaKind: step.mediaKind, id: picked.id, durationMs: media.durationMs };
 }
 
+/** A PODCAST step: LATEST / SECOND_LATEST / RANDOM over the podcast's available episodes (ADR-0010).
+ * Separation rules and SelectionStrategy don't apply. With skipIfAlreadyPlayed, an episode that has
+ * aired -- or is already planned in a PENDING queue row -- makes the step a miss (no fallback to an
+ * older episode). The episode is re-resolved at claim time anyway (internal.routes.ts), so this pick
+ * mainly drives the planned timeline and what "Up next" shows. */
+async function pickPodcastEpisodeForStep(step: Step): Promise<PickedMedia | null> {
+  if (!step.podcastId || !step.podcastSelection) return null;
+  const episode = await resolvePodcastEpisode(prisma, {
+    podcastId: step.podcastId,
+    selection: step.podcastSelection,
+    skipIfAlreadyPlayed: step.skipIfAlreadyPlayed,
+    countPendingAsPlayed: step.skipIfAlreadyPlayed,
+  });
+  return episode ? { mediaKind: "PODCAST", id: episode.id, durationMs: episode.durationMs } : null;
+}
+
 const timelineItemInclude = {
   song: { select: { durationMs: true } },
   jingle: { select: { durationMs: true } },
   ad: { select: { durationMs: true } },
   voiceTrack: { select: { durationMs: true } },
+  podcastEpisode: { select: { durationMs: true } },
 } satisfies Prisma.ScheduledItemInclude;
 
 /** Walks the already-PENDING timeline in the same 3-tier claim-priority order as
@@ -320,7 +341,7 @@ async function computeQueuedAhead(now: Date): Promise<{ coveredMs: number; curso
   let coveredMs = 0;
   let lastPosition = 0;
   for (const item of [...due, ...manual, ...wheelItems]) {
-    const media = item.song ?? item.jingle ?? item.ad ?? item.voiceTrack;
+    const media = item.song ?? item.jingle ?? item.ad ?? item.voiceTrack ?? item.podcastEpisode;
     coveredMs += media?.durationMs ?? 0;
     lastPosition = Math.max(lastPosition, item.position);
   }
@@ -369,11 +390,14 @@ export async function evaluateClockWheelFill(now: Date): Promise<void> {
     // (wheels is fetched once per tick); persisted alongside the new row below.
     wheel.rotationCursor += 1;
 
-    const picked = await pickMediaForStep(step, cursor);
+    const picked =
+      step.mediaKind === "PODCAST" ? await pickPodcastEpisodeForStep(step) : await pickMediaForStep(step, cursor);
     if (!picked) {
       logger.debug(
         { wheelId: wheel.id, stepId: step.id, mediaKind: step.mediaKind },
-        "clock-wheel step has no eligible media -- skipping this rotation slot",
+        step.mediaKind === "PODCAST"
+          ? "podcast step skipped (already played / no episode / podcast inactive) -- skipping this rotation slot"
+          : "clock-wheel step has no eligible media -- skipping this rotation slot",
       );
       await prisma.clockWheel.update({ where: { id: wheel.id }, data: { rotationCursor: wheel.rotationCursor } });
       // The cursor/coverage don't move on a miss, so a wheel where *no* step has eligible media
@@ -400,6 +424,9 @@ export async function evaluateClockWheelFill(now: Date): Promise<void> {
           songId: picked.mediaKind === "SONG" ? picked.id : undefined,
           jingleId: picked.mediaKind === "JINGLE" ? picked.id : undefined,
           adId: picked.mediaKind === "AD" ? picked.id : undefined,
+          podcastEpisodeId: picked.mediaKind === "PODCAST" ? picked.id : undefined,
+          podcastSelection: step.mediaKind === "PODCAST" ? step.podcastSelection : undefined,
+          skipIfAlreadyPlayed: step.mediaKind === "PODCAST" ? step.skipIfAlreadyPlayed : false,
           status: "PENDING",
           clockWheelStepId: step.id,
           createdById: null,

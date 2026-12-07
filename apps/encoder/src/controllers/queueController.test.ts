@@ -11,9 +11,12 @@ import {
 import { silentLogger } from "../__tests__/helpers.js";
 
 /** Decode sources spawn ffmpeg -- replaced by inert emitters that remember how they were started. */
-const created = vi.hoisted(() => ({ queue: [] as (EventEmitter & { directive: { mediaId: string }; startOffsetMs: number })[] }));
+const created = vi.hoisted(() => ({
+  queue: [] as (EventEmitter & { directive: { mediaId: string }; startOffsetMs: number; stalled: boolean })[],
+}));
 vi.mock("../sources/queueSource.js", () => ({
   QueueSource: class extends EventEmitter {
+    stalled = false;
     constructor(
       readonly directive: { mediaId: string },
       _logger: unknown,
@@ -37,7 +40,7 @@ vi.mock("../sources/relaySource.js", () => ({
   },
 }));
 
-const { QueueController } = await import("./queueController.js");
+const { QueueController, podcastBackstopMs } = await import("./queueController.js");
 const { RelayController } = await import("./relayController.js");
 const { MonitorStateTracker } = await import("../nats/monitorState.js");
 
@@ -65,12 +68,16 @@ function setup(directives: (PlaybackDirectiveDTO | null)[]) {
   const monitor: MonitorState[] = [];
   const nowPlaying: NowPlayingStatus[] = [];
   const mixer = { setPrimarySource: vi.fn() };
-  const apiClient = { fetchNextDirective: vi.fn(async () => directives.shift() ?? null) };
+  const apiClient = {
+    fetchNextDirective: vi.fn(async () => directives.shift() ?? null),
+    reportPlaybackFailed: vi.fn(async () => undefined),
+  };
   const statusPublisher = {
     publishNowPlaying: (s: NowPlayingStatus) => nowPlaying.push(s),
     publishQueueAdvanced: vi.fn(),
     publishRelayStarted: vi.fn(),
     publishRelayEnded: vi.fn(),
+    publishError: vi.fn(),
   };
   const logger = silentLogger();
   const tracker = new MonitorStateTracker({
@@ -80,7 +87,7 @@ function setup(directives: (PlaybackDirectiveDTO | null)[]) {
   });
   const queue = new QueueController(mixer as never, apiClient as never, statusPublisher as never, tracker, logger);
   const relay = new RelayController(mixer as never, queue, statusPublisher as never, tracker, logger);
-  return { queue, relay, monitor, nowPlaying, apiClient, last: () => monitor.at(-1)! };
+  return { queue, relay, monitor, nowPlaying, apiClient, statusPublisher, last: () => monitor.at(-1)! };
 }
 
 function primaryTrack(state: MonitorState) {
@@ -214,5 +221,151 @@ describe("QueueController -> monitor state", () => {
     expect(seqs.length).toBeGreaterThan(2);
     expect(seqs).toEqual([...seqs].sort((x, y) => x - y));
     expect(new Set(seqs).size).toBe(seqs.length);
+  });
+});
+
+function podcast(mediaId: string, overrides: Partial<TrackDirectiveDTO> = {}): TrackDirectiveDTO {
+  return song(mediaId, {
+    mediaKind: "PODCAST",
+    title: `Episode ${mediaId}`,
+    url: "https://cdn.example/ep.mp3",
+    durationMs: 3_600_000,
+    mixInPointMs: null,
+    mixInDurationMs: null,
+    mixOutPointMs: null,
+    mixOutDurationMs: null,
+    ...overrides,
+  });
+}
+
+describe("QueueController -> podcasts", () => {
+  it("podcastBackstopMs: estimated -> 3x within [90 min, 4 h]; known 1 h -> 1 h + 15 min; short -> +10 min floor", () => {
+    // 30 min fallback estimate (a live-stream URL looks like this) -> 90 min, not half a day.
+    expect(podcastBackstopMs(podcast("e", { durationEstimated: true, durationMs: 1_800_000 }))).toBe(90 * 60_000);
+    expect(podcastBackstopMs(podcast("e", { durationEstimated: true }))).toBe(3 * 3_600_000);
+    expect(podcastBackstopMs(podcast("e", { durationEstimated: true, durationMs: 3 * 3_600_000 }))).toBe(4 * 3_600_000);
+    expect(podcastBackstopMs(podcast("e"))).toBe(3_600_000 + 900_000);
+    expect(podcastBackstopMs(podcast("e", { durationMs: 60_000 }))).toBe(60_000 + 600_000);
+  });
+
+  it("a podcast is not cut at durationMs + 5 s -- only by its own end or the generous backstop", async () => {
+    const { queue, apiClient } = setup([podcast("p", { durationMs: 60_000 }), song("next")]);
+    queue.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(apiClient.fetchNextDirective).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(apiClient.fetchNextDirective).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(600_000 - 5_000);
+    expect(apiClient.fetchNextDirective).toHaveBeenCalledTimes(2);
+  });
+
+  it("natural EOF advances immediately (hard cut, no crossfade into the next song)", async () => {
+    const { queue, apiClient, last, statusPublisher } = setup([podcast("p"), song("next")]);
+    queue.start();
+    await vi.advanceTimersByTimeAsync(0);
+    created.queue[0]!.emit("audio");
+    created.queue[0]!.emit("ended", false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(apiClient.fetchNextDirective).toHaveBeenCalledTimes(2);
+    expect(primaryTrack(last())).toMatchObject({ track: { mediaId: "next", fadeInMs: 0 }, outgoing: null });
+    expect(statusPublisher.publishError).not.toHaveBeenCalled();
+  });
+
+  it("first failed stream advances immediately and publishes an error; a second failure in a row backs off 5 s", async () => {
+    const { queue, apiClient, statusPublisher, last } = setup([podcast("p1"), podcast("p2"), song("next")]);
+    queue.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    created.queue[0]!.emit("ended", true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(apiClient.fetchNextDirective).toHaveBeenCalledTimes(2);
+    expect(primaryTrack(last()).track.mediaId).toBe("p2");
+    expect(statusPublisher.publishError).toHaveBeenCalledWith(
+      "queue",
+      'podcast episode "Episode p1" could not be streamed',
+      "warning",
+      true,
+    );
+
+    created.queue[1]!.emit("ended", true);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(apiClient.fetchNextDirective).toHaveBeenCalledTimes(2);
+    expect(statusPublisher.publishError).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(apiClient.fetchNextDirective).toHaveBeenCalledTimes(3);
+    expect(primaryTrack(last()).track.mediaId).toBe("next");
+  });
+
+  it("a failed stream is reported to the api (so it isn't counted as aired); a played one is not", async () => {
+    const { queue, apiClient } = setup([
+      podcast("p1", { scheduledItemId: "row1" }),
+      podcast("p2", { scheduledItemId: "row2" }),
+      song("next"),
+    ]);
+    queue.start();
+    await vi.advanceTimersByTimeAsync(0);
+    created.queue[0]!.emit("ended", true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(apiClient.reportPlaybackFailed).toHaveBeenCalledWith("row1");
+    created.queue[1]!.emit("audio");
+    created.queue[1]!.emit("ended", false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(apiClient.reportPlaybackFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it("audio from any item re-arms the immediate skip", async () => {
+    const { queue, apiClient } = setup([podcast("p1"), song("s"), podcast("p2"), song("next")]);
+    queue.start();
+    await vi.advanceTimersByTimeAsync(0);
+    created.queue[0]!.emit("ended", true); // immediate -> s
+    await vi.advanceTimersByTimeAsync(0);
+    created.queue[1]!.emit("audio");
+    await queue.handleAdvance({ commandId: "s1", reason: "skip", requestedBy: null }); // -> p2
+    expect(apiClient.fetchNextDirective).toHaveBeenCalledTimes(3);
+    created.queue[2]!.emit("ended", true); // immediate again
+    await vi.advanceTimersByTimeAsync(0);
+    expect(apiClient.fetchNextDirective).toHaveBeenCalledTimes(4);
+  });
+
+  it("a mid-episode stall (ended, not failed) reports the cut and advances normally", async () => {
+    const { queue, apiClient, statusPublisher } = setup([podcast("p"), song("next")]);
+    queue.start();
+    await vi.advanceTimersByTimeAsync(0);
+    created.queue[0]!.emit("audio");
+    created.queue[0]!.stalled = true;
+    created.queue[0]!.emit("ended", false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(apiClient.fetchNextDirective).toHaveBeenCalledTimes(2);
+    expect(statusPublisher.publishError).toHaveBeenCalledWith(
+      "queue",
+      'podcast episode "Episode p" stalled and was cut',
+      "warning",
+      true,
+    );
+  });
+
+  it("now-playing flags every podcast durationEstimated (no reliable end); the monitor keeps the feed's flag", async () => {
+    const { queue, nowPlaying, last } = setup([podcast("p", { durationMs: 2_700_000 })]);
+    queue.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(nowPlaying.at(-1)).toMatchObject({ trackId: "p", durationMs: 2_700_000, durationEstimated: true });
+    expect(primaryTrack(last()).track).toMatchObject({ mediaKind: "PODCAST" });
+    expect(primaryTrack(last()).track).not.toHaveProperty("durationEstimated");
+  });
+
+  it("now-playing and the monitor carry durationEstimated for an estimated episode", async () => {
+    const { queue, nowPlaying, last } = setup([podcast("p", { durationEstimated: true, durationMs: 1_800_000 })]);
+    queue.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(nowPlaying.at(-1)).toMatchObject({ type: "track", trackId: "p", durationMs: 1_800_000, durationEstimated: true });
+    expect(primaryTrack(last()).track).toMatchObject({ mediaKind: "PODCAST", fileDurationMs: 1_800_000, durationEstimated: true, startOffsetMs: 0 });
+  });
+
+  it("songs report durationEstimated false and the monitor omits it", async () => {
+    const { queue, nowPlaying, last } = setup([song("a")]);
+    queue.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(nowPlaying.at(-1)!.durationEstimated).toBe(false);
+    expect(primaryTrack(last()).track).not.toHaveProperty("durationEstimated");
   });
 });

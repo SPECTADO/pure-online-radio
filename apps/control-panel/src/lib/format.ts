@@ -70,3 +70,24 @@ export function formatBytes(bytes: number): string {
   const value = bytes / 1024 ** exponent;
   return `${exponent === 0 ? value : value.toFixed(1)} ${BYTE_UNITS[exponent]}`;
 }
+
+/** "Dec 7, 2026"-style date (no time) for an ISO datetime; "—" when null. */
+export function formatDate(iso: string | null): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
+}
+
+/** "5 min ago" / "3 h ago" / "2 d ago" for a past ISO datetime ("just now" under a minute); "never" when null. */
+export function formatRelativeTime(iso: string | null, nowMs: number = Date.now()): string {
+  if (!iso) return "never";
+  const diffMs = nowMs - new Date(iso).getTime();
+  if (Number.isNaN(diffMs)) return iso;
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} h ago`;
+  return `${Math.floor(hours / 24)} d ago`;
+}

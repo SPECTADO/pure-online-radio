@@ -31,6 +31,7 @@
 #                               back to SEED_ADMIN_PASSWORD on the next start -- lost-password recovery)
 #   POSTGRES_USER (radio), POSTGRES_DB (radio), S3_BUCKET (spectado-media), COOKIE_SECURE,
 #   JWT_ACCESS_TTL (15m), JWT_REFRESH_TTL (7d), MUSICBRAINZ_USER_AGENT
+#   PODCAST_ALLOW_PRIVATE_NETWORKS (false; `true` = allow podcast feeds/episodes on LAN/private addresses)
 #
 # Secrets are applied to the data volumes on FIRST start. Changing POSTGRES_PASSWORD, the S3 key or
 # the Garage secrets later does not update an initialized volume -- see the README troubleshooting
@@ -171,6 +172,7 @@ services:
       ENCODER_CALLBACK_TOKEN: ${ENCODER_CALLBACK_TOKEN:?set ENCODER_CALLBACK_TOKEN}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
       COOKIE_SECURE: ${COOKIE_SECURE:-}
+      PODCAST_ALLOW_PRIVATE_NETWORKS: ${PODCAST_ALLOW_PRIVATE_NETWORKS:-false}
     depends_on:
       api-migrate:
         condition: service_completed_successfully

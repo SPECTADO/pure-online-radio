@@ -7,7 +7,8 @@
  * decouple the mixer's 20ms tick from ffmpeg's pipe delivery. Those sources
  * run ffmpeg with `-re`, so at steady state the buffer holds roughly one pipe
  * chunk, NOT seconds of read-ahead; its capacity is only an upper bound that
- * absorbs bursts (e.g. -re catching up after a network stall).
+ * absorbs bursts. (QueueSource additionally pauses ffmpeg's stdout at a high-water
+ * mark, so -re catching up after a network stall is paced instead of dropped.)
  *
  * Backpressure policy: when full, `push()` drops the OLDEST buffered frame to
  * make room for the newest one (favors staying close to real-time playback
@@ -47,6 +48,11 @@ export class RingBuffer<T> {
     this.head = (this.head + 1) % this.capacity;
     this.count -= 1;
     return item ?? null;
+  }
+
+  /** Number of buffered items. */
+  get size(): number {
+    return this.count;
   }
 
   get isEmpty(): boolean {

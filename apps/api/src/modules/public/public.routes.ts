@@ -47,3 +47,21 @@ publicRoutes.get("/station/logo", async (_req, res) => {
   res.setHeader("Cache-Control", "public, max-age=300");
   await pipeObjectToResponse(body, res);
 });
+
+// The Garage copy of a podcast's cover image (podcastIngest.ts syncPodcastImage) -- public because the
+// player renders it as coverArtUrl while an episode is on air. Same pattern as /station/logo.
+publicRoutes.get("/podcasts/:id/image", async (req, res) => {
+  const podcast = await prisma.podcast.findUnique({
+    where: { id: req.params.id },
+    select: { imageKey: true, imageMimeType: true },
+  });
+  if (!podcast?.imageKey) {
+    res.status(404).json({ error: "no podcast image" });
+    return;
+  }
+
+  const { body, contentType } = await getObjectStream(podcast.imageKey);
+  res.setHeader("Content-Type", podcast.imageMimeType ?? contentType);
+  res.setHeader("Cache-Control", "public, max-age=300");
+  await pipeObjectToResponse(body, res);
+});

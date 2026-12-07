@@ -16,6 +16,7 @@ import { jinglesRoutes } from "./modules/library/jingles.routes.js";
 import { songsRoutes } from "./modules/library/songs.routes.js";
 import { voiceTracksRoutes } from "./modules/library/voiceTracks.routes.js";
 import { liveMicRoutes } from "./modules/liveMic/liveMic.routes.js";
+import { podcastsRoutes } from "./modules/podcasts/podcasts.routes.js";
 import { publicRoutes } from "./modules/public/public.routes.js";
 import { queueRoutes } from "./modules/queue/queue.routes.js";
 import { realtimeRoutes } from "./modules/realtime/realtime.routes.js";
@@ -80,6 +81,7 @@ export function createApp(): Express {
   app.use("/library/jingles", jinglesRoutes);
   app.use("/library/ads", adsRoutes);
   app.use("/library/voice-tracks", voiceTracksRoutes);
+  app.use("/podcasts", podcastsRoutes);
   app.use("/queue", queueRoutes);
   app.use("/schedule", scheduleRoutes);
   app.use("/clock-wheels", clockWheelsRoutes);

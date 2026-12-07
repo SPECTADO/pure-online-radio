@@ -6,6 +6,7 @@ import { SongsLibraryPage } from "./routes/SongsLibraryPage";
 import { JinglesLibraryPage } from "./routes/JinglesLibraryPage";
 import { AdsLibraryPage } from "./routes/AdsLibraryPage";
 import { VoiceTrackPage } from "./routes/VoiceTrackPage";
+import { PodcastsLibraryPage } from "./routes/PodcastsLibraryPage";
 import { CategoriesPage } from "./routes/CategoriesPage";
 import { QueuePage } from "./routes/QueuePage";
 import { SchedulePage } from "./routes/SchedulePage";
@@ -31,6 +32,7 @@ export function App() {
           <Route path="library/jingles" element={<JinglesLibraryPage />} />
           <Route path="library/ads" element={<AdsLibraryPage />} />
           <Route path="library/voice-tracks" element={<VoiceTrackPage />} />
+          <Route path="library/podcasts" element={<PodcastsLibraryPage />} />
           <Route path="library/categories" element={<CategoriesPage />} />
           <Route path="queue" element={<QueuePage />} />
           <Route path="schedule" element={<SchedulePage />} />

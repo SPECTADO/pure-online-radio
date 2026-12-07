@@ -53,6 +53,16 @@ describe("expectedPositionMs", () => {
     expect(isPastEnd(t, T0 + 10_000)).toBe(false);
     expect(isPastEnd(t, T0 + 10_000 + ENCODER_START_LAG_MS)).toBe(true);
   });
+
+  it("never flags the end of a track whose duration is only an estimate (podcast without itunes:duration)", () => {
+    const t = track({ mediaKind: "PODCAST", startOffsetMs: 0, fileDurationMs: 10_000, durationEstimated: true });
+    expect(isPastEnd(t, T0 + 10 * 60_000)).toBe(false);
+  });
+
+  it("never flags the end of any podcast, even with a known itunes:duration (dynamic ads make it longer)", () => {
+    const t = track({ mediaKind: "PODCAST", startOffsetMs: 0, fileDurationMs: 10_000 });
+    expect(isPastEnd(t, T0 + 10 * 60_000)).toBe(false);
+  });
 });
 
 describe("msUntilFileStarts", () => {
@@ -305,5 +315,9 @@ describe("mediaAudioPath", () => {
     expect(mediaAudioPath("JINGLE", "b")).toBe("/library/jingles/b/audio");
     expect(mediaAudioPath("AD", "c")).toBe("/library/ads/c/audio");
     expect(mediaAudioPath("VOICE_TRACK", "d")).toBe("/library/voice-tracks/d/audio");
+  });
+
+  it("maps a podcast episode to the API's authenticated enclosure proxy", () => {
+    expect(mediaAudioPath("PODCAST", "e1")).toBe("/podcasts/episodes/e1/audio");
   });
 });

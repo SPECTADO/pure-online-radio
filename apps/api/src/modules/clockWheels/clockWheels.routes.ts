@@ -1,6 +1,11 @@
 import { type Response, Router } from "express";
 import { Prisma, prisma } from "@spectado/database";
-import { ClockWheelSchema, UpsertClockWheelRequestSchema, type ClockWheelDTO } from "@spectado/shared-types";
+import {
+  ClockWheelSchema,
+  UpsertClockWheelRequestSchema,
+  type ClockWheelDTO,
+  type PickRuleInputDTO,
+} from "@spectado/shared-types";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { formatTimeOfDay, parseTimeOfDay } from "../../lib/scheduleTrigger.js";
 import { slotsOverlap } from "../../lib/clockWheelSlot.js";
@@ -35,7 +40,26 @@ function toClockWheelDTO(wheel: WheelWithIncludes): ClockWheelDTO {
       selectionStrategy: step.selectionStrategy,
       categoryId: step.categoryId,
       tag: step.tag,
+      podcastId: step.podcastId,
+      podcastSelection: step.podcastSelection,
+      skipIfAlreadyPlayed: step.skipIfAlreadyPlayed,
     })),
+  };
+}
+
+/** Step create data. PODCAST steps always store selectionStrategy RANDOM (ignored) and no
+ * category/tag; every other kind stores no podcast fields (both are also enforced by refinePickRule). */
+function toStepCreate(step: PickRuleInputDTO, index: number) {
+  const isPodcast = step.mediaKind === "PODCAST";
+  return {
+    order: index,
+    mediaKind: step.mediaKind,
+    selectionStrategy: isPodcast ? ("RANDOM" as const) : step.selectionStrategy,
+    categoryId: isPodcast ? null : step.categoryId,
+    tag: isPodcast ? null : step.tag,
+    podcastId: isPodcast ? step.podcastId : null,
+    podcastSelection: isPodcast ? step.podcastSelection : null,
+    skipIfAlreadyPlayed: isPodcast ? step.skipIfAlreadyPlayed : false,
   };
 }
 
@@ -61,14 +85,22 @@ clockWheelsRoutes.get("/:id", async (req, res) => {
 interface UpsertValidationInput {
   isActive: boolean;
   slots: { weekdays: number[]; startTime: string; endTime: string }[];
-  steps: { categoryId: string | null }[];
+  steps: { categoryId: string | null; podcastId: string | null }[];
 }
 
-/** Validates every step's categoryId exists (when set) and that no two active,
+/** Validates every step's categoryId exists (when set), every PODCAST step's podcast exists and isn't
+ * deleted (an inactive one is fine -- the step just skips while it's inactive), and that no two active,
  * non-default wheels' slots overlap on a shared weekday -- sends the response directly
  * and returns false if invalid, same convention as schedule.routes.ts's validateItems. */
 async function validateUpsert(data: UpsertValidationInput, excludeWheelId: string | null, res: Response): Promise<boolean> {
   for (const step of data.steps) {
+    if (step.podcastId) {
+      const podcast = await prisma.podcast.findFirst({ where: { id: step.podcastId, deletedAt: null }, select: { id: true } });
+      if (!podcast) {
+        res.status(404).json({ error: `podcast not found: ${step.podcastId}` });
+        return false;
+      }
+    }
     if (!step.categoryId) continue;
     const category = await prisma.category.findUnique({ where: { id: step.categoryId } });
     if (!category) {
@@ -126,13 +158,7 @@ clockWheelsRoutes.post("/", async (req, res) => {
       // order is always derived from array position, same convention as
       // ScheduleRuleItem in schedule.routes.ts -- any client-submitted order is ignored.
       steps: {
-        create: steps.map((step, index) => ({
-          order: index,
-          mediaKind: step.mediaKind,
-          selectionStrategy: step.selectionStrategy,
-          categoryId: step.categoryId,
-          tag: step.tag,
-        })),
+        create: steps.map(toStepCreate),
       },
     },
     include: wheelInclude,
@@ -186,13 +212,7 @@ clockWheelsRoutes.patch("/:id", async (req, res) => {
           })),
         },
         steps: {
-          create: steps.map((step, index) => ({
-            order: index,
-            mediaKind: step.mediaKind,
-            selectionStrategy: step.selectionStrategy,
-            categoryId: step.categoryId,
-            tag: step.tag,
-          })),
+          create: steps.map(toStepCreate),
         },
       },
       include: wheelInclude,
