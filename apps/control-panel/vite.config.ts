@@ -57,6 +57,12 @@ export default defineConfig({
         target: devHlsProxyTarget,
         changeOrigin: true,
       },
+      // The Icecast mounts (/stream/low, /stream/high) are likewise only served through Caddy's allowlist (which
+      // also 404s every other /stream/* path), so this goes to the same webserver target as the HLS paths.
+      "/stream/": {
+        target: devHlsProxyTarget,
+        changeOrigin: true,
+      },
     },
   },
 });

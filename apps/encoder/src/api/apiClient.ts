@@ -15,6 +15,7 @@ import type { Logger } from "../util/logger.js";
  * Stream Settings existed rather than failing to produce a stream at all.
  */
 export const DEFAULT_STREAM_SETTINGS: StreamSettingsDTO = {
+  outputMode: "HLS",
   codec: "AAC",
   lowBitrateKbps: 64,
   highBitrateKbps: 256,
@@ -118,7 +119,7 @@ export class ApiClient {
   /**
    * Fetches `${API_CALLBACK_URL}/stream-settings` -- read-only, no dequeue-style
    * side effect, so unlike fetchNextDirective() this is safe to retry freely.
-   * Called once at boot (see index.ts); there is no live-reload path today.
+   * Called at boot (see index.ts) and by "Apply and Restart" (OutputReloader, `radio.encoder.cmd.output.reload`).
    */
   async fetchStreamSettings(): Promise<StreamSettingsDTO | null> {
     const url = `${this.config.apiCallbackUrl}/stream-settings`;

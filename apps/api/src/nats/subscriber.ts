@@ -10,16 +10,19 @@ import {
   RelayEndedStatusSchema,
 } from "@spectado/shared-types";
 import { logger } from "../logger.js";
+import { notifyIcecastNowPlaying } from "../modules/icecast/icecastTitleSync.js";
 import { setNowPlaying } from "../modules/nowPlaying/nowPlayingCache.js";
 import { setLatestHeartbeat } from "../modules/status/heartbeatCache.js";
 import { setMonitorState } from "../modules/status/monitorCache.js";
 import { applyCommandAck, applyLiveSnapshot } from "../modules/liveMic/liveMicSessionState.js";
 import { reconcileEncoderMusicVolume } from "../modules/liveMic/musicVolumeSync.js";
 import { subscribeRaw } from "./client.js";
+import { resolveCommandAck } from "./commandAcks.js";
 
 /**
  * Boots the single encoder-status subscriber (radio.encoder.status.>). This
- * is the bridge from NATS into Redis that GET /public/now-playing reads from.
+ * is the bridge from NATS into Redis that GET /public/now-playing reads from; in Icecast mode it also hands each
+ * now-playing status to modules/icecast/icecastTitleSync.ts, which sets the title on both mounts.
  *
  * PlaybackHistoryEntry rows are NOT written here: they are
  * written at claim time by claimNextQueueItem (modules/internal/internal.routes.ts),
@@ -30,7 +33,8 @@ import { subscribeRaw } from "./client.js";
  * drive musicVolumeSync, which re-sends the saved music volume to an
  * encoder that restarted and forgot it). commandAck
  * is passed to the live-mic mirror (a refused live.start fails POST
- * /live-mic/session at once) and logged. monitor (the resolved mix state
+ * /live-mic/session at once), to a request waiting for it (nats/commandAcks.ts:
+ * POST /settings/stream/apply) and logged. monitor (the resolved mix state
  * for the control panel's Realtime monitor) is cached in Redis for GET
  * /status/monitor. The remaining status subjects
  * (jingle started|ended, error) are only logged for now.
@@ -44,6 +48,8 @@ export function startEncoderStatusSubscriber(): void {
         return;
       }
       await setNowPlaying(parsed.data);
+      // Icecast mode: put the title on both mounts. Fire and forget, never throws, no call in HLS mode.
+      notifyIcecastNowPlaying(parsed.data);
       return;
     }
 
@@ -119,6 +125,7 @@ export function startEncoderStatusSubscriber(): void {
         return;
       }
       applyCommandAck(parsed.data);
+      resolveCommandAck(parsed.data);
       const level = parsed.data.ok ? "debug" : "warn";
       logger[level]({ ack: parsed.data }, "[nats] encoder command ack");
       return;

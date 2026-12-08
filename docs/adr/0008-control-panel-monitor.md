@@ -70,3 +70,12 @@ delay matters more than before.
   user-activation rules, and whether "Hear my mic" really reuses the open capture without a second permission prompt
   (only fake-engine tests cover it). The control-panel image needs a rebuild for `hls.js` and possibly refreshed
   anonymous `node_modules` volumes.
+
+## Note, 0.6.0 (2026-12-08): Stream mode follows the output
+
+Decision 2 above describes the Stream mode of the HLS-only station. Since 0.6.0 the station has an Icecast output
+too ([ADR-0022](0022-icecast-output-mode-exclusive-hls-icecast-switch-bundled-icecast-service-fixed.md)), and Stream
+mode plays whatever is *active*: it reads `GET /public/stream`, plays `/master.m3u8` through `hls.js` in HLS mode and,
+in Icecast mode, a plain `<audio>` on `/stream/high` (same retry backoff, volume and output device; the pill shows
+"Stream · delayed" with no latency figure, as a progressive stream has no live edge). The panel's dev server proxies
+`/stream/` too. Realtime mode is unchanged. The decisions above are otherwise left as written.

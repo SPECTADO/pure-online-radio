@@ -47,6 +47,7 @@ export class StatusPublisher {
   ) {}
 
   publishHeartbeat(): void {
+    const { outputMode, ...runningSettings } = this.healthMonitor.runningSettings();
     const status: HeartbeatStatus = {
       ts: new Date().toISOString(),
       uptimeSec: this.healthMonitor.uptimeSec(),
@@ -57,8 +58,13 @@ export class StatusPublisher {
         micSessions: this.getLiveState().sessions.filter((s) => s.state !== "ending").length,
       },
       mixerUnderruns: this.mixer.underrunCount,
-      hlsWriterHealthy: this.healthMonitor.isMasterEncoderHealthy(),
-      currentSegment: getCurrentSegmentFilename(this.hlsOutputDir),
+      outputMode,
+      appliedSettingsUpdatedAt: this.healthMonitor.appliedSettingsUpdatedAt(),
+      runningSettings,
+      outputError: this.healthMonitor.outputError(),
+      hlsWriterHealthy: this.healthMonitor.isOutputHealthy(),
+      // There is no segment in Icecast mode (and the HLS files were removed when it started).
+      currentSegment: outputMode === "HLS" ? getCurrentSegmentFilename(this.hlsOutputDir) : null,
       live: this.getLiveState(),
     };
     const validated = HeartbeatStatusSchema.parse(status);

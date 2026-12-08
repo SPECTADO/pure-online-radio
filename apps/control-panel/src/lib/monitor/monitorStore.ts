@@ -13,13 +13,16 @@ import { natsClient } from "../natsClient";
 import { showToast } from "../toastStore";
 import { CLOCK_SYNC_INTERVAL_MS, measureOffset } from "./clockSync";
 import { HlsLivePlayer, preloadHls } from "./hlsLivePlayer";
+import { IcecastLivePlayer } from "./icecastLivePlayer";
+import { cachedMonitorStream, loadMonitorStream, sameMonitorStream, type MonitorStreamChoice } from "./monitorStream";
 import { micMonitorAdapter, type MicMonitorStatus } from "./micMonitorAdapter";
 import { isNewerState } from "./mixModel";
 import { RealtimeEngine } from "./realtimeEngine";
 
 /**
  * The header Monitor: one control, three modes, so the two playback engines can never run together.
- *  - stream: the real public HLS (what listeners hear, delayed by a few segments) -- hlsLivePlayer.ts.
+ *  - stream: the real public output (what listeners hear, a few seconds behind) -- hlsLivePlayer.ts, or
+ *    icecastLivePlayer.ts while the station's output is Icecast (chosen by GET /public/stream, monitorStream.ts).
  *  - realtime: an approximate browser-side re-creation of the encoder's mix -- realtimeEngine.ts.
  * Plus "Hear my mic", which goes through micMonitorAdapter.ts (the live-mic audio engine) and works in any mode.
  *
@@ -39,7 +42,7 @@ interface MonitorStoreState {
   status: MonitorStatus;
   /** Detail for the status (an error, a reconnect reason, a Realtime notice); null when there is nothing to say. */
   message: string | null;
-  /** Stream mode: seconds behind the live edge per hls.js, null when unknown. */
+  /** Stream mode: seconds behind the live edge per hls.js, null when unknown (always, on an Icecast output). */
   streamLatencySec: number | null;
   /** 0..1, remembered across reloads. */
   volume: number;
@@ -116,10 +119,17 @@ export function monitorModeNeedsHeadphones(mode: MonitorMode, thisTabOnAir: bool
 }
 
 const LATENCY_POLL_MS = 2_000;
+/** Stream mode re-reads the station's output this often, so an operator's HLS <-> Icecast switch is followed. */
+const STREAM_CHOICE_POLL_MS = 30_000;
 
 // --- Running engines (module-level: at most one of the two exists) ---------------------------------------------
 
-let streamPlayer: HlsLivePlayer | null = null;
+let streamPlayer: HlsLivePlayer | IcecastLivePlayer | null = null;
+/** The output the running stream player plays. */
+let streamChoice: MonitorStreamChoice | null = null;
+/** Bumped by every teardown, so an answer of GET /public/stream that arrives late cannot start a stale player. */
+let streamGeneration = 0;
+let streamChoiceTimer: ReturnType<typeof setInterval> | null = null;
 let latencyTimer: ReturnType<typeof setInterval> | null = null;
 let realtime: { engine: RealtimeEngine; stop: () => void } | null = null;
 /** True while the chosen output device is being applied: nothing may be audible on the wrong output meanwhile. */
@@ -138,11 +148,19 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => {
     realtime?.engine.setMuted(effectiveMuted());
   }
 
-  function teardown(): void {
+  function stopStreamPlayer(): void {
     if (latencyTimer) clearInterval(latencyTimer);
     latencyTimer = null;
     streamPlayer?.stop();
     streamPlayer = null;
+    streamChoice = null;
+  }
+
+  function teardown(): void {
+    streamGeneration++;
+    if (streamChoiceTimer) clearInterval(streamChoiceTimer);
+    streamChoiceTimer = null;
+    stopStreamPlayer();
     realtime?.stop();
     realtime = null;
     sinkPending = false;
@@ -176,14 +194,16 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => {
     );
   }
 
-  function startStream(): void {
-    const player = new HlsLivePlayer({
-      onStatus: (status, message) => {
+  function startStreamPlayer(choice: MonitorStreamChoice): void {
+    const callbacks = {
+      onStatus: (status: MonitorStatus, message: string | null) => {
         if (streamPlayer !== player) return;
         set({ status, message });
       },
-    });
+    };
+    const player = choice.kind === "icecast" ? new IcecastLivePlayer(choice.url, callbacks) : new HlsLivePlayer(callbacks);
     streamPlayer = player;
+    streamChoice = choice;
     applyLevels();
     const { outputDeviceId } = get();
     // The default output needs no switch: start right away, inside the click.
@@ -195,6 +215,30 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => {
     latencyTimer = setInterval(() => {
       if (streamPlayer === player) set({ streamLatencySec: player.latencySec() });
     }, LATENCY_POLL_MS);
+  }
+
+  function startStream(): void {
+    const generation = streamGeneration;
+    // Follow an output switch by the operator: the old output stops (HLS playlists removed, or the mounts gone), so
+    // move to the new one rather than retrying a dead URL.
+    const followOutput = () =>
+      void loadMonitorStream().then((choice) => {
+        if (generation !== streamGeneration || !streamChoice || sameMonitorStream(choice, streamChoice)) return;
+        stopStreamPlayer();
+        set({ status: "starting", message: null, streamLatencySec: null });
+        startStreamPlayer(choice);
+      });
+    // Known already (prepareMonitor() fetched it when the popover opened): start inside the click, as play() needs.
+    const cached = cachedMonitorStream();
+    if (cached) {
+      startStreamPlayer(cached);
+      // The cached answer can be from an earlier popover visit: check it now instead of at the first poll.
+      followOutput();
+    } else
+      void loadMonitorStream().then((choice) => {
+        if (generation === streamGeneration && !streamPlayer) startStreamPlayer(choice);
+      });
+    streamChoiceTimer = setInterval(followOutput, STREAM_CHOICE_POLL_MS);
   }
 
   function startRealtime(): boolean {
@@ -398,7 +442,11 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => {
   };
 });
 
-/** Warm the hls.js chunk (e.g. when the Monitor popover opens) so a Stream click can play() without waiting. */
+/**
+ * Warm up (e.g. when the Monitor popover opens) so a Stream click can play() without waiting: the hls.js chunk, and
+ * which output the station runs (HLS or Icecast).
+ */
 export function prepareMonitor(): void {
   void preloadHls().catch(() => {});
+  void loadMonitorStream();
 }

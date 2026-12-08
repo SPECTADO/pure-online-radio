@@ -8,6 +8,11 @@ set -e
 mkdir -p /run/encoder/pcm
 [ -p /run/encoder/pcm/master.fifo ] || mkfifo /run/encoder/pcm/master.fifo
 
+# The Icecast push's progress file (icecastEncoder.ts) is what the container healthcheck accepts in place
+# of a fresh HLS playlist. One left by a process that was killed before it could remove it must not vouch
+# for this start.
+rm -f /run/encoder/icecast.progress
+
 # Run via tsx rather than plain `node`: @spectado/shared-types ships as raw
 # TypeScript source with no build step of its own (its package.json points
 # straight at ./src/index.ts, using .js-suffixed relative imports that assume

@@ -29,6 +29,8 @@ vi.mock("../../middleware/internalOnly.js", () => ({ internalOnly: vi.fn() }));
 vi.mock("@spectado/database", () => ({ prisma: {} }));
 vi.mock("../../lib/storage.js", () => ({ getStorageStats: vi.fn(), isStorageHealthy: vi.fn() }));
 vi.mock("../../nats/client.js", () => ({ getNatsUptimeSec: vi.fn(), isNatsConnected: vi.fn() }));
+vi.mock("../icecast/icecastClient.js", () => ({ pollIcecast: vi.fn() }));
+vi.mock("../settings/activeOutputMode.js", () => ({ getActiveOutputMode: vi.fn(async () => "HLS") }));
 vi.mock("../listeners/listenerService.js", () => ({
   currentListeners: () => ({ listeners: 4, at: "2026-12-07T12:00:10.000Z" }),
 }));
@@ -117,5 +119,28 @@ describe("GET /status/listeners", () => {
     expect(r.status).toBe(200);
     expect(r.headers.get("cache-control")).toBe("no-store");
     expect(await r.json()).toEqual({ listeners: 4, at: "2026-12-07T12:00:10.000Z" });
+  });
+});
+
+describe("encoderOutputHealth", () => {
+  it("is ok for a healthy output without an error", async () => {
+    const { encoderOutputHealth } = await import("./status.routes.js");
+    expect(encoderOutputHealth({ hlsWriterHealthy: true, outputMode: "HLS", outputError: null })).toEqual({ health: "ok", message: null });
+  });
+
+  it("is degraded with the refusal while HLS runs healthy instead of the saved Icecast output", async () => {
+    const { encoderOutputHealth } = await import("./status.routes.js");
+    expect(
+      encoderOutputHealth({ hlsWriterHealthy: true, outputMode: "HLS", outputError: "ICECAST_SOURCE_PASSWORD is not set; running HLS instead" }),
+    ).toEqual({ health: "degraded", message: "ICECAST_SOURCE_PASSWORD is not set; running HLS instead" });
+  });
+
+  it("names the output and the encoder's reason when the output is unhealthy", async () => {
+    const { encoderOutputHealth } = await import("./status.routes.js");
+    expect(encoderOutputHealth({ hlsWriterHealthy: false, outputMode: "ICECAST", outputError: "Icecast push failed, retrying: 401" })).toEqual({
+      health: "degraded",
+      message: "Icecast push unhealthy (no progress, reconnecting): Icecast push failed, retrying: 401",
+    });
+    expect(encoderOutputHealth({ hlsWriterHealthy: false, outputMode: "HLS" }).message).toBe("HLS writer unhealthy");
   });
 });

@@ -15,6 +15,9 @@ services:
   nats:
     restart: unless-stopped
 
+  icecast:
+    restart: unless-stopped
+
   api:
     restart: unless-stopped
     environment:
@@ -24,10 +27,11 @@ services:
 
   encoder:
     restart: unless-stopped
-    # Flags a hung ffmpeg/gpac pipeline: the low-bitrate playlist must have been rewritten recently.
+    # Flags a hung ffmpeg/gpac pipeline: the low-bitrate playlist (HLS) or the Icecast push's progress file
+    # (Icecast output) must have been rewritten recently.
     # (Informational -- Docker does not restart an unhealthy container; it makes `docker compose ps` honest.)
     healthcheck:
-      test: ["CMD-SHELL", "find /data/hls/low/playlist.m3u8 -mmin -1 | grep -q ."]
+      test: ["CMD-SHELL", "find /data/hls/low/playlist.m3u8 /run/encoder/icecast.progress -mmin -1 2>/dev/null | grep -q ."]
       interval: 15s
       timeout: 5s
       retries: 4

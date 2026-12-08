@@ -1,7 +1,8 @@
 /**
- * The listener sampler and its wiring (brief §2, ADR-0020): the minute rollover (one ListenerSample upsert per
- * finished minute, distinct clients + peak of the 10-second readings), the `radio.control.listeners` publish, a
- * real log file line reaching the collector, listenersAtStart on the claimed history row, and the 25-month prune.
+ * The listener sampler and its wiring (brief §2, ADR-0020; v0.6.0 ADR-0023): the minute rollover (one
+ * ListenerSample upsert per finished minute, distinct clients + peak of the 10-second readings), the
+ * `radio.control.listeners` publish, a real log file line reaching the collector, listenersAtStart on the claimed
+ * history row, the Icecast source picked by the active output mode, and the 25-month prune.
  */
 import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,6 +14,9 @@ const db = vi.hoisted(() => ({
   deleteMany: [] as Array<{ where: { at: { lt: Date } } }>,
 }));
 const published = vi.hoisted(() => [] as Array<{ subject: string; payload: unknown }>);
+// The shared Icecast poll, driven by hand: the service subscribes on start.
+const icecastPolls = vi.hoisted(() => ({ listeners: new Set<(poll: unknown, at: number) => void>() }));
+const activeMode = vi.hoisted(() => ({ value: "HLS" as "HLS" | "ICECAST" }));
 
 vi.mock("@spectado/database", () => ({
   prisma: {
@@ -28,6 +32,13 @@ vi.mock("@spectado/database", () => ({
     },
   },
 }));
+vi.mock("../icecast/icecastPoller.js", () => ({
+  onIcecastPoll: (listener: (poll: unknown, at: number) => void) => {
+    icecastPolls.listeners.add(listener);
+    return () => icecastPolls.listeners.delete(listener);
+  },
+}));
+vi.mock("../settings/activeOutputMode.js", () => ({ getActiveOutputMode: async () => activeMode.value }));
 vi.mock("../../logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock("../../nats/client.js", () => ({
   isNatsConnected: () => true,
@@ -47,6 +58,14 @@ function logLine(clientIp: string, userAgent: string, uri = "/high/stream.m3u8",
   return JSON.stringify({ request: { client_ip: clientIp, uri, headers: { "User-Agent": [userAgent] } }, status });
 }
 const hit = (clientIp: string, userAgent = "hls.js") => ({ clientIp, userAgent });
+const mountStats = (listeners: number) => ({ connected: true, listeners, listenerPeak: listeners, title: null });
+const icecastOk = (low: number, high: number) => ({
+  state: "ok" as const,
+  stats: { low: mountStats(low), high: mountStats(high), serverStart: null },
+});
+function emitIcecastPoll(poll: unknown, at: number): void {
+  for (const listener of icecastPolls.listeners) listener(poll, at);
+}
 
 const MINUTE = Date.UTC(2026, 11, 7, 12, 0, 0);
 
@@ -54,6 +73,7 @@ beforeEach(() => {
   db.upserts.length = 0;
   db.deleteMany.length = 0;
   published.length = 0;
+  activeMode.value = "HLS";
   service.resetListenerState();
 });
 afterEach(() => service.stopListenerCollector());
@@ -109,7 +129,10 @@ describe("listener service", () => {
     service.ingestLines("garbage\n{", MINUTE + 3000);
     await service.listenerTick(MINUTE + 10_000);
     expect(published).toEqual([
-      { subject: NATS_SUBJECTS.control.listeners, payload: { listeners: 2, at: new Date(MINUTE + 10_000).toISOString() } },
+      {
+        subject: NATS_SUBJECTS.control.listeners,
+        payload: { listeners: 2, at: new Date(MINUTE + 10_000).toISOString(), source: "HLS" },
+      },
     ]);
     expect(db.upserts).toEqual([]);
 
@@ -117,11 +140,15 @@ describe("listener service", () => {
     expect(db.upserts).toEqual([
       {
         where: { at: new Date(MINUTE) },
-        create: { at: new Date(MINUTE), listeners: 2, peak: 2 },
-        update: { listeners: 2, peak: 2 },
+        create: { at: new Date(MINUTE), listeners: 2, peak: 2, source: "HLS" },
+        update: { listeners: 2, peak: 2, source: "HLS" },
       },
     ]);
-    expect(service.currentListeners(MINUTE + 63_000)).toEqual({ listeners: 0, at: new Date(MINUTE + 63_000).toISOString() });
+    expect(service.currentListeners(MINUTE + 63_000)).toEqual({
+      listeners: 0,
+      at: new Date(MINUTE + 63_000).toISOString(),
+      source: "HLS",
+    });
   });
 
   it("lines appended to the playlist log file are counted, and the claimed history row gets listenersAtStart", async () => {
@@ -157,6 +184,61 @@ describe("listener service", () => {
       await writeFile(file, `${logLine("1.1.1.1", "A")}\n`);
       await vi.waitFor(() => expect(service.currentListeners().listeners).toBe(1));
       expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBe(1);
+    } finally {
+      service.stopListenerCollector();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("listener service in Icecast mode", () => {
+  it("publishes and writes the Icecast count (both mounts summed) with source ICECAST", async () => {
+    activeMode.value = "ICECAST";
+    const dir = await mkdtemp(join(tmpdir(), "listeners-"));
+    try {
+      await service.startListenerCollector(join(dir, "playlists.log"), 20);
+      // An HLS client is still seen by the tailer; Icecast mode does not report it.
+      service.ingestLines(logLine("1.1.1.1", "A"), MINUTE + 1000);
+      emitIcecastPoll(icecastOk(1, 2), MINUTE + 5000);
+      await service.listenerTick(MINUTE + 10_000);
+      emitIcecastPoll(icecastOk(0, 1), MINUTE + 15_000);
+      await service.listenerTick(MINUTE + 20_000);
+      expect(published.map((p) => p.payload)).toEqual([
+        { listeners: 3, at: new Date(MINUTE + 10_000).toISOString(), source: "ICECAST" },
+        { listeners: 1, at: new Date(MINUTE + 20_000).toISOString(), source: "ICECAST" },
+      ]);
+      expect(service.currentListeners(MINUTE + 21_000)).toMatchObject({ listeners: 1, source: "ICECAST" });
+
+      await service.listenerTick(MINUTE + 60_000);
+      expect(db.upserts.map((u) => u.create)).toEqual([{ at: new Date(MINUTE), listeners: 3, peak: 3, source: "ICECAST" }]);
+    } finally {
+      service.stopListenerCollector();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("listenersAtStart is null while the Icecast source is unavailable, a number once a poll succeeds", async () => {
+    activeMode.value = "ICECAST";
+    const dir = await mkdtemp(join(tmpdir(), "listeners-"));
+    try {
+      const file = join(dir, "playlists.log");
+      await writeFile(file, "");
+      await service.startListenerCollector(file, 20);
+      await service.listenerTick(Date.now()); // the active mode is learnt on a reading
+      // The log file is followed, but in Icecast mode only a good poll makes the count known.
+      expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBeNull();
+
+      emitIcecastPoll(icecastOk(2, 0), Date.now());
+      expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBe(2);
+
+      emitIcecastPoll({ state: "unreachable", error: "no answer within 3 s" }, Date.now());
+      expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBeNull();
+      expect(service.currentListeners()).toMatchObject({ listeners: 0, source: "ICECAST" });
+
+      // Back to HLS: the followed log file answers again.
+      activeMode.value = "HLS";
+      await service.listenerTick(Date.now());
+      expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBe(0);
     } finally {
       service.stopListenerCollector();
       await rm(dir, { recursive: true, force: true });

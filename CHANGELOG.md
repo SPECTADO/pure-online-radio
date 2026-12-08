@@ -7,6 +7,77 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-08
+
+Icecast output mode (spec: `docs/briefs/v0.6.0-icecast.md`; ADR-0022, ADR-0023).
+
+**Upgrading from 0.5.x:**
+
+- Nothing is required: the station stays on **HLS** (the migration adds the output switch with default `HLS`). Take
+  the new `deploy/docker-compose.yml` (or re-run `install.sh` in the install directory) and `docker compose pull &&
+  docker compose up -d`. This adds a **seventh image, `icecast`**, and an always-running `icecast` service with no
+  published port.
+- To use the Icecast output set the two **new optional variables** `ICECAST_SOURCE_PASSWORD` and
+  `ICECAST_ADMIN_PASSWORD` (`install.sh` generates them and keeps everything else in `.env`; by hand:
+  `openssl rand -hex 24` each). Left empty, Icecast starts with random passwords and the Icecast output is simply
+  unavailable (its option in Stream Settings is disabled); HLS is not affected. `ICECAST_MAX_LISTENERS` (default
+  1000) is optional too.
+- If you copied the compose file by hand (e.g. in Portainer), add the `icecast` service and the `ICECAST_*` entries of
+  `api` and `encoder` from the new file; the webserver image carries the `/stream/low` and `/stream/high` routes.
+- **Links stop at a switch:** while Icecast is on air `/master.m3u8` answers 404 (old HLS links are dead), and while
+  HLS is on air `/stream/low` and `/stream/high` answer 404.
+- A restart of the webserver cuts every Icecast listener (HLS players just re-fetch).
+
+### Added
+
+- **Icecast output** (ADR-0022). Settings → Stream Settings → **Output**: HLS (as before, standard or LL-HLS) or
+  **Icecast**, never both. Icecast serves two qualities at fixed public addresses, `/stream/low` (mono 44.1 kHz) and
+  `/stream/high` (stereo 48 kHz), as MP3 or AAC from one encoder ffmpeg, through a Caddy allowlist (only `GET`/`HEAD` on
+  exactly those two paths reach Icecast; every other `/stream/*` is a 404, so its admin, stats and source endpoints are
+  never public). Codec and the two bitrates are shared by both outputs; the HLS-only values are kept unchanged in
+  Icecast mode. New bundled service `icecast` (own image `infra/docker/icecast`, Icecast 2.5, `edge` network only).
+- **Apply and Restart.** *Save* only saves; a banner "The saved settings are not applied" with an **Apply and Restart** button (with a
+  confirmation) puts the saved settings on air without restarting the encoder: `POST /settings/stream/apply`
+  (`settings.stream`, audited) sends the new NATS command `radio.encoder.cmd.output.reload` and returns the encoder's
+  outcome (200 applied, 202 pending while the encoder is offline, 502 failed with the reason, 503, 504). The mixer, queue,
+  live mic and relays keep running; listeners drop for a few seconds. The encoder's heartbeat now carries
+  `outputMode`, `runningSettings`, `appliedSettingsUpdatedAt` and `outputError`; the api treats the heartbeat's
+  mode as the **active** mode and shows the encoder's refusal or push error on Stream Settings and in System Status.
+- **`GET /public/stream`** (public): the active output and its URLs. The **web player** follows it by itself (a plain
+  `<audio>` on the mount in Icecast mode, a Low/High toggle that starts on High, reconnect with backoff, pause closes
+  the connection) and so does the control panel's **Monitor** (Stream mode plays `/stream/high` in Icecast mode; no
+  latency figure). Stream Settings has a read-only **Listener URLs** card with copy buttons.
+- **Listener counting from Icecast** (ADR-0023). In Icecast mode the api polls Icecast's `/admin/stats` every 10 s and
+  counts open connections on both mounts; the header chip, the System Status chart, Reports and the CSV read the same
+  series as before. `ListenerSample.source` (`HLS` | `ICECAST`, null before 0.6) records which definition counted each
+  minute, and `radio.control.listeners` carries `source`. Listener wording in the panel is mode-neutral.
+- **Track titles on the mounts.** The api sets the ICY title (`Artist - Title`, the station name for jingles, filler
+  and silence, UTF-8) on both mounts on every now-playing change and whenever a connected mount lacks it (e.g. after a
+  source reconnect).
+- **System Status:** an `icecast` component (operational, degraded when one mount has no source, down, idle in HLS
+  mode, not configured) and a `/stream/*` row in the web server routing diagram.
+- **Migration `20261210120000_stream_output_mode`:** enum `StreamOutputMode`, `StreamSettings.outputMode` (default
+  `HLS`) and the nullable `ListenerSample.source`.
+- **New optional variables:** `ICECAST_SOURCE_PASSWORD`, `ICECAST_ADMIN_PASSWORD`, `ICECAST_MAX_LISTENERS`; read by
+  `icecast`, `api` (admin password, `ICECAST_URL`) and `encoder` (source password, `ICECAST_HOST`/`ICECAST_PORT`).
+  `deploy/install.sh` generates the two passwords. The README gained an Icecast section, upgrade steps and
+  troubleshooting entries; ADR-0022 and ADR-0023 were added and ADR-0008 got a note.
+
+### Changed
+
+- The encoder container's healthcheck accepts either a fresh HLS playlist or a fresh Icecast progress file, and the
+  encoder's output health no longer depends on HLS files in Icecast mode.
+- Stream settings changes (any of them, not only the output) now go on air with **Apply and Restart** instead of waiting for an
+  encoder restart.
+- The Compose `icecast` service is built into the `docker-publish` workflow's image matrix (seven images).
+
+### Known issues
+
+- Standard (non-LL) HLS encodes the low and high variants identically (stereo 48 kHz at the high bitrate): a bug in
+  `masterEncoder.ts` that predates 0.6.0 and is not fixed here. LL-HLS and Icecast are unaffected.
+- AAC over Icecast plays in Safari (checked by hand by the owner). Not reported as tried by hand: playback in Firefox,
+  iOS Safari and VLC. Otherwise verified with curl, ffprobe, unit tests and one scripted headless Chrome; see the README's Implementation status.
+
 ## [0.5.3] - 2026-12-08
 
 ### Changed
@@ -299,7 +370,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.3...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.3...v0.6.0
 [0.5.3]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.0...v0.5.1

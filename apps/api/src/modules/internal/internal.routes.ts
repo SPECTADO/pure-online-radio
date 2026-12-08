@@ -345,9 +345,9 @@ internalRoutes.post("/playback/failed", internalBearer(), async (req, res) => {
   res.status(204).end();
 });
 
-// Fetched once at encoder boot (apps/encoder/src/api/apiClient.ts) to build
-// its ffmpeg HLS argv -- there is no live-reload path, so this is a
-// boot-time-only read, not a poll.
+// Fetched by the encoder (apps/encoder/src/api/apiClient.ts) at boot and on
+// "Apply and Restart" (radio.encoder.cmd.output.reload) to build its output pipeline --
+// an on-demand read, not a poll.
 internalRoutes.get("/stream-settings", internalBearer(), async (_req, res) => {
   const settings = await ensureStreamSettings();
   res.json(StreamSettingsSchema.parse(toStreamSettingsDTO(settings)));

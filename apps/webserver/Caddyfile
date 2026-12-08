@@ -1,8 +1,8 @@
 # Bind-mounted (see docker-compose.yml), not baked into the image -- edit
 # this file and `docker compose restart webserver` to apply changes, no
 # rebuild needed. This is the single public HTTP(S) entry point: static SPAs,
-# API/HLS/NATS-ws/live-mic-ws reverse proxy. Read the README's Architecture
-# and Troubleshooting sections before changing routing here.
+# API/HLS/Icecast/NATS-ws/live-mic-ws reverse proxy. Read the README's
+# Architecture and Troubleshooting sections before changing routing here.
 {
 	# SITE_ADDRESS/ACME_EMAIL are always given real values by docker-compose.yml
 	# (defaulted there, not here) -- `{$VAR}` substitution is a raw text
@@ -144,6 +144,61 @@ http://127.0.0.1:9991 {
 	handle /live-mic/* {
 		uri strip_prefix /live-mic
 		reverse_proxy encoder:8080
+	}
+
+	# --- Icecast output (v0.6.0, README "Icecast output"): a strict allowlist ---
+	# Exactly GET/HEAD on the two fixed mounts reach the bundled Icecast; every
+	# other /stream/* path or method is a 404, so Icecast's own endpoints
+	# (/admin/*, the stats pages, and a source PUT that would hijack a mount
+	# with the source password) are never public. The 404 is needed: without it
+	# a PUT or /stream/admin/stats would fall through to the player SPA's
+	# catch-all instead of failing loudly.
+	#
+	# One `handle /stream/*` with the allowlist nested inside, NOT a top-level
+	# `handle @icecastMount` next to `handle /stream/*`. Verified against this
+	# Caddy version (`caddy adapt`): the adapter can only sort a `handle` by
+	# path length when its matcher is a single path. A named matcher with two
+	# paths (or a regexp) compares as "equal" to every other `handle`, so it
+	# stays where it is written and nothing below it in the file can sort above
+	# it -- which quietly breaks the "longest path wins wherever it sits" rule
+	# that `/api/internal*` above relies on. Inside this block the order is
+	# simple and fixed: the matcher first, the bare `handle` last.
+	# - `path_regexp` + `rewrite`: the upstream path is built from the capture
+	#   (`low` or `high`), never from the client's own path. Caddy matches on
+	#   the decoded, cleaned path, but `uri strip_prefix` forwards what is left
+	#   of the client's spelling: observed on this version, a request for
+	#   /stream/%2e%2e/stream/high matched /stream/high and Icecast then looked
+	#   up /stream/high. Nothing harmful got through in testing, but only
+	#   because Icecast normalises a path the way Caddy does; the rewrite
+	#   removes that dependence. The query string is kept.
+	# - `flush_interval -1`: flush every write at once, or the audio is
+	#   buffered into bursts and the player stalls.
+	# - no `encode gzip` (audio is already compressed and gzip would buffer the
+	#   endless body) and no response timeout -- a listener's request is open
+	#   for hours.
+	# - `header_down -Cache-Control`: Icecast sends its own Cache-Control, and
+	#   `header` on top of a proxied header makes a duplicate, not a replacement
+	#   (see the *.m4s block). `header` stays so a 502 is no-store too.
+	# - `icecast` is resolved when a request arrives, so webserver does not
+	#   depend on the icecast container to start; with it down the mounts are 502.
+	# Known cost: a webserver restart cuts every listener of these mounts.
+	handle /stream/* {
+		@icecastMount {
+			method GET HEAD
+			path_regexp icecastMount ^/stream/(low|high)$
+		}
+		handle @icecastMount {
+			rewrite * /{re.icecastMount.1}
+			header Cache-Control "no-store"
+			reverse_proxy icecast:8000 {
+				flush_interval -1
+				header_down -Cache-Control
+			}
+		}
+
+		handle {
+			respond 404
+		}
 	}
 
 	# Bare "/manage" (no trailing slash) does NOT match the "/manage/" handle

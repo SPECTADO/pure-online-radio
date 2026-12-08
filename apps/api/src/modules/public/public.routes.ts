@@ -1,12 +1,19 @@
 import { Router } from "express";
 import { prisma } from "@spectado/database";
-import { NowPlayingSchema, StationSettingsSchema, type NowPlayingDTO } from "@spectado/shared-types";
+import {
+  NowPlayingSchema,
+  PUBLIC_STREAM_MAX_AGE_SEC,
+  PublicStreamSchema,
+  StationSettingsSchema,
+  type NowPlayingDTO,
+} from "@spectado/shared-types";
 import { publicRateLimit } from "../../middleware/rateLimit.js";
 import { getObjectStream } from "../../lib/storage.js";
 import { getNowPlaying } from "../nowPlaying/nowPlayingCache.js";
 import { ensureStationSettings, toStationSettingsDTO } from "../settings/stationSettings.js";
 import { pipeObjectToResponse } from "../../lib/streamAudioResponse.js";
 import { publicRoute, reviewedMiddleware } from "../../middleware/routeAccess.js";
+import { getPublicStream } from "./publicStream.js";
 
 export const publicRoutes = Router();
 
@@ -32,6 +39,15 @@ publicRoutes.get("/now-playing", publicRoute(), async (_req, res) => {
 publicRoutes.get("/station", publicRoute(), async (_req, res) => {
   const settings = await ensureStationSettings();
   res.json(StationSettingsSchema.parse(toStationSettingsDTO(settings)));
+});
+
+// The output listeners should open (v0.6.0): HLS or the two Icecast mounts. The player and the panel's Stream
+// Monitor poll it to follow an output switch without a page reload; the short max-age keeps that switch visible
+// within their ~30 s poll while letting a browser or CDN absorb bursts.
+publicRoutes.get("/stream", publicRoute(), async (_req, res) => {
+  const stream = await getPublicStream();
+  res.setHeader("Cache-Control", `public, max-age=${PUBLIC_STREAM_MAX_AGE_SEC}`);
+  res.json(PublicStreamSchema.parse(stream));
 });
 
 // Streamed (not a direct S3 URL, which a browser can never reach) --

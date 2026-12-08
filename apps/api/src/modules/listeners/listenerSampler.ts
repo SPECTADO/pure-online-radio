@@ -1,12 +1,13 @@
-import { minuteStart, type ListenerTracker } from "./listenerCollector.js";
+import { minuteStart } from "./listenerCollector.js";
+import type { ListenerSource } from "./listenerSource.js";
 
 /** One finished minute, as written to ListenerSample. */
 export interface MinuteSample {
   /** Start of the minute (UTC). */
   at: Date;
-  /** Distinct clients seen during the minute. */
+  /** The source's minute value: HLS = distinct clients seen during the minute, Icecast = highest reading. */
   listeners: number;
-  /** Highest of the minute's 10-second "active in the last 60 s" readings. */
+  /** Highest of the minute's 10-second live readings (HLS: "active in the last 60 s"; Icecast: open connections). */
   peak: number;
 }
 
@@ -21,14 +22,15 @@ export interface Reading {
  * The sampler (brief §2 "Sampling"): `tick` runs every LISTENER_READING_INTERVAL_MS (aligned to :00/:10/...).
  * Each tick reads the active count, raises the current minute's peak, and closes every earlier minute it still
  * holds -- normally exactly one, at the first tick of a new minute. Pure (the caller persists `finished` and
- * publishes the reading), so the minute rollover and the peak are unit-tested without a database.
+ * publishes the reading), so the minute rollover and the peak are unit-tested without a database. Reads one
+ * ListenerSource; listenerCounting.ts runs one sampler per source and picks between them.
  */
 export class ListenerSampler {
   /** minute start (ms) -> highest reading so far. */
   private readonly peaks = new Map<number, number>();
   private lastFinishedMinute = -Infinity;
 
-  constructor(private readonly tracker: ListenerTracker) {}
+  constructor(private readonly tracker: ListenerSource) {}
 
   tick(now: number): Reading {
     const listeners = this.tracker.activeCount(now);

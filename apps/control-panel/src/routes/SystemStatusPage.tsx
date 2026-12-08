@@ -79,6 +79,7 @@ const HEALTH_STYLES: Record<ComponentHealth, string> = {
   degraded: "bg-yellow-100 text-yellow-800",
   error: "bg-red-100 text-red-800",
   unknown: "bg-slate-100 text-slate-500",
+  idle: "bg-sky-100 text-sky-800",
 };
 
 const HEALTH_LABELS: Record<ComponentHealth, string> = {
@@ -86,6 +87,7 @@ const HEALTH_LABELS: Record<ComponentHealth, string> = {
   degraded: "Degraded",
   error: "Down",
   unknown: "Unknown",
+  idle: "Idle",
 };
 
 function ComponentsSection({ components }: { components: ComponentStatusDTO[] }) {
@@ -118,7 +120,12 @@ function ComponentCard({ component }: { component: ComponentStatusDTO }) {
           Segment: {component.currentSegment}
         </div>
       )}
-      {component.message && <div className="text-xs text-red-600">{component.message}</div>}
+      {component.message && (
+        // Red only for a fault: an idle or not-configured component's message is information.
+        <div className={`text-xs ${component.health === "idle" ? "text-slate-500" : "text-red-600"}`}>
+          {component.message}
+        </div>
+      )}
     </div>
   );
 }

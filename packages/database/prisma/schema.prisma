@@ -108,6 +108,12 @@ enum StreamCodec {
   MP3
 }
 
+// The station's one output (v0.6.0, README "Icecast output"); exclusive.
+enum StreamOutputMode {
+  HLS
+  ICECAST
+}
+
 // ── Users / auth ─────────────────────────────────────────────────────────
 
 model User {
@@ -584,14 +590,18 @@ model StationSettings {
   updatedBy    User?    @relation(fields: [updatedById], references: [id])
 }
 
-// ── Stream (HLS encode) settings ──────────────────────────────────────────
+// ── Stream (encode) settings ──────────────────────────────────────────────
 // A single row (app enforces this via findFirst-or-create, same pattern as
 // StationSettings above). Read once by the encoder at boot to build its
-// ffmpeg HLS argv (see apps/encoder/src/process/masterEncoder.ts) -- there is
-// no live-reload path today, so a change here only takes effect the next
-// time the encoder process restarts.
+// ffmpeg argv (HLS: apps/encoder/src/process/masterEncoder.ts / llHlsEncoder.ts,
+// Icecast: icecastEncoder.ts) -- there is no live-reload path yet, so a change
+// here only takes effect the next time the encoder process restarts.
 model StreamSettings {
   id             String      @id @default(cuid())
+  // HLS or the two Icecast mounts. Codec and bitrates apply to both; the
+  // segment and low-latency fields are HLS-only and kept as they are in
+  // Icecast mode, so switching back restores them.
+  outputMode     StreamOutputMode @default(HLS)
   codec          StreamCodec @default(AAC)
   lowBitrateKbps  Int        @default(64)
   highBitrateKbps Int        @default(256)
@@ -702,14 +712,18 @@ model PlaybackHistoryEntry {
 }
 
 // ── Listener samples (v0.5.0) ─────────────────────────────────────────────
-// One row per minute, written by the api's listener sampler. `listeners` is the distinct HLS clients seen
-// during the minute, `peak` the maximum of the 10-second "active in the last 60 s" readings inside it.
+// One row per minute, written by the api's listener sampler from the source of the active output (`source`).
+// HLS: `listeners` is the distinct clients seen during the minute, `peak` the maximum of the 10-second "active in
+// the last 60 s" readings inside it. Icecast (v0.6.0): `listeners` is the highest count of open connections (both
+// mounts summed) polled in the minute, `peak` the maximum of the 10-second readings, never below `listeners`.
 // Kept 25 months, pruned by the api scheduler.
 model ListenerSample {
-  id        String   @id @default(cuid())
-  at        DateTime @unique // start of the minute (UTC)
+  id        String            @id @default(cuid())
+  at        DateTime          @unique // start of the minute (UTC)
   listeners Int
   peak      Int
+  // Which output the minute was counted from (v0.6.0); null for rows written before 0.6, which are all HLS.
+  source    StreamOutputMode?
 }
 
 // ── Command audit log (API -> NATS command publishing) ───────────────────

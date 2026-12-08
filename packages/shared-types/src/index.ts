@@ -25,6 +25,7 @@ export * from "./dto/station.js";
 export * from "./dto/scratch-pad.js";
 export * from "./dto/system-status.js";
 export * from "./dto/stream-settings.js";
+export * from "./dto/public-stream.js";
 export * from "./dto/monitor.js";
 export * from "./dto/presence.js";
 export * from "./dto/listeners.js";

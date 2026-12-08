@@ -1,8 +1,31 @@
 # SPECTADO — Pure Online Radio
 
 A self-hosted online radio platform: a manager control panel for running the station, a public player, and an
-automated ffmpeg-based encoder that produces a continuous multi-bitrate HLS stream from a scheduled/rotated song
-queue, jingles, live mic input, and external stream relays. Everything runs as a single Docker Compose stack.
+automated ffmpeg-based encoder that produces a continuous stream from a scheduled/rotated song queue, jingles, live
+mic input, and external stream relays. The stream goes out as **HLS** (including Low-Latency HLS) or through a
+bundled **Icecast** server (since 0.6.0), whichever the operator chooses. Everything runs as a single Docker Compose
+stack.
+
+## Streaming outputs: HLS and Icecast
+
+The station has one output at a time, chosen in the control panel under **Settings → Stream Settings** and put on
+air with **Apply and Restart** (it restarts only the encoder's output; the programme keeps running):
+
+| Output      | Listener address                                | Qualities                                              | Good for                                                                                  |
+| ----------- | ----------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| **HLS**     | `https://<your address>/master.m3u8`            | low and high in one address; the player picks by itself | Web and mobile players, time-shift (the listener can go back), optional Low-Latency HLS   |
+| **Icecast** | `https://<your address>/stream/low` and `/stream/high` | low and high, each with its own address          | Internet radios, car radios, VLC and other apps that expect a classic MP3/AAC radio stream |
+
+- Both outputs carry the same programme, in two qualities (low and high bitrate), as MP3 or AAC.
+- The public web player and the panel's Monitor follow the chosen output by themselves.
+- The listener count in the panel and in reports works for both: from the playlist requests in HLS, from Icecast's
+  own statistics in Icecast.
+- The addresses of one output answer 404 while the other one is active, so links saved in third-party apps stop
+  working after a switch.
+- Icecast (since 0.6.0) is part of the stack: nothing to install, and it is reachable only through the built-in web
+  server.
+
+Details: [Icecast output](#icecast-output), [Listener counting](#listener-counting).
 
 ## Quick install
 
@@ -76,7 +99,7 @@ Wheels, and encoder/stream configuration.
 </td>
 <td width="50%">
 <img src="screenshots/settings-streamSettings.png" alt="Stream Settings">
-<br><sub><b>Stream Settings</b> — encoder codec/bitrate, HLS segment length/count, and Low-Latency HLS toggle.</sub>
+<br><sub><b>Stream Settings</b> — the output (HLS or Icecast), codec/bitrate, HLS segment length/count and the Low-Latency HLS toggle; the screenshot predates 0.6.0 and does not show the Output and Listener URLs cards or the Apply and Restart banner.</sub>
 </td>
 </tr>
 <tr>
@@ -99,6 +122,14 @@ played. The episode picker can queue any specific episode. The clock-wheel step 
 picker gain a **Podcast** kind: the latest episode, the second latest (newest − 1), a random episode, or (in
 schedule rules only) a fixed episode, each with its own "skip if already played" toggle. See [Podcasts](#podcasts).
 
+**Stream Settings** (Settings → Stream Settings, permission `settings.stream` to change anything; screenshot above is
+from before 0.6.0): an **Output** card (HLS | Icecast; Icecast is disabled, with the reason, until the Icecast
+passwords are set), the codec and the two bitrates (shared by both outputs), the HLS-only cards (segment length and
+count, Low-Latency HLS — hidden in Icecast mode and kept unchanged), a read-only **Listener URLs** card with copy
+buttons for the saved output, and a banner "The saved settings are not applied" with an **Apply and Restart** button whenever
+what is saved differs from what the encoder runs. *Save* only saves; *Apply and Restart* puts it on air. See
+[Icecast output](#icecast-output).
+
 ### Monitor
 
 A pill in the control panel's header (left of the encoder badge) lets a manager listen to the station without opening
@@ -109,9 +140,15 @@ click, so the mode **always starts Off after a reload**; the volume and the outp
 `localStorage`.
 
 - **Off** -- nothing plays.
-- **Stream** -- the real public HLS (`/master.m3u8`, played with `hls.js`, loaded lazily, with the Safari native
-  fallback and the player's 1 s → 30 s retry backoff). This is exactly what listeners hear, a few segments behind the
-  live mix; the pill shows how many seconds.
+- **Stream** -- the real public output, exactly what listeners hear. Which one comes from `GET /public/stream` (the
+  station's *active* output; not `GET /settings/stream`, which most Monitor users may not read), fetched when the
+  popover opens, checked again when Stream starts and re-read every 30 s while it plays, so an output switch is
+  followed without a reload. HLS:
+  `/master.m3u8` played with `hls.js` (loaded lazily, Safari native fallback, the player's 1 s → 30 s retry
+  backoff), a few segments behind the live mix; the pill shows how many seconds. Icecast: a plain `<audio>` on
+  `/stream/high` with the same backoff, volume and output-device handling; the pill says "Stream · delayed" with no
+  number (a progressive stream has no measurable live edge). Code: `hlsLivePlayer.ts`, `icecastLivePlayer.ts`,
+  `monitorStream.ts`.
 - **Realtime** -- an *approximation* with no HLS delay. The panel subscribes to `radio.encoder.status.monitor` (and reads
   `GET /status/monitor` once at start), loads the same library files the encoder is playing (`/library/{songs|jingles|
   ads|voice-tracks}/{id}/audio`), positions them with the encoder clock (offset measured against the `serverTime` of
@@ -155,6 +192,7 @@ elements); browsers without it can only monitor on the system default output.
 - [Users and permissions](#users-and-permissions)
 - [Listener counting](#listener-counting)
 - [Reporting](#reporting)
+- [Icecast output](#icecast-output)
 - [Configuration reference](#configuration-reference)
 - [NATS subject contract](#nats-subject-contract)
 - [Implementation status](#implementation-status)
@@ -184,20 +222,24 @@ elements); browsers without it can only monitor on the system default output.
    real silence (not a filler tone).
 3. **Encoding**: the encoder mixes whatever should currently be audible (queue track, jingle overlay, live mic
    overlay, or an external relay) into a single continuous PCM bus behind one look-ahead peak limiter, which a
-   persistent ffmpeg process encodes into two HLS variants (low/high bitrate AAC) written to a shared volume. Live mic
+   persistent ffmpeg process encodes into two qualities (low/high bitrate, AAC or MP3): either two HLS variants written
+   to a shared volume (the default), or, in Icecast mode, two Icecast mounts the same single ffmpeg pushes to the
+   bundled `icecast` service. Which one is chosen in Stream Settings and put on air with *Apply and Restart*. Live mic
    audio arrives as Opus chunks (browser `MediaRecorder`, 250 ms per websocket message) from the manager's browser;
    the encoder decodes each websocket connection with its own short-lived ffmpeg process into a fixed playout buffer,
    so the mic is about 0.85-0.95 s behind real time by design (see Live Mic).
 4. **Delivery**: Caddy is the _only_ public entry point. It serves the built control panel and player SPAs, reverse
-   proxies the API, serves the HLS output directly from the shared volume, and proxies both the NATS websocket
+   proxies the API, serves the HLS output directly from the shared volume, proxies exactly `/stream/low` and
+   `/stream/high` to the bundled Icecast (nothing else of Icecast is reachable), and proxies both the NATS websocket
    (realtime status) and the encoder's live-mic ingestion websocket. TLS is optional and built in — see Deployment.
 5. **Realtime control**: the control panel sends commands (skip, play jingle, switch live/manual mode, start/stop
    live mic, schedule an external relay) over authenticated HTTP to the API, which publishes them to NATS. The
    encoder consumes those commands and publishes status (now-playing, queue-advanced, live-mic state, the mix state
    for the panel's Monitor, errors, heartbeat) back over
    NATS, which both the API and the control panel's browser (over NATS websocket, subscribe-only) consume directly.
-6. **Public player**: has no visibility into any of the above — it just polls a public, cached "now playing" endpoint
-   and plays the HLS stream.
+6. **Public player**: has no visibility into any of the above — it polls a public, cached "now playing" endpoint and a
+   public "what is on air" endpoint (`GET /public/stream`), and plays the HLS stream or, in Icecast mode, the Icecast
+   mount (Low/High toggle).
 
 ## Architecture
 
@@ -221,6 +263,7 @@ flowchart TB
 
     API["api (Express)"]
     Encoder["encoder (Node + ffmpeg)"]
+    Icecast["icecast (Icecast 2.5)"]
 
     Listener -->|HTTP| Web
     Manager -->|HTTP + NATS-ws| Web
@@ -229,21 +272,24 @@ flowchart TB
     Web -->|"/master.m3u8, *.ts (HLS)"| Encoder
     Web -->|"/realtime (NATS-ws, subscribe-only)"| Nats
     Web -->|"/live-mic (websocket, Opus chunks)"| Encoder
+    Web -->|"/stream/low, /stream/high only"| Icecast
 
     API --> PG
     API --> Redis
     API -->|"presigned URLs"| Garage
+    API -->|"GET /admin/stats every 10 s (listener count, System Status)"| Icecast
     API <-->|"cmd/control publish, status subscribe"| Nats
     API -->|"podcast feeds + episode audio (private-network guard on every hop)"| Publishers["Podcast publishers (internet)"]
 
     Encoder -->|"GET /internal/playback/next, podcast stream proxy"| API
     Encoder <-->|"cmd subscribe, status publish"| Nats
-    Encoder -->|"writes HLS segments"| Web
+    Encoder -->|"writes HLS segments (HLS mode)"| Web
+    Encoder -->|"pushes /low and /high as a source (Icecast mode)"| Icecast
 ```
 
 Two Docker networks enforce the trust boundary: **`data`** (Postgres, Redis, Garage, NATS) is never reachable from the
 public internet, and only `api`/`encoder` bridge into it. **`edge`** carries only what Caddy needs to reach
-(`webserver`, plus `api`/`encoder`/`nats`, which all also join `edge` for exactly the proxied paths above). Garage in
+(`webserver`, plus `api`/`encoder`/`nats`/`icecast`, which all also join `edge` for exactly the proxied paths above). Garage in
 particular is never reached by a browser or by the encoder directly — uploads/reads go through the API, and the
 encoder only ever receives a short-lived presigned URL (or, for a podcast episode, a signed URL of the api's own
 stream proxy). The **api** makes outbound internet requests to podcast publishers (feeds, cover images, episode
@@ -256,16 +302,17 @@ itself, so a third-party feed can't point it at `http://nats:8222/...` or a LAN 
 | Component               | Tech                                          | Role                                                                                                                      |
 | ----------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `apps/api`              | Express 5 + TypeScript 7 + Prisma 7           | Internal API: auth, library, scheduling, clock wheels, queue resolution, NATS command publishing, encoder-facing callback |
-| `apps/encoder`          | Node + TypeScript 7, orchestrates `ffmpeg`    | Produces the live HLS stream; mixes queue/jingle/mic/relay audio; NATS command/status                                     |
+| `apps/encoder`          | Node + TypeScript 7, orchestrates `ffmpeg`    | Produces the live stream (HLS or an Icecast push); mixes queue/jingle/mic/relay audio; NATS command/status                |
 | `apps/control-panel`    | React 19 + React Router 7 + Vite 8 + Tailwind | Manager UI: library, queue, schedule, clock wheels, live mic, settings                                                    |
-| `apps/player`           | React 19 + Vite 8 + Tailwind                  | Public listener page: HLS playback + now-playing metadata                                                                 |
-| `apps/webserver`        | Caddy                                         | Single public entry point: static SPAs, API/HLS/NATS-ws/live-mic-ws reverse proxy, optional automatic HTTPS               |
+| `apps/player`           | React 19 + Vite 8 + Tailwind                  | Public listener page: HLS or Icecast playback (Low/High toggle) + now-playing metadata                                    |
+| `apps/webserver`        | Caddy                                         | Single public entry point: static SPAs, API/HLS/Icecast/NATS-ws/live-mic-ws reverse proxy, optional automatic HTTPS               |
 | `packages/shared-types` | Zod 4 schemas                                 | Wire contract shared by api/control-panel/encoder: DTOs + NATS subjects/payloads                                          |
 | `packages/database`     | Prisma 7                                      | Schema, migrations, seed script, driver-adapter-based `PrismaClient` singleton                                            |
 | Postgres                | —                                             | Metadata, schedule, history, users                                                                                        |
 | Redis                   | —                                             | Now-playing cache for the public player, the latest monitor snapshot, and control-panel presence (`presence:*`, one entry per open panel tab with a 45 s TTL) |
 | Garage (`garage`)       | S3-compatible, single node                    | Song/jingle/cover-art storage (internal only; swappable for any S3-compatible provider). Replaced MinIO — see [Object storage](#object-storage-garage) |
 | NATS                    | —                                             | Realtime command/status bus, with websocket for the browser                                                               |
+| Icecast (`icecast`)     | Icecast 2.5 (Alpine package), own image       | Streaming server for the Icecast output (0.6.0). Always running, internal only (`edge` network, no published port); two fixed mounts `/low` and `/high`. Caddy proxies exactly `/stream/low` and `/stream/high` to it, the encoder pushes both mounts to it in Icecast mode, and the api reads its `/admin/stats` and sets track titles over its admin interface — see [Icecast output](#icecast-output) |
 
 ## Data model
 
@@ -516,6 +563,7 @@ erDiagram
 
     StreamSettings {
         string id PK
+        StreamOutputMode outputMode
         StreamCodec codec
         int lowBitrateKbps
         int highBitrateKbps
@@ -566,6 +614,7 @@ erDiagram
         datetime at UK
         int listeners
         int peak
+        StreamOutputMode source
     }
 
     CommandAuditLog {
@@ -602,6 +651,7 @@ packages/
   database/         Prisma schema, migrations, seed script
   config/typescript/ Shared tsconfig bases
 infra/docker/nats/  NATS server config (auth + websocket)
+infra/docker/icecast/ Icecast image: config template + entrypoint that fills in the passwords
 infra/docker/garage/ Garage config (garage.toml) + the idempotent garage-init bootstrap (Dockerfile + init.sh)
 docker-compose.yml           Base stack definition
 docker-compose.override.yml  Auto-merged for local dev (hot reload, host ports for DB/Garage/NATS)
@@ -617,15 +667,16 @@ deploy/install.sh            Deployment helper: generates secrets, writes docker
 - Docker and Docker Compose (v2 CLI, i.e. `docker compose`, not `docker-compose`)
 - Node.js 24+ and pnpm **10.34.9** (pinned by the root `packageManager` field — `corepack enable` picks it up, or run
   `npx pnpm@10.34.9 …`) — only needed if you want to run commands (typecheck, tests, migrations) outside Docker
-- Nothing else — Postgres/Redis/Garage/NATS/ffmpeg all run inside containers
+- Nothing else — Postgres/Redis/Garage/NATS/Icecast/ffmpeg all run inside containers
 
 ### Toolchain and dependency policy
 
 - **Pinned toolchain.** Every image uses an exact Node 24 tag (`node:24.22.3-alpine`; the encoder uses
   `node:24.22.3-bookworm-slim` for Debian's ffmpeg) and activates pnpm 10.34.9 via corepack, matching `packageManager`.
   Third-party images are pinned too (`postgres:16.16-alpine3.24`, `redis:7.2.17-alpine3.22`, `nats:2.15.3-alpine`,
-  `caddy:2.11.9-alpine`, `dxflrs/garage:v2.6.0`), and the encoder builds GPAC from the `v26.07.0` release tag
-  (`ARG GPAC_REF`). Redis stays on 7.2 (the last BSD-licensed line) and Postgres on 16 (the data volume's major).
+  `caddy:2.11.9-alpine`, `dxflrs/garage:v2.6.0`), the Icecast image is `alpine:3.24.4` with Alpine's own `icecast~2.5`
+  package (any 2.5.x revision; an exact revision pin breaks the build once Alpine replaces it), and the encoder builds
+  GPAC from the `v26.07.0` release tag (`ARG GPAC_REF`). Redis stays on 7.2 (the last BSD-licensed line) and Postgres on 16 (the data volume's major).
 - **Release-age delay.** `pnpm-workspace.yaml` sets `minimumReleaseAge: 10080` — pnpm refuses to resolve any version
   published less than 7 days ago (`ERR_PNPM_NO_MATURE_MATCHING_VERSION`). Wait, or pick an older version; don't add
   exclusions to dodge it.
@@ -647,7 +698,9 @@ deploy/install.sh            Deployment helper: generates secrets, writes docker
 cp .env.example .env
 # edit .env: at minimum change every "change-me" password/secret, and fill in the four empty Garage values
 # (S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, GARAGE_RPC_SECRET, GARAGE_ADMIN_TOKEN) with keys you generate using
-# the commands in the comments next to them -- Compose refuses to start until they are set
+# the commands in the comments next to them -- Compose refuses to start until they are set.
+# Optional: ICECAST_SOURCE_PASSWORD and ICECAST_ADMIN_PASSWORD (openssl rand -hex 24 each) -- only needed to try the
+# Icecast output; left empty the stack runs on HLS and the Icecast option in Stream Settings is disabled
 
 pnpm install    # optional, only needed for local typecheck/prisma CLI use outside docker
 pnpm run dev
@@ -706,7 +759,9 @@ Then open:
 
 - Player: `http://localhost/`
 - Control panel: `http://localhost/manage/` (log in with the seeded admin user)
-- Live HLS stream directly: `http://localhost/master.m3u8`
+- Live HLS stream directly: `http://localhost/master.m3u8` (HLS output, the default)
+- Icecast mounts, while the Icecast output is on air: `http://localhost/stream/low` and `http://localhost/stream/high`
+  (see [Icecast output](#icecast-output); Icecast's own status pages are on `http://127.0.0.1:8100` in the dev stack only)
 - API health: `http://localhost/api/healthz`
 
 If port 80 is already taken on your machine, see [Troubleshooting](#troubleshooting) — don't edit
@@ -723,8 +778,8 @@ docker compose --profile dev-hmr up -d control-panel-dev player-dev
 Every push to `main` and every `vX.Y.Z` tag builds the whole stack from source and publishes it to GitHub Packages
 (see [Image publishing](#image-publishing-github-packages)). A deployment therefore needs **one file** —
 [`deploy/docker-compose.yml`](deploy/docker-compose.yml) — plus its environment variables: no source checkout, no
-build, no bind-mounted config files (the Caddyfile, both SPAs, the NATS config and `garage.toml` are baked into the
-images). That makes it usable as-is from `docker compose`, Portainer, Dockge, Komodo and similar tools.
+build, no bind-mounted config files (the Caddyfile, both SPAs, the NATS config, the Icecast config template and
+`garage.toml` are baked into the images). That makes it usable as-is from `docker compose`, Portainer, Dockge, Komodo and similar tools.
 
 Requirements: Docker with the Compose plugin (Compose ≥ 2.20), `linux/amd64` or `linux/arm64`, and for automatic HTTPS
 a domain whose DNS points at the host with ports 80/443 reachable from the internet.
@@ -786,6 +841,24 @@ changed compose file, re-run `install.sh` in the same directory first — it ref
 every value already in `.env` (including any variables you added yourself). In Portainer: update the stack with
 "Re-pull image and redeploy".
 
+**Upgrading from 0.5.x to 0.6.0 (Icecast output).** Nothing is required: the station stays on HLS, the database
+migration adds the output switch (default `HLS`) and nothing in `.env` has to change. To be able to use the Icecast
+output:
+
+1. Take the new compose file. It adds a seventh image, **`icecast`** (pulled automatically), and the service of the
+   same name, always running, with no published port. Re-run `install.sh` in the install directory: it refreshes
+   `docker-compose.yml`, **generates** the two new secrets `ICECAST_SOURCE_PASSWORD` and `ICECAST_ADMIN_PASSWORD`
+   (`openssl rand -hex 24`) and keeps everything else already in `.env`. By hand or in Portainer, add the two
+   variables yourself (any value; each once) and, if you copied the compose file, the `icecast` service and the new
+   `environment:` entries of `api` and `encoder`.
+2. `docker compose pull && docker compose up -d`. The `webserver` image carries the new `/stream/low` and
+   `/stream/high` routes; the encoder and api pick the secrets up on that recreate.
+3. In **Settings → Stream Settings** choose *Icecast*, *Save*, then *Apply and Restart*. The Icecast output stays unavailable
+   (its option is disabled) while either password is empty — HLS is never affected.
+
+Optional: `ICECAST_MAX_LISTENERS` (default `1000`). Going back is the same three clicks with *HLS*. Links to
+`/master.m3u8` stop working while Icecast is on air, and the `/stream/*` links stop while HLS is.
+
 ### Things to know
 
 - **Volumes hold everything**: `pg_data` (database), `garage_meta`/`garage_data` (media library), `caddy_data`
@@ -799,9 +872,14 @@ every value already in `.env` (including any variables you added yourself). In P
   re-activates the account, restores role ADMIN and logs that admin out everywhere. See
   [Users and permissions](#users-and-permissions).
 - **Ports.** Only the `webserver` (Caddy) publishes ports: `WEBSERVER_HOST_PORT` (80) and `WEBSERVER_HTTPS_PORT` (443,
-  always bound — change it if taken, even without a domain). Everything else stays on internal networks.
+  always bound — change it if taken, even without a domain). Everything else stays on internal networks. The bundled
+  `icecast` service publishes nothing in a deployment; listeners reach it only through Caddy's `/stream/low` and
+  `/stream/high`. (The dev stack maps its status pages to `127.0.0.1:8100`, loopback only.)
+- **Icecast secrets.** `ICECAST_SOURCE_PASSWORD` and `ICECAST_ADMIN_PASSWORD` are optional (generated by
+  `install.sh`). Rotating them is cheap — Icecast keeps no state: change both in `.env`, then
+  `docker compose up -d icecast api encoder`.
 - **`PUBLIC_BASE_URL`** must be the origin users actually open: it drives the `ws(s)://` NATS URL handed to the control
-  panel, and its scheme decides the auth cookies' `Secure` flag (`https://…` = Secure; override with
+  panel and the absolute listener URLs (`GET /public/stream`, Stream Settings → Listener URLs), and its scheme decides the auth cookies' `Secure` flag (`https://…` = Secure; override with
   `COOKIE_SECURE=true|false`).
 - **External S3.** Garage can be swapped for any S3-compatible provider by setting `S3_ENDPOINT`, `S3_REGION` and the
   credentials — the API uses the AWS SDK v3 with `forcePathStyle`, not a Garage-specific client (then drop
@@ -814,7 +892,7 @@ every value already in `.env` (including any variables you added yourself). In P
 
 ### Image publishing (GitHub Packages)
 
-[`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml) builds six images for `linux/amd64` and
+[`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml) builds seven images for `linux/amd64` and
 `linux/arm64` (each on its native runner, no emulation) and pushes them to
 `ghcr.io/spectado/pure-online-radio/<name>`:
 
@@ -824,6 +902,7 @@ every value already in `.env` (including any variables you added yourself). In P
 | `encoder`     | `apps/encoder/Dockerfile`               | ffmpeg/GPAC HLS encoder                                               |
 | `webserver`   | `apps/webserver/Dockerfile`             | Caddy + Caddyfile + the built player and control panel                |
 | `nats`        | `infra/docker/nats/Dockerfile`          | NATS with the auth/websocket config template                          |
+| `icecast`     | `infra/docker/icecast/Dockerfile`       | Icecast 2.5 with the config template (Icecast output mode)            |
 | `garage`      | `infra/docker/garage/Dockerfile.server` | upstream `dxflrs/garage` + this stack's `garage.toml`                 |
 | `garage-init` | `infra/docker/garage/Dockerfile`        | one-shot storage bootstrap                                            |
 
@@ -1121,13 +1200,36 @@ Design and trade-offs: [ADR-0017](docs/adr/0017-presence-transport-http-heartbea
 
 The top bar shows a headphone chip with the number of people listening; the airplay report (0.5.0) uses the same
 data per minute and per played item. Design and rejected alternatives:
-[ADR-0020](docs/adr/0020-listener-counting-via-caddy-playlist-log-file-tailed-by-the-api.md).
+[ADR-0020](docs/adr/0020-listener-counting-via-caddy-playlist-log-file-tailed-by-the-api.md) (HLS) and
+[ADR-0023](docs/adr/0023-listener-counting-in-icecast-mode-polling-admin-stats-open-connections-one-series-tagged-by-source.md)
+(Icecast, 0.6.0).
 
-- **Definition.** A *listener* is a distinct client (client IP + User-Agent) that fetched an HLS playlist
-  (`*.m3u8`, status 200/304) within the last 60 s. Every HLS player re-fetches its media playlist every segment
-  duration (a few seconds at most), so a playing client is never older than that; `master.m3u8` is fetched once per
-  session. This counts **all** HLS players — the public web player, VLC, apps, the panel's own Stream monitor — not
-  just the web player.
+- **Two sources, one series (0.6.0).** The count comes from the source that matches the station's **active**
+  output — the mode in a fresh encoder heartbeat, else the saved setting (`settings/activeOutputMode.ts`) — so it
+  follows what listeners actually get, not a saved-but-not-applied change. The two definitions differ:
+  - **HLS:** a *listener* is a distinct client (client IP + User-Agent) that fetched an HLS playlist (`*.m3u8`,
+    status 200/304) within the last 60 s. Every HLS player re-fetches its media playlist every segment duration (a
+    few seconds at most), so a playing client is never older than that; `master.m3u8` is fetched once per session.
+  - **Icecast:** a *listener* is an **open connection** to `/low` or `/high`, both mounts summed, as Icecast's
+    `GET /admin/stats` reports it (`<listeners>` per `<source mount>`). No 60 s window: a player is counted while
+    its connection is open and drops out at the next poll after it closes (a paused web player closes it). Two tabs
+    or a reconnect overlap count twice; there is no distinct-client keying (Icecast sees only Caddy's address).
+
+  Both count **all** players — the public web player, VLC, apps, the panel's own Stream monitor — not just the web
+  player. Both sources keep running in both modes (the log tailer below, and the Icecast poll that System Status
+  needs anyway); only the active one is published, served and written. Each minute row records which one counted it
+  (`ListenerSample.source`, `HLS` / `ICECAST`; null on rows written before 0.6, which are all HLS). History, the
+  System Status chart, Reports and the CSV read one continuous series and ignore `source`, so a month with a switch
+  mixes both definitions.
+- **Icecast poll** (`apps/api/src/modules/icecast/icecastPoller.ts`). Every 10 s, 5 s after each :00/:10/…
+  boundary, the api calls `GET /admin/stats` on `ICECAST_URL` as `admin` (3 s timeout, the password only in the
+  `Authorization` header). One poll feeds both the Icecast listener source
+  (`listeners/icecastListenerSource.ts`) and the System Status `icecast` component, which reuses a result up to 25 s
+  old and otherwise polls on the spot (single-flight, so a status request never doubles a poll in flight and never
+  waits longer than the 3 s timeout). The source is **unavailable** after a failed poll (unreachable, timeout, wrong
+  password, unreadable XML), with no admin password configured (no request is made at all), or when its last good
+  reading is over 25 s old; meanwhile its live count reads 0 and `listenersAtStart` is null. In HLS mode the poll
+  still runs (6 small requests a minute), so a switch to Icecast has a reading at once.
 - **Transport: a shared log file.** Caddy logs `.m3u8` requests (`log_name hls_listeners` in the `@m3u8` block) to a
   named logger that appends one JSON line per request to `/var/log/listeners/playlists.log`, a rolling file
   (≤ 1 MiB, one rolled backup, rolled at least every 10 min, response headers dropped) on the **`listener_log`
@@ -1139,7 +1241,7 @@ data per minute and per played item. Design and rejected alternatives:
   to a new IP, and TCP blocks the request on a slow or vanished api (measured: every playlist request hung) — see
   ADR-0020. Playlist requests therefore don't appear in the webserver's stdout access log; segments and everything
   else still do.
-- **Collector** (`apps/api/src/modules/listeners/`). The api polls the file every second (`logTailer.ts`, like
+- **HLS collector** (`apps/api/src/modules/listeners/`). The api polls the file every second (`logTailer.ts`, like
   `tail -F`): it starts at the file's **end** (older lines predate the process), follows a roll (drains the renamed
   file, then reads the new one from its start), restarts at 0 after truncation, reads at most 4 MiB per poll and
   drops lines over 64 KiB. It parses each line and keys the client as a truncated
@@ -1148,9 +1250,10 @@ data per minute and per played item. Design and rejected alternatives:
   lives only in memory and rotates every UTC day (a client spanning midnight is carried over to its new key, not
   counted twice), so a key can't be linked across days or api restarts. At most 200 000 clients and 8 User-Agents per
   client IP are tracked at once (see Known limits).
-- **Live count.** Every 10 s (aligned to :00/:10/…) the api reads the active count and publishes
-  `{listeners, at}` on `radio.control.listeners`; `GET /status/listeners` (any logged-in user) returns the same
-  shape computed on the spot. The panel loads it once (and after a NATS reconnect), then follows the subject
+- **Live count.** Every 10 s (aligned to :00/:10/…) the api reads the active source's count and publishes
+  `{listeners, at, source}` on `radio.control.listeners` (`source` = the active mode, optional in the schema);
+  `GET /status/listeners` (any logged-in user) returns the same shape computed on the spot. The chip's tooltip
+  says which definition the number uses. The panel loads it once (and after a NATS reconnect), then follows the subject
   (`apps/control-panel/src/lib/listenerStore.ts`, `ListenerCountChip`).
 - **Last 24 hours.** `GET /status/listeners/history?hours=24` (`system.view`, like `GET /status`; `hours` 1–48,
   default 24, larger values are clamped to 48) returns the minute samples of the window in 5-minute buckets (10-minute
@@ -1159,14 +1262,27 @@ data per minute and per played item. Design and rejected alternatives:
   (`ListenerHistorySchema` in `packages/shared-types/src/dto/listeners.ts`). The System Status page charts it under
   Components (refreshed every minute, hour ticks in the station time zone; stretches without data are shaded).
 - **Minute samples.** On each minute boundary the api upserts a `ListenerSample {at (minute start, UTC), listeners,
-  peak}`: `listeners` = distinct clients seen during that minute, `peak` = the highest of that minute's 10-second
-  readings. Minutes with nobody listening are written as zeros, so a missing row means the api was down across that
+  peak, source}`: `listeners` = the source's minute value (HLS: distinct clients seen during that minute; Icecast:
+  the highest of that minute's polls), `peak` = the highest of that minute's 10-second readings. Each source has
+  its own sampler (`listenerSampler.ts`, typed against the `ListenerSource` interface in `listenerSource.ts`), and
+  `listenerCounting.ts` takes a finished minute whole from the source that was active at the minute's **last**
+  reading: a switch in the middle of a minute gives that source's own value for the full minute (never a sum or a
+  mix of the two definitions), tagged with it. An Icecast row's `peak` is never below its `listeners`: the readings
+  are taken 5 s after the polls, so the :55 poll is read only at the next minute's :00, and the peak is raised to the
+  minute value (in an HLS row the two are different measures and `listeners` can exceed `peak`). Minutes with nobody listening are written as zeros, so a missing row means the api was down across that
   minute boundary (a restart within a minute leaves an undercounted row instead, see Known limits). Samples older
   than 25 months are deleted hourly by the api scheduler (`scheduler/listenerSampleRetention.ts`).
-- **History.** When the encoder claims the next item, the current count is stored in
-  `PlaybackHistoryEntry.listenersAtStart` (null when the collector isn't following the log file, e.g. the
-  `listener_log` volume isn't mounted or the webserver hasn't written it yet).
+- **History.** When the encoder claims the next item, the active source's current count is stored in
+  `PlaybackHistoryEntry.listenersAtStart` — null while that source is unavailable: in HLS mode when the collector
+  isn't following the log file (the `listener_log` volume isn't mounted or the webserver hasn't written it yet), in
+  Icecast mode when the last `/admin/stats` poll failed or is stale.
 - **Known limits.**
+  - **HLS and Icecast numbers are not the same measure.** HLS counts a player for 60 s after its last playlist
+    fetch; Icecast counts open connections at the poll. Right after a switch the new source starts low (listeners
+    reconnect over several seconds) and HLS players that already left still count for up to 60 s if you switch
+    back. The minute the switch falls in belongs to one source only (above).
+  - **Icecast unavailable in Icecast mode** (down, wrong admin password): minutes are still written, as 0 — the
+    same as HLS with no log file.
   - **Reverse proxy / CDN in front of Caddy:** every request then comes from the proxy's address, so all listeners
     with the same User-Agent collapse into one, unless Caddy's [`trusted_proxies`](https://caddyserver.com/docs/caddyfile/options#trusted-proxies)
     is configured so `client_ip` is taken from `X-Forwarded-For` (see Troubleshooting).
@@ -1184,8 +1300,8 @@ data per minute and per played item. Design and rejected alternatives:
     still raise the count. Operators who need more can rate-limit `*.m3u8` per client at the edge (a CDN/proxy in
     front, or a Caddy build with a rate-limit plugin; the stock image has none).
   - **More than 8 players behind one address with different User-Agents** (a large office NAT) count as 8.
-  - **The panel's own Stream monitor counts as a listener**, as does any test client fetching playlists (one
-    `curl` of `master.m3u8` counts for 60 s).
+  - **The panel's own Stream monitor counts as a listener** in both modes, as does any test client (in HLS mode one
+    `curl` of `master.m3u8` counts for 60 s; in Icecast mode a `curl` of `/stream/high` counts while it runs).
 
 ## Reporting
 
@@ -1226,6 +1342,221 @@ Admin and Station manager templates) on the page and on all three api routes. De
   `GET /reports/listeners?month=` (`hours[]` with `avg`/`max`). Two queries per report, aggregation in memory
   (`apps/api/src/modules/reports/`).
 
+## Icecast output
+
+Since 0.6.0 the station can send its stream through a bundled Icecast server instead of HLS. Agreed scope:
+[`docs/briefs/v0.6.0-icecast.md`](docs/briefs/v0.6.0-icecast.md); decisions and rejected alternatives:
+[ADR-0022](docs/adr/0022-icecast-output-mode-exclusive-hls-icecast-switch-bundled-icecast-service-fixed.md) (the
+output mode) and
+[ADR-0023](docs/adr/0023-listener-counting-in-icecast-mode-polling-admin-stats-open-connections-one-series-tagged-by-source.md)
+(listener counting). What is verified, and what still needs a manual pass, is under
+[Implementation status](#implementation-status).
+
+**Quick use.** Settings → Stream Settings → Output → *Icecast* → *Save* → *Apply and Restart* (confirm). Listeners drop for a
+few seconds and then play `https://<your address>/stream/low` or `/stream/high`; the web player and the panel Monitor
+switch by themselves. Choosing *HLS* and applying again goes back. Needs `ICECAST_SOURCE_PASSWORD` and
+`ICECAST_ADMIN_PASSWORD` (generated by `install.sh`; see Troubleshooting when the option is greyed out).
+
+| What                | Icecast mode                                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------------------------ |
+| Listener addresses  | `/stream/low` (mono 44.1 kHz, the low bitrate) and `/stream/high` (stereo 48 kHz, the high bitrate), on `PUBLIC_BASE_URL` |
+| Codecs              | MP3 (`audio/mpeg`) or AAC (ADTS, `audio/aac`), the Stream Settings codec; both mounts use the same one |
+| Players             | the web player (Low/High toggle, starts on High), VLC and other apps, internet and car radios; anything that opens an HTTP audio stream |
+| Track titles        | ICY `StreamTitle` on both mounts (apps that ask for metadata); the web player uses `/public/now-playing` |
+| Latency             | roughly 5 to 15 s behind the mix, no time-shift (HLS has both); the Monitor's Stream pill shows no number |
+| Listener count      | open connections on both mounts, see [Listener counting](#listener-counting) |
+| Not supported       | both outputs at once, an external Icecast server, editable mount names, Ogg/Opus, listing in public directories |
+
+- **Output switch.** Settings → Stream Settings → *Output*: HLS (standard or LL-HLS, as before) **or** Icecast,
+  never both. Stored as `StreamSettings.outputMode` (`HLS` | `ICECAST`, default `HLS`). Codec and both bitrates
+  apply to both modes; the segment and low-latency values are HLS-only, hidden in Icecast mode and kept unchanged,
+  so switching back restores them ("LL-HLS requires AAC" is checked only in HLS mode). The Icecast choice is
+  disabled unless the api has `ICECAST_ADMIN_PASSWORD` (`icecastAvailable` in `GET /settings/stream`); saving
+  Icecast without it answers 409. **The encoder also needs `ICECAST_SOURCE_PASSWORD`**: without it the encoder
+  refuses Icecast mode, publishes a `status.error` (component `output`, severity critical) and runs HLS from the
+  same settings. Like every stream setting, a saved change goes on air with **Apply and Restart** (below) or on the next
+  encoder restart; *Save* alone changes nothing that runs.
+- **Apply and Restart** (Stream Settings, permission `settings.stream`). *Save* only saves. While the saved settings differ
+  from what the encoder runs, the page shows "The saved settings are not applied" (which fields, and what runs) with
+  an **Apply and Restart** button; a confirmation says listeners drop for a few seconds and, for an output switch, that the
+  listener URL changes. `POST /settings/stream/apply` sends `radio.encoder.cmd.output.reload` and waits up to 25 s
+  for the encoder's ack: **200** `{result:"applied"}`, **502** `{result:"failed", message}` (the encoder's reason),
+  **504** (no answer in time), **503** (NATS down, nothing sent), **202** `{result:"pending"}` when the encoder has
+  sent no heartbeat for 15 s ("will apply when the encoder starts"; nothing is sent). Every attempt is audited
+  (`streamSettings.apply`, with the result) besides the usual `CommandAuditLog` row. On the encoder
+  (`apps/encoder/src/process/outputReloader.ts`) the command re-reads `GET /internal/stream-settings` and swaps the
+  output pipeline through the `OutputHost`: the old ffmpeg (and gpac for LL-HLS) is stopped and has released the
+  master FIFO before the new one starts, while the mixer, queue, live mic and relay keep running (the `FifoWriter`
+  drops PCM during the gap, so a playing track goes on, it is not restarted or skipped). Then it waits up to 10 s for
+  the new output to become healthy **and to stay healthy for 1.5 s** -- an HLS pipeline counts as healthy from the
+  moment its ffmpeg is spawned, so an ffmpeg that dies right away is not answered as "applied". Measured on the dev
+  stack: HLS → Icecast acked in about 3 s with `/stream/high` playing and `/master.m3u8` already 404; Icecast → HLS
+  acked in about 1.5 s, with `/master.m3u8` already there for LL-HLS and about 2.5 s after the ack for standard HLS
+  with 4 s segments (the first segment has to close; a player that switches at once gets a 404 and retries).
+  The outcomes, i.e. the defined state after each failure:
+  - settings unchanged in effect (same mode, codec, bitrates and, for HLS, segment and low-latency values): nothing
+    is restarted, no listener drops; only the bookkeeping (`updatedAt`) moves;
+  - the settings cannot be read from the api: **nothing changes**, the old output keeps running, the apply fails;
+  - Icecast without `ICECAST_SOURCE_PASSWORD`: **HLS runs from the new settings** (as at boot), a critical
+    `status.error` is published, the apply fails with the reason, and the refusal stays visible (below);
+  - the new pipeline's `start()` throws: **the previous pipeline and its settings are started again**, the apply
+    fails;
+  - the new output is not healthy within 10 s, or does not stay healthy (e.g. Icecast down or rejecting the source,
+    an ffmpeg that exits again and again): **the new pipeline stays**
+    and keeps retrying with the usual backoff (it is what was saved, so it is not rolled back), the apply fails with
+    the last push error, which the heartbeat keeps reporting while the output is unhealthy.
+
+  The encoder publishes a heartbeat right before every reload ack, so the api already knows what runs when the panel
+  re-reads. A plain encoder restart still applies the saved settings.
+- **"Applied" is what runs.** The heartbeat carries the running pipeline: `outputMode`, `runningSettings` (codec,
+  both bitrates, segment length/count, low latency -- after an Icecast refusal, the HLS pipeline built from the
+  given settings), `appliedSettingsUpdatedAt` and `outputError` (the refusal, or the last output failure while the
+  output is unhealthy; null otherwise). `GET`/`PATCH /settings/stream` answer `apply: { state, running, differences,
+  outputError }` with `state` `applied` | `notApplied` | `encoderOffline`, computed field by field
+  (`streamPipelineDifferences()` in `packages/shared-types/src/dto/stream-settings.ts`, `apps/api/src/modules/settings/applyStatus.ts`):
+  the mode, codec and both bitrates always count, the HLS-only fields only when HLS is saved. Not by `updatedAt` --
+  after an Icecast refusal the timestamps match while the mode differs. The encoder's `outputError` is shown on Stream
+  Settings ("The encoder reports: ...") and as the *Encoder* component's message in System Status, which is
+  *Degraded* while it is set even if the (HLS) output itself is healthy.
+- **Encoder push.** `apps/encoder/src/process/icecastEncoder.ts`: one ffmpeg reads the master PCM FIFO, `asplit`s
+  it and pushes both mounts — `/low` mono 44.1 kHz at the low bitrate, `/high` stereo 48 kHz at the high bitrate
+  (the intended HLS variants too; standard HLS currently does not honour that, see the known issue under
+  [Implementation status](#implementation-status)). MP3 goes out as `audio/mpeg` (libmp3lame), AAC as ADTS `audio/aac`. Each mount is
+  announced with `ice_public 0` (never listed in directories). The source password is passed with `-password`
+  (never in the URL) and shown as `***` in the encoder's spawn log, and in the argv Node attaches to the error
+  of a spawn that fails. Reconnect is the encoder's usual
+  process-supervisor backoff (0.5 s doubling to 8 s): ffmpeg exits when Icecast drops the source, and a fresh push
+  starts — after `docker compose restart icecast` both mounts are back within a few seconds (about 5 s measured),
+  and the failure reason (ffmpeg's last line, password scrubbed) is published as a `status.error` -- not for an
+  exit the encoder asked for (ffmpeg answers the SIGTERM of an output swap with exit code 255). Starting the
+  Icecast output deletes the HLS files (`master.m3u8`, `low/`, `high/`) from the `hls_output` volume, so
+  `/master.m3u8` answers 404 instead of a frozen playlist; switching back to HLS writes them again.
+- **Health.** The push is healthy only while ffmpeg's `-progress` output time keeps advancing (within 10 s), not
+  merely while the process runs; the heartbeat's `hlsWriterHealthy` carries that ("output healthy" in both modes,
+  name kept), `currentSegment` is null in Icecast mode, and the heartbeat now reports `outputMode` and
+  `appliedSettingsUpdatedAt` (the `updatedAt` of the settings the running pipeline started with), `runningSettings`
+  and `outputError` (above). The api treats the mode of a fresh heartbeat as the **active** mode (falling back to the
+  saved one when the encoder is silent), since the saved mode applies only with *Apply and Restart* or a restart. While the push progresses the encoder touches
+  `/run/encoder/icecast.progress` (removed when the push stops, and by the entrypoint at container start, so a
+  file left by a killed process never vouches for a new one); the container healthcheck (prod overlay and `deploy/docker-compose.yml`) accepts
+  either a fresh HLS playlist or a fresh progress file.
+
+- **Service.** `icecast` (`infra/docker/icecast/`, Icecast 2.5) runs always, on the `edge` network only, with no
+  published port (dev: its status pages on `127.0.0.1:8100`). Two fixed mounts, `/low` and `/high`. Source user
+  `source`, admin user `admin`; without `ICECAST_SOURCE_PASSWORD` / `ICECAST_ADMIN_PASSWORD` the container picks
+  random passwords on every start, so it runs but cannot be used.
+- **Public addresses.** `/stream/low` and `/stream/high`, through Caddy only. The Caddyfile's `handle /stream/*` is
+  an allowlist: `GET`/`HEAD` on exactly those two paths are proxied (unbuffered, no gzip, `Cache-Control: no-store`),
+  and the path sent to Icecast is rebuilt as the literal `/low` or `/high`, never taken from the client's raw path.
+  Every other `/stream/*` path or method answers 404 from Caddy, so Icecast's admin and stats pages and a source
+  `PUT` are never public. A mount with no source connected answers Icecast's own 404; with the `icecast` container
+  down the two paths answer 502 and the rest of the site is unaffected (webserver does not depend on it). Icecast
+  answers `HEAD` on a mount with 405.
+- **`GET /public/stream`** (public, `Cache-Control: public, max-age=10`): what listeners should open *now*, from
+  the active output mode (the running encoder's heartbeat, the saved mode while the encoder is silent). HLS:
+  `{ mode: "HLS", hls: { url: "/master.m3u8", absoluteUrl } }`; Icecast: `{ mode: "ICECAST", icecast: { low, high } }`,
+  each with `url` (`/stream/low` / `/stream/high`), `absoluteUrl` (on `PUBLIC_BASE_URL`), `codec`, `contentType`
+  and `bitrateKbps`. Mode, codec and bitrates are the *running* ones (the heartbeat's `runningSettings`), so a saved
+  change is not announced before it is applied; only while the encoder is silent (or for an encoder that does not
+  report them) do the saved values stand in. The settings row is cached for 5 s, as every open player polls this
+  route. Built by `buildPublicStream()` (`packages/shared-types/src/dto/public-stream.ts`).
+- **Web player.** Reads `GET /public/stream` on load, every 30 s (also in a background tab) and when the tab comes
+  back, and plays with the matching engine (`apps/player/src/components/AudioElement.tsx`): HLS exactly as before,
+  or Icecast as a plain `<audio>` on the chosen mount. Icecast Play sets the mount URL with a cache-busting `?t=`
+  so every Play joins the live edge; Pause removes the source and calls `load()`, which closes the connection, so a
+  paused listener is no longer counted by Icecast. `error`, `ended` and a `waiting`/`stalled` playback that has not
+  moved on after 10 s reconnect with the same 1 s → 30 s backoff. The browser pauses the element by itself when the
+  stream breaks (Chrome: `error` then `pause` when the source drops or the mount answers 404; a clean end: `pause`
+  then `ended`); those pauses, and any the engine causes by replacing or removing the source, do not flip the UI to
+  paused, while a pause of a healthy stream (headset, lock screen) does and closes the connection. A *Low / High*
+  toggle (with the bitrate as its tooltip) shows only in Icecast mode; it starts on High and is remembered in
+  `localStorage` (`spectado-player-quality`). An output switch or a quality change swaps the source while playing.
+  A codec or bitrate change in the answer alone does not reconnect anyone (by the time the answer carries it the
+  encoder has already applied it: the mount dropped, and the reconnect picked the new codec up). Play pressed before the
+  first answer starts as soon as it arrives. The answer is validated (`PublicStreamSchema`); if it fails or does
+  not parse on the first load (an api older than 0.6), the player plays HLS, and later a failed poll keeps the last
+  answer.
+- **Listener URLs** (Stream Settings): a read-only card with copy buttons showing the absolute URLs of the *saved*
+  output — `/master.m3u8`, or `/stream/low` and `/stream/high` with codec and bitrate — on `PUBLIC_BASE_URL`
+  (`publicBaseUrl` in `GET /settings/stream`), built by the same helper as `GET /public/stream`.
+- **A webserver restart cuts every Icecast listener** (an HLS player just re-fetches; a plain HTTP stream has to
+  reconnect).
+- **System Status.** The api polls `GET /admin/stats` on `ICECAST_URL` as `admin` every 10 s (3 s timeout; the
+  password goes only into the `Authorization` header and is never logged or returned; one poll shared with the
+  listener count, see [Listener counting](#listener-counting)) and shows
+  an `icecast` component: *Idle* with "Not configured" when `ICECAST_ADMIN_PASSWORD` is empty (the api then never
+  calls Icecast), *Down* with the reason when Icecast does not answer with usable stats (unreachable, wrong
+  password), and otherwise by the active output mode: in HLS mode *Idle* ("the station's output is HLS"); in Icecast
+  mode *Operational* when both mounts have a source, *Degraded* naming the mount without one, *Down* when neither
+  has. The *Encoder* component's "unhealthy" message names the output too ("HLS writer unhealthy" / "Icecast push
+  unhealthy"). Code: `apps/api/src/modules/icecast/`, `apps/api/src/modules/status/icecastComponent.ts` and
+  `apps/api/src/modules/settings/activeOutputMode.ts`.
+- **Track titles in Icecast mode.** ffmpeg cannot change an ICY title mid-stream, so the api sets it over Icecast's
+  admin interface: `GET /admin/metadata?mount=/low|/high&mode=updinfo&charset=UTF-8&song=<text>` as `admin` (3 s
+  timeout; mount and text percent-encoded as UTF-8; the password only in the `Authorization` header, never in the URL,
+  a log line or an error). Listeners of `/stream/low` and `/stream/high` see it as `StreamTitle` when their player
+  asks for ICY metadata (VLC, car radios, most apps; a browser `<audio>` cannot read it, so the web player keeps
+  using `GET /public/now-playing`). Two triggers, one rule ("each mount carries the text for the item on air"):
+  - **A now-playing change.** The NATS subscriber caches the encoder's `nowPlaying` status and hands it to
+    `icecastTitleSync.ts`, which pushes the text to both mounts at once (an unchanged text, e.g. the republish after
+    a playback-mode change, is skipped). The newest status always wins: one that was overtaken while it was being
+    worked out sends nothing, and a text that arrives while a call to a mount is still running goes out right after
+    it (one call per mount at a time).
+  - **Every `/admin/stats` poll** (the shared 10 s poll from [Listener counting](#listener-counting)): a connected
+    mount whose title is missing or different gets the wanted text again, because a source reconnect (encoder
+    restart, `docker compose restart icecast`, *Apply and Restart*) clears it. The wanted text is the cached now-playing, or
+    the station name when nothing is cached; the poll compares a mount with the text wanted now, not with what was
+    last sent, so a mount left on an older title is corrected too. While the mounts carry the text of the last
+    status the poll reads nothing; after 60 s it works the text out again (one Redis and one database read), which
+    also picks up a renamed station while a jingle or silence is on air. At most one push per mount per 8 s, so
+    on-demand polls (System Status) cannot hammer Icecast.
+  The text is only what `/public/now-playing` already shows listeners, never more: a song is `Artist - Title` (or
+  the title or artist alone); a podcast episode is a track too, so `Podcast - Episode`; an external relay is its
+  name; a jingle, filler or silence is the **station name** (a jingle's title is an internal label; so is "nothing
+  playing" for a listener), as is any item without a usable title. A live presenter does not change now-playing, so
+  the title stays that of the last item. Control characters are flattened to spaces and the text is cut at 200
+  characters. Calls are made only while the **active** output mode is Icecast and `ICECAST_ADMIN_PASSWORD` is set;
+  in HLS mode the api makes none. A failure never throws, blocks playback or the now-playing flow, or retries on a
+  timer: the next now-playing change or the next poll is the retry, and the warning (reason only) is logged at most
+  every 5 minutes per mount. A 404 ("the mount has no source", seen for a moment while the encoder is switching) is
+  a debug line. The mounts carry `<charset>UTF-8</charset>` in the Icecast config: Icecast's default (ISO-8859-1)
+  sends Czech letters outside Latin-1 (ř, š, č, ž, ů, ň, ť) as `*` in the ICY stream. A title containing `';`
+  can still confuse a naive ICY parser (Icecast does not escape quotes). Code: `apps/api/src/modules/icecast/`
+  (`icecastMetadata.ts` text and URL, `icecastTitleSync.ts` when to push; the stats parser reads each mount's
+  `<x_icy_title>`).
+- **Limits.**
+  - `ICECAST_MAX_LISTENERS` (default 1000) is Icecast's `<clients>` limit: every connection counts, listeners, the
+    two sources and the api's stats polls, and further listeners are refused at that point. Icecast's own default
+    would be 100. There is no per-address limit.
+  - A listener uses the stream's bitrate for as long as the connection is open (the defaults are 256 kbps high and
+    64 kbps low; the Listener URLs card shows the saved values), through Caddy and the host's network
+    link, so the uplink, not Icecast, is the usual ceiling. A client that cannot keep up is dropped by Icecast once
+    it falls more than 512 KiB behind (`queue-size`) and has to reconnect.
+  - A mount exists only while the encoder pushes it; the burst Icecast sends a new listener is 64 KiB.
+  - Latency is roughly 5 to 15 s behind the mix, and there is no way to go back in time. A webserver restart cuts
+    every Icecast listener.
+  - Codec: both mounts always use the one codec of Stream Settings. AAC plays in Safari (checked by hand by
+    the owner); if some other player does not play AAC, choose MP3.
+- **Security.**
+  - Icecast is never published and has no route from outside: Caddy's allowlist answers `GET`/`HEAD` on exactly
+    `/stream/low` and `/stream/high` and 404 for everything else under `/stream/`, so `/stream/admin/...`, the status
+    pages and a source `PUT`/`SOURCE` are unreachable (checked through Caddy: all 404).
+  - The two passwords are secrets of the stack (in `.env` only). The api and encoder send them in an `Authorization`
+    header and a `-password` argument; they are never put in a URL, a log line (the spawn log and the argv Node
+    attaches to a failed spawn are masked), a DTO (`GET /settings/stream` carries only `icecastAvailable`), an audit
+    row or a NATS message. Icecast runs as a non-root user, its access log goes to `/dev/null` (it would hold
+    listener addresses and User-Agents), and a run with empty passwords uses random ones, never Icecast's stock ones.
+  - `POST /settings/stream/apply` and saving the output need `settings.stream` and are audited.
+  - Listeners are not authenticated (a public radio stream); the only client address Icecast sees is Caddy's.
+- **Trying a mount by hand** (dev stack, with the station in HLS mode so the mount is free). Push a test tone from
+  the encoder container, then listen at `http://localhost:8000/stream/high`:
+
+  ```sh
+  docker compose exec -T -e PW="$(grep '^ICECAST_SOURCE_PASSWORD=' .env | cut -d= -f2-)" encoder sh -c \
+    'timeout 60 ffmpeg -hide_banner -loglevel error -re -f lavfi -i sine=frequency=440 -c:a libmp3lame -b:a 128k \
+     -f mp3 -content_type audio/mpeg -password "$PW" icecast://source@icecast:8000/high'
+  ```
+
 ## Configuration reference
 
 Most environment variables are documented in `.env.example`. Compose only forwards the variables it lists per service, so optional
@@ -1243,9 +1574,14 @@ effect from `.env` unless you add them to the service's `environment:` in `docke
 | `ENCODER_CALLBACK_TOKEN`                                                      | api, encoder                   | Shared secret guarding `GET /internal/playback/next` (and HMAC key of the encoder's signed podcast stream URLs)                                                                            |
 | `PODCAST_ALLOW_PRIVATE_NETWORKS`                                              | api                            | `false` (default): every podcast fetch (feed, cover image, episode audio — on air and in previews) is refused when any hop resolves to a private/loopback/link-local address. `true` only if you subscribe to feeds hosted on your LAN — it also lets a feed reach the stack's internal services |
 | `INTERNAL_API_URL`                                                            | api                            | Optional (default `http://api:3000`): the api's base URL as the encoder reaches it, used in podcast stream URLs. Only change it if you rename the `api` service; not wired through compose |
+| `ICECAST_SOURCE_PASSWORD`                                                     | icecast, encoder               | Optional, 0.6.0 (`openssl rand -hex 24`; `install.sh` generates it, also on a re-run). **icecast:** the password a source must present (user `source`). **encoder:** pushes `/low` and `/high` with it in Icecast output mode (never in the URL, masked in its logs). Empty = Icecast picks a random one on every start (so nothing can connect) and the encoder refuses Icecast mode, publishes a critical error and runs HLS |
+| `ICECAST_ADMIN_PASSWORD`                                                      | icecast, api                   | Optional, 0.6.0 (`openssl rand -hex 24`; generated by `install.sh`). **icecast:** the admin login (user `admin`). **api:** polls `GET /admin/stats` with it every 10 s (listener count in Icecast mode, System Status) and sets track titles over `/admin/metadata`. Empty = Icecast picks a random one; the api never calls Icecast, System Status says "Not configured" and Stream Settings will not save the Icecast output (409; the option is disabled) |
+| `ICECAST_MAX_LISTENERS`                                                       | icecast                        | Optional (default `1000`, Icecast's own default is 100): the most clients Icecast accepts at once. Every connection counts: listeners, the two sources and the api's stats polls |
+| `ICECAST_URL`                                                                 | api                            | Optional (default `http://icecast:8000`; compose sets it, there is no external-Icecast support): where the api reaches the bundled Icecast |
+| `ICECAST_HOST`, `ICECAST_PORT`                                                | encoder                        | Optional (defaults `icecast` and `8000`): where the encoder pushes the mounts. Read by the encoder but not wired through compose, so they have no effect from `.env` |
 | `JWT_SECRET`                                                                  | api                            | Signs the httpOnly access/refresh cookies issued on login                                                                                                                                  |
 | `SEED_ADMIN_USERNAME`, `SEED_ADMIN_PASSWORD`, `SEED_ADMIN_RESET_PASSWORD`     | api-migrate (deploy), seed     | The seeded first admin. `SEED_ADMIN_RESET_PASSWORD=true` (deploy default `false`; unset = reset when you run the seed by hand) resets its password, re-activates it, restores ADMIN and logs it out everywhere — lockout recovery; set it back to `false` afterwards |
-| `PUBLIC_BASE_URL`                                                             | api                            | Public origin; drives the NATS-ws URL handed to the control panel and (by its scheme) the auth cookies' `Secure` flag. The SPAs' `env-config.js` is same-origin (`/api`) and no longer uses it |
+| `PUBLIC_BASE_URL`                                                             | api                            | Public origin; drives the NATS-ws URL handed to the control panel, the absolute listener URLs (`GET /public/stream`, Stream Settings → Listener URLs) and (by its scheme) the auth cookies' `Secure` flag. The SPAs' `env-config.js` is same-origin (`/api`) and no longer uses it |
 | `COOKIE_SECURE`                                                               | api                            | Optional `true`/`false` override for the auth cookies' `Secure` flag (default: follows `PUBLIC_BASE_URL`'s scheme)                                                                          |
 | `WEBSERVER_HOST_PORT`                                                         | webserver                      | Host port Caddy binds to for HTTP (default `80`) — change if that port is already taken locally                                                                                             |
 | `WEBSERVER_HTTPS_PORT`                                                        | webserver                      | Host port Caddy binds to for HTTPS (default `443`) — only serves anything when `SITE_ADDRESS` is set, but is **always bound**, so it must be free (or changed, e.g. `8443`) locally too |
@@ -1259,9 +1595,9 @@ Defined once in `packages/shared-types/src/nats/subjects.ts` and enforced at the
 
 | Namespace                | Publisher | Subscribers                    | Purpose                                                                                                   |
 | ------------------------ | --------- | ------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `radio.encoder.cmd.*`    | api       | encoder                        | Commands: advance/skip, set mode, play/stop jingle, start/stop live mic + set music-duck volume, start/stop/cancel external relay |
-| `radio.encoder.status.*` | encoder   | api, control-panel (read-only) | Telemetry: now-playing (`durationEstimated: true` = no reliable end — every podcast episode, which plays to its natural EOF), queue-advanced, jingle/relay start-stop, `live.state` (every live-mic session as `sessions[]` — plus the deprecated single `session` for one release — and the music volume; also embedded in the heartbeat, whose `activeSlots.micSessions` counts the presenters on air), `live.levels` (who is talking: per-session `talking` flags, evaluated every 500 ms, sent on change only), `monitor` (the mix state for the panel's Realtime monitor: primary track/relay/silence, crossfade, jingle overlay, mic flag + music volume; sent on every change and again on every heartbeat tick; the api also caches the latest one for `GET /status/monitor`), errors, heartbeat, command acks |
-| `radio.control.*`        | api       | control-panel (read-only)      | API-originated broadcasts not sourced from the encoder: mode confirmation, queue-updated signal, alerts, `presence` (full snapshot of who is logged in to the panel — see [Presence](#presence-who-is-online)), `listeners` (`{listeners, at}`, the live HLS listener count, every 10 s — see [Listener counting](#listener-counting)) |
+| `radio.encoder.cmd.*`    | api       | encoder                        | Commands: advance/skip, set mode, play/stop jingle, start/stop live mic + set music-duck volume, start/stop/cancel external relay, `output.reload` (Stream Settings → Apply and Restart: re-read the stream settings and swap the output pipeline) |
+| `radio.encoder.status.*` | encoder   | api, control-panel (read-only) | Telemetry: now-playing (`durationEstimated: true` = no reliable end — every podcast episode, which plays to its natural EOF), queue-advanced, jingle/relay start-stop, `live.state` (every live-mic session as `sessions[]` and the music volume; also embedded in the heartbeat, whose `activeSlots.micSessions` counts the presenters on air), `live.levels` (who is talking: per-session `talking` flags, evaluated every 500 ms, sent on change only), `monitor` (the mix state for the panel's Realtime monitor: primary track/relay/silence, crossfade, jingle overlay, mic flag + music volume; sent on every change and again on every heartbeat tick; the api also caches the latest one for `GET /status/monitor`), errors, heartbeat (besides uptime, slots and output health: `outputMode` = the output the running pipeline produces, which the api treats as the **active** mode; `runningSettings`, `appliedSettingsUpdatedAt` and `outputError` = what runs and why it differs from what was asked; all but `outputMode` optional, so a pre-0.6 encoder still parses, as `HLS`), command acks (`commandAck` `{commandId, ok, error}`; the answer to `output.reload` is `ok: true` once the new output stayed healthy, else `ok: false` with the reason) |
+| `radio.control.*`        | api       | control-panel (read-only)      | API-originated broadcasts not sourced from the encoder: mode confirmation, queue-updated signal, alerts, `presence` (full snapshot of who is logged in to the panel — see [Presence](#presence-who-is-online)), `listeners` (`{listeners, at, source}`, the live listener count of the active output, HLS or Icecast, every 10 s; `source` = which one counted, `HLS` or `ICECAST`, optional so an older panel parses it — see [Listener counting](#listener-counting)) |
 
 The control panel's browser NATS credential is **subscribe-only** across the board — every command flows
 browser → authenticated HTTP → API → NATS, never browser → NATS directly, so every command is authorized and
@@ -1275,9 +1611,86 @@ The project started as an infrastructure-first scaffold; every feature below has
 presence and several presenters on the live mic — is released (2026-12-07): covered by automated tests (all five
 phases below) and checked by hand in the browser.
 
+**v0.6.0 (Icecast output mode) — released** (AAC over Icecast in Safari checked by hand by the owner; [Icecast output](#icecast-output);
+brief `docs/briefs/v0.6.0-icecast.md`, [ADR-0022](docs/adr/0022-icecast-output-mode-exclusive-hls-icecast-switch-bundled-icecast-service-fixed.md),
+[ADR-0023](docs/adr/0023-listener-counting-in-icecast-mode-polling-admin-stats-open-connections-one-series-tagged-by-source.md)).
+Not "verified by hand" yet: see the end of this paragraph for exactly what was and was not tried.
+
+What is implemented, by phase:
+
+1. **Service, Caddy, System Status.** The `icecast` service and image (`infra/docker/icecast/`, Icecast 2.5, in both
+   compose files and published as the seventh image); the Caddy allowlist for `GET`/`HEAD` on exactly `/stream/low` and
+   `/stream/high` (every other `/stream/*` path or method is a 404), mirrored in the System Status routing diagram
+   (`webRouting.ts`) and both Vite dev proxies; the `icecast` System Status component.
+2. **Contract, migration, encoder push.** `StreamSettings.outputMode` and the nullable `ListenerSample.source`
+   (migration `20261210120000_stream_output_mode`), the heartbeat's `outputMode`, `appliedSettingsUpdatedAt`,
+   `runningSettings` and `outputError`, the Output switch in Stream Settings (409 without the Icecast secrets), and
+   `icecastEncoder.ts` (one ffmpeg, two mounts, progress-based health, password masking, HLS files removed on start)
+   behind an `OutputHost`.
+3. **Player, Monitor, `GET /public/stream`.** The active mode and URLs, the web player's Icecast engine with the
+   Low/High toggle and engine swap on an output switch, the Monitor's Icecast player, the Listener URLs card.
+4. **Listener counting from Icecast** ([Listener counting](#listener-counting)): one shared 10 s `/admin/stats` poll, an
+   Icecast listener source, the active mode picks the source, `source` on each minute row and on
+   `radio.control.listeners`.
+5. **Apply and Restart:** `POST /settings/stream/apply`, `radio.encoder.cmd.output.reload`, the encoder's `OutputReloader`, the
+   field-by-field "applied" comparison, the "not applied" banner and the refusal/error reporting.
+6. **Track titles to Icecast** (ICY `StreamTitle` through `/admin/metadata`, UTF-8).
+7. **Docs and release 0.6.0:** this README, ADR-0022/0023, the ADR-0008 note, the CHANGELOG, the version bump.
+
+Tests: unit tests cover the new logic in every phase (stream-settings and public-stream contract helpers, the api's
+Icecast poller, listener source, facade and sampler, title sync and metadata URL building, the active-mode helper, the
+applied-state comparison and the apply route with its audit, the route matrix, the encoder's Icecast argument building and supervision, the
+`OutputHost` and `OutputReloader` failure outcomes, the command router entry, the player's stream helpers, the panel's
+apply helpers, the Caddyfile/routing-table parity); `pnpm typecheck` and `pnpm test` are green at the repo root.
+
+How it was verified, all on the dev stack (`pnpm run dev`) with curl, ffprobe and `docker compose` unless noted:
+
+- **Output and mounts.** With Icecast saved and the encoder restarted, and later by Apply and Restart: `/stream/low` and
+  `/stream/high` play through Caddy at `:8000` in MP3 and in AAC (ffprobe: low mono 44.1 kHz, high stereo 48 kHz),
+  `/master.m3u8` is 404, both mounts are back about 5 s after `docker compose restart icecast`, the source password
+  appears in none of the encoder, api or webserver logs, an encoder without `ICECAST_SOURCE_PASSWORD` runs
+  HLS and reports why, and switching back to HLS and LL-HLS works with the kept segment settings.
+- **Apply and Restart**, no container restarted for the applies: saving changed nothing that runs; Apply answered `applied` after
+  1.5 to 3 s; HLS → Icecast → HLS, LL-HLS on and off, a high-bitrate-only change (HLS master `BANDWIDTH` 281600 →
+  211200; Icecast `/high` MP3 256 → 192 kb/s) and a codec change; the playing queue item kept its `startedAt` across
+  every reload; 202 with the encoder stopped (applied when it started); 502 with the refusal (encoder without the
+  source password), and after 10 s with `icecast` stopped (the pipeline retried and recovered by itself); one audit
+  row per attempt. The review found and fixed an HLS apply being acked 40 ms after the spawn whatever became of the
+  ffmpeg, and a bogus `status.error` after every apply away from Icecast.
+- **Listener counting.** Two `curl`s on the mounts raised `GET /status/listeners` and the NATS count to 2 within about
+  10 s and the count fell at the first poll after they ended; minute rows carry `source = ICECAST`, then `HLS` after
+  the switch back (HLS: two playlist-fetching `curl`s counted for 60 s after their last fetch); the minute of a switch
+  is one row of one source; one 1-hour history reads across both. With the `icecast` container paused, `GET /status`
+  still answered in about 20 ms and showed the component as `error` from the next poll.
+- **Edge.** `/stream/admin/stats`, a `PUT` and a `SOURCE` on `/stream/high` answer 404 through Caddy.
+- **Track titles.** After a real track change the title was on both mounts (`/admin/stats` and `StreamTitle='…';` in
+  `curl -H "Icy-MetaData: 1"` on `/stream/high`, also through Caddy); a Czech title with quotes arrived as UTF-8; after
+  `docker compose restart icecast` both mounts had their title again within 10 s; in HLS mode the api made no call.
+- **One browser, scripted.** A headless Chrome 158 against the rebuilt bundles (real clicks, audio muted): in the
+  player Play, Pause (Icecast listeners back to 0), the Low/High toggle and its memory, a pause from outside the page,
+  the reconnect after an encoder restart, the engine swap Icecast → HLS → Icecast while playing, a saved-but-not-applied
+  codec change (no reconnect), MP3 and AAC; in the panel the Listener URLs card, the Monitor's Stream mode on Icecast
+  ("Stream · delayed", 1 listener, 0 after Off), and Save → banner → Apply and Restart → confirmation → toast.
+
+**Checked by hand by the owner:** AAC over Icecast plays in **Safari**. **Not reported as tried:** playback in
+**Firefox** and **iOS Safari** in the web player, and in
+**VLC** (ICY titles were read only with curl, never in a player); how it sounds; the copy buttons, the *Idle* badge and
+the routing diagram row in a real browser; the Icecast listener chip/chart/report in a browser; a switch on a fresh
+install from the published images and on an upgraded 0.5.3 install (the dev stack was used, not the published
+images). Not tried in code either: a live mic session or a relay across a reload (the code path does not touch
+them), and a real podcast episode, relay or jingle on air for the title text (only test statuses and unit tests).
+
+**Known issue found on the way, not fixed (pre-existing, out of 0.6.0's scope):** in **standard** (non-LL) HLS mode
+`masterEncoder.ts` gives both variants the same audio: its unindexed `-b:a`/`-ar`/`-ac` options apply the last one
+(stereo 48 kHz at the *high* bitrate) to both, so `low/` and `high/` are encoded identically (master playlist
+`BANDWIDTH` equal for both; measured again on 2026-12-08 at 64/256 kbps AAC: `BANDWIDTH=281600` twice, and ffprobe
+shows both variants as stereo 48 kHz at about 263 kb/s). LL-HLS and the Icecast push are correct (low mono 44.1 kHz at the low bitrate). The likely
+fix is `-b:a:0`/`-ar:a:0`/`-ac:a:0` and `…:1`; it changes what HLS listeners hear and wants a listening and
+variant-switching check, so it is left for its own change.
+
 **Real and verified:**
 
-- Full Docker Compose stack (all 7 long-running services (postgres, redis, garage, nats, api, encoder, webserver) + 4 one-shot containers (garage-init, api-migrate, control-panel-build, player-build)) builds and boots cleanly from scratch, including the database migration.
+- Full Docker Compose stack (all 8 long-running services (postgres, redis, garage, nats, icecast, api, encoder, webserver) + 4 one-shot containers (garage-init, api-migrate, control-panel-build, player-build)) builds and boots cleanly from scratch, including the database migration.
 - Login (JWT httpOnly cookies), `/auth/me`, NATS-ws credential broker.
 - **Permissions (0.4.0, phase 1)** — per-user permission keys with ADMIN as superuser, every api route guarded and
   checked against `apps/api/src/routePermissions.ts` by a route-matrix test, per-request user lookup with
@@ -1751,21 +2164,25 @@ phases below) and checked by hand in the browser.
   attachment` with the track's title as filename -- a new optional param on the shared `streamAudioResponse` helper
   every library media type's `/:id/audio` route already uses for preview, so the same mechanism is available to
   songs/jingles/ads if they want a download link later.
-- **Stream Settings** (`StreamSettings`, Settings → Stream Settings) — codec (AAC/MP3), low/high variant bitrate,
-  HLS segment length + segment count (the live-edge/time-shift/DVR window is `segmentSeconds × segmentCount`), and a
-  **real** Low Latency HLS toggle. The encoder fetches this singleton row once at boot (`GET
+- **Stream Settings** (`StreamSettings`, Settings → Stream Settings) — the output (HLS or Icecast, 0.6.0: see
+  [Icecast output](#icecast-output); the rest of this entry is the HLS side), codec (AAC/MP3), low/high variant
+  bitrate, HLS segment length + segment count (the live-edge/time-shift/DVR window is `segmentSeconds × segmentCount`), and a
+  **real** Low Latency HLS toggle. The encoder fetches this singleton row at boot (`GET
   /internal/stream-settings`, retried a few times, falling back to the pipeline's original hardcoded values if the
-  API never answers) and picks its pipeline from it — there is no live-reload path, so a saved change only takes
-  effect the next time the encoder process restarts (the settings page says so). Orphaned segments that could
+  API never answers) and picks its pipeline from it; a saved change goes on air with **Apply and Restart** on the settings
+  page (`radio.encoder.cmd.output.reload`, which re-reads the row and swaps only the output pipeline -- see
+  [Icecast output](#icecast-output)) or on the next encoder restart. Orphaned segments that could
   previously accumulate forever across encoder crash-restarts (a muxer's own segment-deletion logic only prunes
   segments *its own* process created — a fresh process after a crash never knew about the previous one's files) are
   fixed by wiping and recreating the output directories on every (re)spawn of either pipeline below, not just the
   initial boot.
 
-  **Two genuinely different pipelines, selected by `lowLatencyEnabled`** (`apps/encoder/src/index.ts` constructs
-  one or the other, never both):
+  **Two genuinely different HLS pipelines, selected by `lowLatencyEnabled`** (`apps/encoder/src/process/outputHost.ts`
+  constructs one or the other — or, in Icecast mode, `icecastEncoder.ts` instead — never two at once):
   - **Standard** (`lowLatencyEnabled: false`) — `apps/encoder/src/process/masterEncoder.ts`, unchanged from before
     this feature: a single ffmpeg process does encode *and* HLS muxing (`-f hls`, mpegts segments) in one step.
+    **Known issue:** this pipeline currently encodes `low/` and `high/` identically (both at the high bitrate) -- see
+    the note at the top of this section.
   - **Low Latency HLS** (`lowLatencyEnabled: true`) — `apps/encoder/src/process/llHlsEncoder.ts`, a real,
     spec-compliant LL-HLS pipeline (`EXT-X-PART`/`EXT-X-PRELOAD-HINT`, byte-range parts), *not* the old
     reduced-segment-length approximation this feature originally shipped with. ffmpeg's own HLS muxer has zero
@@ -2335,6 +2752,54 @@ the `log hls_listeners` block in the Caddyfile still comes **before** the plain 
 to the listener log file. (Before 0.5.0 shipped, the transport was UDP to `api:5140`, which silently stopped counting
 when the api was recreated onto a new IP; the file transport has no address to go stale — ADR-0020.)
 
+**The Icecast option in Stream Settings is greyed out / saving Icecast answers 409.** The api has no
+`ICECAST_ADMIN_PASSWORD` (`icecastAvailable` is false). Set `ICECAST_ADMIN_PASSWORD` **and** `ICECAST_SOURCE_PASSWORD`
+in `.env` (`install.sh` generates both; on an install that predates 0.6.0 re-run it in the install directory, or add
+them by hand with `openssl rand -hex 24`), then `docker compose up -d` so the icecast, api and encoder containers are
+recreated with them. Check with `docker compose exec api printenv ICECAST_ADMIN_PASSWORD | wc -c` (more than 1) and the
+same for `ICECAST_SOURCE_PASSWORD` in `encoder`. If only the source password is missing the option is enabled but the
+encoder refuses Icecast mode: it runs HLS and System Status shows the *Encoder* as *Degraded* with the reason (see
+below). HLS is never affected either way.
+
+**"I saved Icecast (or another stream setting) but nothing changed" / the banner "The saved settings are not
+applied".** Expected: *Save* only saves, since 0.6.0. Press **Apply and Restart** (the banner lists what differs and what runs).
+Listeners drop for a few seconds. If Apply answers **202** "will apply when the encoder starts" the encoder has sent no
+heartbeat for 15 s; start it (`docker compose up -d encoder`) and it applies the saved settings on boot. **502** carries
+the encoder's reason: *Icecast needs ICECAST_SOURCE_PASSWORD* (the encoder then runs HLS from the new settings; set
+the variable, recreate the encoder, apply again), or the new output did not become healthy (is the `icecast` container
+up and healthy, is the source password the same in `icecast` and `encoder`? the encoder keeps retrying by itself, so
+the banner clears once it works). **504** means no answer within 25 s; look at `docker compose logs encoder`. A plain
+encoder restart also applies whatever is saved.
+
+**`/stream/low` or `/stream/high` answers 404 (or the player says the stream is unavailable).** A mount exists only
+while the encoder pushes it: in **HLS mode** both are 404 by design (use `/master.m3u8`); in Icecast mode a 404 for a
+few seconds after Apply and Restart, an encoder restart or `docker compose restart icecast` is the source reconnecting (the
+mounts are back in about 5 s; players retry by themselves). A lasting 404 in Icecast mode: *System Status → Icecast*
+names the mount without a source; check `docker compose logs encoder` for the push error. A **502** instead means the
+`icecast` container is down. A 404 for any other `/stream/…` path (for example `/stream/admin/stats`) is the Caddy
+allowlist working.
+
+**`/master.m3u8` answers 404 in Icecast mode.** By design: starting the Icecast output deletes the HLS files, so a
+listener's old HLS link gets a 404 and not a frozen playlist. Third-party links to either output stop while the other
+is on air. Switch back with Stream Settings → HLS → Save → Apply and Restart (the playlist appears about one segment later; with
+Low-Latency HLS at once).
+
+**Every Icecast listener was cut when the webserver was restarted or recreated.** Expected: Caddy proxies the open
+streams, so a restart of `webserver` (a `docker compose pull && up -d` that recreates it) closes every connection.
+Players reconnect on their own if they retry (the web player does, 1 s → 30 s backoff); an app or a car radio may
+need pressing play. HLS players only re-fetch playlists and barely notice. Restart the webserver at a quiet time.
+
+**The listener count jumps when switching between HLS and Icecast, or the two modes disagree.** The definitions differ,
+and both are by design: HLS counts a client for 60 s after its last playlist fetch, Icecast counts open connections
+at the poll (see [Listener counting](#listener-counting)). Right after a switch the new source starts low while listeners
+reconnect, and old HLS players still count for up to 60 s. Minute rows record their source (`ListenerSample.source`).
+Counts stuck at 0 in Icecast mode while people listen: System Status → *Icecast* is *Down* or *Not configured*
+(wrong or missing `ICECAST_ADMIN_PASSWORD` in the api), in which case minutes are written as 0.
+
+**`curl -I` (HEAD) on `/stream/high` answers 405.** Icecast itself answers HEAD on a mount with 405 (Caddy passes it
+through); `GET` works. Use `curl -s -o /dev/null -w '%{http_code} %{content_type}\n' --max-time 3 URL` (a GET that you
+stop after a moment) or `ffprobe URL` to check a mount.
+
 ## Releases
 
 Changes are listed per version in [CHANGELOG.md](CHANGELOG.md). Each release bumps `version` in every
@@ -2347,5 +2812,5 @@ Licensed under the [Apache License, Version 2.0](LICENSE) — free to use, modif
 commercially; keep the license and the [NOTICE](NOTICE) file with any copy.
 
 The published Docker images additionally bundle third-party software under its own licenses — notably ffmpeg and
-GPAC (GPL/LGPL) in the `encoder` image, plus Caddy, NATS, Garage, PostgreSQL and Redis. Those licenses apply to the
+GPAC (GPL/LGPL) in the `encoder` image, Icecast (GPL v2) in the `icecast` image, plus Caddy, NATS, Garage, PostgreSQL and Redis. Those licenses apply to the
 respective components, not to this project's source code.

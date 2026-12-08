@@ -10,7 +10,7 @@
 
 /** Where a route ends up. `healthKey` is the ComponentStatusDTO.key from GET /status whose health colours it. */
 export type RoutingTargetKey =
-  "webserver" | "blocked" | "api" | "nats" | "encoder" | "hls" | "control-panel" | "player";
+  "webserver" | "blocked" | "api" | "nats" | "encoder" | "hls" | "icecast" | "control-panel" | "player";
 
 export interface RoutingTarget {
   key: RoutingTargetKey;
@@ -78,7 +78,15 @@ export const ROUTING_TARGETS: readonly RoutingTarget[] = [
     label: "HLS stream files",
     detail: "/var/www/hls (hls_output volume, written by the encoder)",
     healthKey: "encoder",
-    remark: ".m3u8 hits are logged to the listener_log volume, which the api tails to count listeners",
+    remark: ".m3u8 hits are logged to the listener_log volume, which the api tails to count listeners in HLS mode",
+  },
+  {
+    key: "icecast",
+    label: "Icecast streams",
+    detail: "icecast:8000 (bundled Icecast, mounts /low and /high)",
+    healthKey: "icecast",
+    remark:
+      "only these two mounts are public; Icecast's admin, stats and source endpoints answer 404 here (the api reads /admin/stats directly to count listeners in Icecast mode)",
   },
   {
     key: "control-panel",
@@ -164,6 +172,15 @@ export const WEB_ROUTES: readonly WebRoute[] = [
     pattern: "*.mp4",
     target: "hls",
     notes: ["public, 30 s", "CORS *"],
+  },
+  // One site-level block: the GET/HEAD allowlist for the two mounts and the 404 for the rest are nested inside it
+  // (the Caddyfile comment says why), so it is one row here.
+  {
+    directive: "handle",
+    matcher: "/stream/*",
+    pattern: "GET/HEAD /stream/low, /stream/high",
+    target: "icecast",
+    notes: ["rewritten to /low, /high", "no-store", "no gzip", "unbuffered", "any other /stream/* path or method: 404"],
   },
   {
     directive: "redir",

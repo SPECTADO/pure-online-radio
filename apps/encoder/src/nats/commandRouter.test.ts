@@ -84,6 +84,46 @@ describe("handleCommand", () => {
   });
 });
 
+describe("output.reload", () => {
+  function reloadSetup(reload: () => Promise<void>) {
+    const published: { subject: string; data: unknown }[] = [];
+    const nats = { publish: (subject: string, data: unknown) => published.push({ subject, data }) };
+    let calls = 0;
+    const controllers = {
+      outputReloader: {
+        reload: async () => {
+          calls++;
+          await reload();
+        },
+      },
+    } as unknown as CommandControllers;
+    return { published, nats, controllers, calls: () => calls };
+  }
+
+  it("routes radio.encoder.cmd.output.reload to the reloader and acks ok once it resolved", async () => {
+    const { published, nats, controllers, calls } = reloadSetup(async () => {});
+    const { logger } = capturingLogger();
+    await handleCommand(nats, logger, controllers, "radio.encoder.cmd.output.reload", { commandId: "r-1" });
+    expect(calls()).toBe(1);
+    expect(published).toEqual([
+      { subject: NATS_SUBJECTS.encoderStatus.commandAck, data: { commandId: "r-1", ok: true, error: null } },
+    ]);
+  });
+
+  it("acks ok:false with the reloader's reason", async () => {
+    const { published, nats, controllers } = reloadSetup(async () => {
+      throw new Error("Icecast output selected but ICECAST_SOURCE_PASSWORD is not set for the encoder; running HLS instead");
+    });
+    const { logger } = capturingLogger();
+    await handleCommand(nats, logger, controllers, NATS_SUBJECTS.cmd.outputReload, { commandId: "r-2" });
+    expect(published[0]!.data).toEqual({
+      commandId: "r-2",
+      ok: false,
+      error: "Icecast output selected but ICECAST_SOURCE_PASSWORD is not set for the encoder; running HLS instead",
+    });
+  });
+});
+
 describe("redactCommandPayload", () => {
   it("replaces the token and leaves everything else", () => {
     expect(redactCommandPayload({ a: 1, token: "x" })).toEqual({ a: 1, token: "[redacted]" });

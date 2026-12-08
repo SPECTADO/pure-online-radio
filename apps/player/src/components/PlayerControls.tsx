@@ -1,7 +1,18 @@
+import type { IcecastQuality } from "@spectado/shared-types";
+
+/** The Low/High toggle: shown only in Icecast mode, where the listener picks the mount. */
+interface QualityChoice {
+  value: IcecastQuality;
+  lowKbps: number;
+  highKbps: number;
+  onChange: (quality: IcecastQuality) => void;
+}
+
 interface PlayerControlsProps {
   playing: boolean;
   muted: boolean;
   volume: number;
+  qualities: QualityChoice | null;
   onTogglePlay: () => void;
   onToggleMute: () => void;
   onVolumeChange: (volume: number) => void;
@@ -11,6 +22,7 @@ export function PlayerControls({
   playing,
   muted,
   volume,
+  qualities,
   onTogglePlay,
   onToggleMute,
   onVolumeChange,
@@ -54,6 +66,31 @@ export function PlayerControls({
           className="h-1.5 w-full cursor-pointer accent-white"
         />
       </div>
+
+      {qualities && (
+        <div role="radiogroup" aria-label="Stream quality" className="flex rounded-full border border-slate-700 p-0.5 text-xs">
+          {(
+            [
+              ["low", "Low", qualities.lowKbps],
+              ["high", "High", qualities.highKbps],
+            ] as const
+          ).map(([value, label, kbps]) => (
+            <button
+              key={value}
+              type="button"
+              role="radio"
+              aria-checked={qualities.value === value}
+              onClick={() => qualities.onChange(value)}
+              title={`${kbps} kbps`}
+              className={`rounded-full px-3 py-1 font-medium transition ${
+                qualities.value === value ? "bg-white text-slate-900" : "text-slate-400 hover:text-white"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

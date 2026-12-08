@@ -3,6 +3,7 @@ import { PlaybackModeSchema } from "../dto/common.js";
 import { NowPlayingSchema } from "../dto/now-playing.js";
 import { PresenceSnapshotSchema } from "../dto/presence.js";
 import { ListenerCountSchema } from "../dto/listeners.js";
+import { StreamOutputModeSchema, StreamPipelineSettingsSchema } from "../dto/stream-settings.js";
 import { LiveSessionStateSchema } from "../live-mic/protocol.js";
 
 /** Every command/status/control payload agreed on by api <-> encoder <-> control-panel. */
@@ -93,6 +94,12 @@ export type RelayStopCommand = z.infer<typeof RelayStopCommandSchema>;
 export const RelayCancelCommandSchema = z.object({ commandId: z.string(), relayId: z.string() });
 export type RelayCancelCommand = z.infer<typeof RelayCancelCommandSchema>;
 
+// "Apply and Restart" (v0.6.0): the encoder re-reads the saved stream settings (GET /internal/stream-settings) and swaps its
+// output pipeline; the mixer, queue, live mic and relay keep running. Acked once the new output is up (ok:true), or
+// with the reason it is not (could not read the settings, Icecast refused, the new output not healthy in time).
+export const OutputReloadCommandSchema = z.object({ commandId: z.string() });
+export type OutputReloadCommand = z.infer<typeof OutputReloadCommandSchema>;
+
 // --- encoder status (encoder -> api, api -> control-panel via re-broadcast or direct subscribe) ---
 
 // 3x the encoder's default 5s heartbeat interval (HEARTBEAT_INTERVAL_MS) -- enough
@@ -156,10 +163,25 @@ export const HeartbeatStatusSchema = z.object({
     micSessions: z.number().int().nonnegative(),
   }),
   mixerUnderruns: z.number().int().nonnegative(),
+  // The output the running pipeline produces (v0.6.0). The api treats this as the ACTIVE mode: the saved setting
+  // can differ until the encoder applies it. Defaulted for a pre-0.6 encoder, which only knew HLS.
+  outputMode: StreamOutputModeSchema.default("HLS"),
+  // `updatedAt` of the stream settings the running pipeline was started with; null when it runs on the built-in
+  // defaults (the api was unreachable at boot). Optional for a pre-0.6 encoder.
+  appliedSettingsUpdatedAt: z.string().datetime().nullable().optional(),
+  // The pipeline settings the running output was built from (with `outputMode` above, what is RUNNING). After an
+  // Icecast refusal this is HLS from the same settings. Optional: an encoder before "Apply and Restart" does not send it.
+  runningSettings: StreamPipelineSettingsSchema.omit({ outputMode: true }).nullable().optional(),
+  // Why the running output is not what was asked for (the Icecast refusal), or -- while the output is unhealthy --
+  // the last reason it failed. Null when there is nothing to say. Optional for older encoders.
+  outputError: z.string().nullable().optional(),
+  // "The output is healthy", in either mode (the name predates Icecast and is kept to avoid a contract rename):
+  // the HLS muxer is running, or the Icecast push is making progress.
   hlsWriterHealthy: z.boolean(),
   // Filename (not full path) of the most recent complete segment the active
   // HLS muxer (ffmpeg or, in low-latency mode, gpac) has written -- null
-  // before the first segment closes, e.g. moments after a fresh spawn.
+  // before the first segment closes, e.g. moments after a fresh spawn, and
+  // always null in Icecast mode.
   currentSegment: z.string().nullable(),
   // Same snapshot as the latest `live.state`, so a subscriber that missed it (e.g. after an api restart)
   // converges within one heartbeat.
@@ -253,7 +275,8 @@ export type AlertBroadcast = z.infer<typeof AlertBroadcastSchema>;
 export const PresenceControlBroadcastSchema = PresenceSnapshotSchema;
 export type PresenceControlBroadcast = z.infer<typeof PresenceControlBroadcastSchema>;
 
-// `radio.control.listeners` -- the api's live HLS listener count (same shape as GET /status/listeners), published
-// every LISTENER_READING_INTERVAL_MS (10 s) whether or not it changed. See dto/listeners.ts and ADR-0020.
+// `radio.control.listeners` -- the api's live listener count (same shape as GET /status/listeners, `source` = the
+// active output mode it was counted from), published every LISTENER_READING_INTERVAL_MS (10 s) whether or not it
+// changed. See dto/listeners.ts, ADR-0020 (HLS) and ADR-0023 (Icecast).
 export const ListenersControlBroadcastSchema = ListenerCountSchema;
 export type ListenersControlBroadcast = z.infer<typeof ListenersControlBroadcastSchema>;

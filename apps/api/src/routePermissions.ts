@@ -116,6 +116,7 @@ export const ROUTE_PERMISSIONS: ReadonlyArray<readonly [method: string, path: st
   ["PUT", "/settings/scratch-pad", all("scratchpad.edit")],
   ["GET", "/settings/stream", all("settings.stream")],
   ["PATCH", "/settings/stream", all("settings.stream")],
+  ["POST", "/settings/stream/apply", all("settings.stream")],
 
   ["GET", "/external-streams", AUTH],
   ["GET", "/external-streams/:id", AUTH],
@@ -136,6 +137,7 @@ export const ROUTE_PERMISSIONS: ReadonlyArray<readonly [method: string, path: st
 
   ["GET", "/public/now-playing", PUBLIC],
   ["GET", "/public/station", PUBLIC],
+  ["GET", "/public/stream", PUBLIC],
   ["GET", "/public/station/logo", PUBLIC],
   ["GET", "/public/songs/:id/cover-art", PUBLIC],
   ["GET", "/public/podcasts/:id/image", PUBLIC],
