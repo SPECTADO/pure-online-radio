@@ -18,7 +18,7 @@ import { ListenerCounting, type RunningOutputs, type SplitMinuteSample } from ".
 import { LogFileTailer } from "./logTailer.js";
 
 /**
- * Listener counting, the wiring (v0.5.0 brief §2, ADR-0020; v0.6.0 ADR-0023; v0.7.0 summed count). Two sources, both
+ * Listener counting, the wiring (v0.5.0 brief §2, ADR-0020; v0.6.0 ADR-0030; v0.7.0 summed count). Two sources, both
  * always running: the HLS tracker and the Icecast source (fed by the shared `/admin/stats` poll,
  * icecast/icecastPoller.ts). The outputs the encoder is RUNNING (a fresh heartbeat, else the saved settings,
  * settings/activeOutputs.ts) decide what is counted: the published and served count and every ListenerSample minute

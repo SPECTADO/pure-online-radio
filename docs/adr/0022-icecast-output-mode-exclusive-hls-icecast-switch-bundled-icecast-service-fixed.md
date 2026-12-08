@@ -102,4 +102,4 @@ session or a playing track must survive an output change.
 - **Not verified by the owner yet:** playback in Firefox, Safari and iOS Safari (AAC in Safari is an open question: if
   it fails there, Icecast mode is limited to MP3, as the brief says) and VLC. Chrome was exercised with a scripted
   headless browser, the rest with curl and ffprobe.
-- Listener counting in this mode is [ADR-0023](0023-listener-counting-in-icecast-mode-polling-admin-stats-open-connections-one-series-tagged-by-source.md).
+- Listener counting in this mode is [ADR-0030](0030-listener-counting-in-icecast-mode-polling-admin-stats-open-connections-one-series-tagged-by-source.md).

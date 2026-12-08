@@ -320,7 +320,7 @@ statusRoutes.get("/monitor", authOnly(), async (_req, res) => {
 /**
  * The live listener count, the running outputs summed with the split (README "Listener counting"): HLS = distinct
  * clients that fetched a playlist within the last 60 s (ADR-0020), Icecast = open connections on both mounts
- * (ADR-0023); an output that is off counts 0. Auth-only like the panel's other header widgets; the panel loads it once, then follows `radio.control.listeners`.
+ * (ADR-0030); an output that is off counts 0. Auth-only like the panel's other header widgets; the panel loads it once, then follows `radio.control.listeners`.
  */
 statusRoutes.get("/listeners", authOnly(), (_req, res) => {
   res.setHeader("Cache-Control", "no-store");

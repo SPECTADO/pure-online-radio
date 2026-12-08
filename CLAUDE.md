@@ -32,7 +32,7 @@ guard from `apps/api/src/middleware/routeAccess.ts` and added to `apps/api/src/r
 route-matrix test fails; writes behind `allow()`/`allowAny()` are audited automatically (`apps/api/src/lib/audit.ts`).
 v0.5.0 (reporting + listener counting, `docs/briefs/v0.5.0-reporting.md`; ADR-0020, ADR-0021) is released
 (verified by hand in the browser by the user); 0.5.1 to 0.5.3 are small released follow-ups.
-v0.6.0 (Icecast output mode, `docs/briefs/v0.6.0-icecast.md`; ADR-0022, ADR-0023) is released (the
+v0.6.0 (Icecast output mode, `docs/briefs/v0.6.0-icecast.md`; ADR-0022, ADR-0030) is released (the
 owner confirmed by hand that AAC over Icecast plays in Safari): a bundled always-on `icecast` service, one ffmpeg
 pushing `/low` and `/high`, public `/stream/low|high` through a Caddy allowlist, Icecast listener counting, ICY track
 titles, a separate **Apply and Restart** (`POST /settings/stream/apply` -> `radio.encoder.cmd.output.reload`) and

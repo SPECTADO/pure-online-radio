@@ -1,5 +1,5 @@
 /**
- * The listener sampler and its wiring (brief §2, ADR-0020; v0.6.0 ADR-0023): the minute rollover (one
+ * The listener sampler and its wiring (brief §2, ADR-0020; v0.6.0 ADR-0030): the minute rollover (one
  * ListenerSample upsert per finished minute, distinct clients + peak of the 10-second readings), the
  * `radio.control.listeners` publish, a real log file line reaching the collector, listenersAtStart on the claimed
  * history row, the summed count of the running outputs with its split (v0.7.0), and the 25-month prune.

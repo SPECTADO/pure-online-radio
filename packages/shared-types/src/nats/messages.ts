@@ -374,6 +374,6 @@ export type PresenceControlBroadcast = z.infer<typeof PresenceControlBroadcastSc
 
 // `radio.control.listeners` -- the api's live listener count (same shape as GET /status/listeners, the running outputs
 // summed, `hls` / `icecast` = the split), published every LISTENER_READING_INTERVAL_MS (10 s) whether or not it
-// changed. See dto/listeners.ts, ADR-0020 (HLS) and ADR-0023 (Icecast).
+// changed. See dto/listeners.ts, ADR-0020 (HLS) and ADR-0030 (Icecast).
 export const ListenersControlBroadcastSchema = ListenerCountSchema;
 export type ListenersControlBroadcast = z.infer<typeof ListenersControlBroadcastSchema>;

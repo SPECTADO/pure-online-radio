@@ -129,7 +129,7 @@ as tried by hand. Stream Settings shows the listener URLs on top and the two out
 
 ## [0.6.0] - 2026-12-08
 
-Icecast output mode (spec: `docs/briefs/v0.6.0-icecast.md`; ADR-0022, ADR-0023).
+Icecast output mode (spec: `docs/briefs/v0.6.0-icecast.md`; ADR-0022, ADR-0030).
 
 **Upgrading from 0.5.x:**
 
@@ -167,7 +167,7 @@ Icecast output mode (spec: `docs/briefs/v0.6.0-icecast.md`; ADR-0022, ADR-0023).
   `<audio>` on the mount in Icecast mode, a Low/High toggle that starts on High, reconnect with backoff, pause closes
   the connection) and so does the control panel's **Monitor** (Stream mode plays `/stream/high` in Icecast mode; no
   latency figure). Stream Settings has a read-only **Listener URLs** card with copy buttons.
-- **Listener counting from Icecast** (ADR-0023). In Icecast mode the api polls Icecast's `/admin/stats` every 10 s and
+- **Listener counting from Icecast** (ADR-0030). In Icecast mode the api polls Icecast's `/admin/stats` every 10 s and
   counts open connections on both mounts; the header chip, the System Status chart, Reports and the CSV read the same
   series as before. `ListenerSample.source` (`HLS` | `ICECAST`, null before 0.6) records which definition counted each
   minute, and `radio.control.listeners` carries `source`. Listener wording in the panel is mode-neutral.
@@ -181,7 +181,7 @@ Icecast output mode (spec: `docs/briefs/v0.6.0-icecast.md`; ADR-0022, ADR-0023).
 - **New optional variables:** `ICECAST_SOURCE_PASSWORD`, `ICECAST_ADMIN_PASSWORD`, `ICECAST_MAX_LISTENERS`; read by
   `icecast`, `api` (admin password, `ICECAST_URL`) and `encoder` (source password, `ICECAST_HOST`/`ICECAST_PORT`).
   `deploy/install.sh` generates the two passwords. The README gained an Icecast section, upgrade steps and
-  troubleshooting entries; ADR-0022 and ADR-0023 were added and ADR-0008 got a note.
+  troubleshooting entries; ADR-0022 and ADR-0030 were added and ADR-0008 got a note.
 
 ### Changed
 

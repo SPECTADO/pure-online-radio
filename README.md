@@ -1240,7 +1240,7 @@ Design and trade-offs: [ADR-0017](docs/adr/0017-presence-transport-http-heartbea
 The top bar shows a headphone chip with the number of people listening; the airplay report (0.5.0) uses the same
 data per minute and per played item. Design and rejected alternatives:
 [ADR-0020](docs/adr/0020-listener-counting-via-caddy-playlist-log-file-tailed-by-the-api.md) (HLS) and
-[ADR-0023](docs/adr/0023-listener-counting-in-icecast-mode-polling-admin-stats-open-connections-one-series-tagged-by-source.md)
+[ADR-0030](docs/adr/0030-listener-counting-in-icecast-mode-polling-admin-stats-open-connections-one-series-tagged-by-source.md)
 (Icecast, 0.6.0); the sum of the two since 0.7.0 is
 [ADR-0027](docs/adr/0027-v0-7-0-listener-count-is-the-sum-of-the-running-outputs-with-the-per-output-split.md).
 
@@ -1405,7 +1405,7 @@ rejected alternatives:
 Icecast service, mounts and apply; its exclusive switch is superseded),
 [ADR-0026](docs/adr/0026-v0-7-0-hls-and-icecast-become-independent-outputs-each-on-off-own-codec-and.md) (independent
 outputs) and
-[ADR-0023](docs/adr/0023-listener-counting-in-icecast-mode-polling-admin-stats-open-connections-one-series-tagged-by-source.md),
+[ADR-0030](docs/adr/0030-listener-counting-in-icecast-mode-polling-admin-stats-open-connections-one-series-tagged-by-source.md),
 [ADR-0024](docs/adr/0024-listener-counting-with-two-sources-both-always-run-one-sampler-each-a-finished.md) and
 [ADR-0027](docs/adr/0027-v0-7-0-listener-count-is-the-sum-of-the-running-outputs-with-the-per-output-split.md)
 (listener counting). What is verified, and what still needs a manual pass, is under
@@ -1833,7 +1833,7 @@ on (expected to be about double, not measured); the listener chip, chart and rep
 
 **v0.6.0 (Icecast output mode) — released** (AAC over Icecast in Safari checked by hand by the owner; [Icecast output](#icecast-output); its exclusive HLS | Icecast switch, `StreamSettings.outputMode` and `ListenerSample.source` were replaced in 0.7.0, so read the rest of this block as history;
 brief `docs/briefs/v0.6.0-icecast.md`, [ADR-0022](docs/adr/0022-icecast-output-mode-exclusive-hls-icecast-switch-bundled-icecast-service-fixed.md),
-[ADR-0023](docs/adr/0023-listener-counting-in-icecast-mode-polling-admin-stats-open-connections-one-series-tagged-by-source.md)).
+[ADR-0030](docs/adr/0030-listener-counting-in-icecast-mode-polling-admin-stats-open-connections-one-series-tagged-by-source.md)).
 Not "verified by hand" yet: see the end of this paragraph for exactly what was and was not tried.
 
 What is implemented, by phase:

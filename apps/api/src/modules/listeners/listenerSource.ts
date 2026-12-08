@@ -3,7 +3,7 @@
  * - HLS: `ListenerTracker` (listenerCollector.ts), fed by Caddy's playlist log (ADR-0020). `activeCount` = distinct
  *   clients that fetched a playlist in the last 60 s; a minute's value = distinct clients seen during it.
  * - Icecast: `IcecastListenerSource` (icecastListenerSource.ts), fed by the 10-second `/admin/stats` poll
- *   (ADR-0023). `activeCount` = open connections on `/low` + `/high`; a minute's value = its highest reading.
+ *   (ADR-0030). `activeCount` = open connections on `/low` + `/high`; a minute's value = its highest reading.
  * `ListenerCounting` (listenerCounting.ts) sums them over the outputs the encoder is running.
  */
 export interface ListenerSource {

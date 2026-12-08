@@ -1,5 +1,6 @@
 ---
-adr: 23
+spoor_id: ef363fdc-62b7-45c5-93e7-58dfbd82e2e1
+adr: 30
 title: 'Listener counting in Icecast mode: poll Icecast /admin/stats, open connections summed over both mounts, one ListenerSample series tagged with its source'
 status: accepted
 date: 2026-12-08

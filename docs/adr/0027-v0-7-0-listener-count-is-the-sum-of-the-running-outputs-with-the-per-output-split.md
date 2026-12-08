@@ -1,6 +1,6 @@
 ---
 adr: 27
-title: "v0.7.0: the listener count is the sum of the running outputs, with the per-output split stored per minute (supersedes the single active source of ADR-0023/0024)"
+title: "v0.7.0: the listener count is the sum of the running outputs, with the per-output split stored per minute (supersedes the single active source of ADR-0030/0024)"
 status: accepted
 date: 2026-12-08
 deciders: [Ladislav Soukup (product decisions), Claude (design)]
@@ -8,14 +8,14 @@ supersedes: ["ADR-0024, the active-source rule and the `source` tag"]
 tags: [v0-7-0, listeners, icecast, hls, reports]
 anchors: [apps/api/src/modules/listeners/listenerCounting.ts, apps/api/src/modules/listeners/listenerService.ts, apps/api/src/modules/reports/airplayReport.ts, packages/shared-types/src/dto/listeners.ts, packages/database/prisma/migrations/20261212120000_listener_split/migration.sql]
 ---
-# v0.7.0: the listener count is the sum of the running outputs, with the per-output split stored per minute (supersedes the single active source of ADR-0023/0024)
+# v0.7.0: the listener count is the sum of the running outputs, with the per-output split stored per minute (supersedes the single active source of ADR-0030/0024)
 
 ## Context
 
 With 0.6.0 only one output ran, so the listener count came from one source, HLS (distinct clients that fetched a
 playlist in the last 60 s, [ADR-0020](0020-listener-counting-via-caddy-playlist-log-file-tailed-by-the-api.md)) or
 Icecast (open connections on both mounts,
-[ADR-0023](0023-listener-counting-in-icecast-mode-polling-admin-stats-open-connections-one-series-tagged-by-source.md)),
+[ADR-0030](0030-listener-counting-in-icecast-mode-polling-admin-stats-open-connections-one-series-tagged-by-source.md)),
 and [ADR-0024](0024-listener-counting-with-two-sources-both-always-run-one-sampler-each-a-finished.md) made each
 finished minute whole from the source active at its last reading, tagged in `ListenerSample.source`, so the two
 definitions never mixed in a number. In 0.7.0

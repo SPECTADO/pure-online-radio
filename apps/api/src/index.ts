@@ -24,7 +24,7 @@ async function main(): Promise<void> {
   const schedulerTimer = startScheduler();
   const presenceTimer = startPresenceSweeper();
   // Listener counts from the active output's source: Caddy's .m3u8 access log (HLS, a rolling file on the shared
-  // listener_log volume, ADR-0020) or Icecast's /admin/stats (ADR-0023); also live count, minute samples, listenersAtStart.
+  // listener_log volume, ADR-0020) or Icecast's /admin/stats (ADR-0030); also live count, minute samples, listenersAtStart.
   void startListenerCollector();
   // One /admin/stats poll every 10 s, shared by the Icecast listener source and System Status (no requests when
   // Icecast is not configured).

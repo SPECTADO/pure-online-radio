@@ -7,7 +7,7 @@ import { z } from "zod";
  *   the api, which counts distinct clients (a salted hash of client IP + User-Agent, never stored). A listener is a
  *   client that fetched a playlist within the last LISTENER_WINDOW_MS; every HLS player re-fetches its media playlist
  *   every segment duration, so an active player is never older than a few seconds there.
- * - Icecast (v0.6.0, ADR-0023): the api polls Icecast's `/admin/stats` every LISTENER_READING_INTERVAL_MS; a listener
+ * - Icecast (v0.6.0, ADR-0030): the api polls Icecast's `/admin/stats` every LISTENER_READING_INTERVAL_MS; a listener
  *   is an open connection, `/low` and `/high` summed.
  * The two definitions differ (distinct clients in 60 s vs open connections) and someone playing both outputs is
  * counted twice, so the total is an approximation.

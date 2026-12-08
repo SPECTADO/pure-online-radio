@@ -18,7 +18,7 @@ export function listenerChipAriaLabel(count: Pick<ListenerCountDTO, "listeners" 
 }
 
 /**
- * TopBar listener counter (v0.5.0 ADR-0020, v0.6.0 ADR-0023): a headphone icon and the live count from
+ * TopBar listener counter (v0.5.0 ADR-0020, v0.6.0 ADR-0030): a headphone icon and the live count from
  * listenerStore. Hidden until the first reading arrives. The total of the running outputs (HLS: distinct players in
  * the last 60 s; Icecast: open connections on both mounts), split in the tooltip; includes the panel's own Stream monitor and every
  * other player (web player, VLC, apps), see README "Listener counting" for what is and isn't counted.

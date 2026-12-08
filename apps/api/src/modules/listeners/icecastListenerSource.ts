@@ -3,7 +3,7 @@ import { minuteStart } from "./listenerCollector.js";
 import type { ListenerSource } from "./listenerSource.js";
 
 /**
- * The Icecast listener source (v0.6.0, ADR-0023, README "Listener counting"), fed by the shared 10-second
+ * The Icecast listener source (v0.6.0, ADR-0030, README "Listener counting"), fed by the shared 10-second
  * `/admin/stats` poll (icecast/icecastPoller.ts). A reading is the number of open connections on `/low` plus `/high`
  * -- a point-in-time count, not distinct clients, so the panel Monitor counts too. The minute value is the highest
  * reading taken in that minute.
