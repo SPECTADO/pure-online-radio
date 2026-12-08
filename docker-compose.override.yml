@@ -55,13 +55,13 @@ services:
       target: builder
     # Dev targets the "builder" stage for hot reload, which skips the
     # "runtime" stage's docker/entrypoint.sh (that's what creates the PCM
-    # FIFO) — recreate that same step inline here so dev mode doesn't
+    # FIFOs) — recreate that same step inline here so dev mode doesn't
     # silently run without it (see apps/encoder/docker/entrypoint.sh).
     command:
       [
         "sh",
         "-c",
-        "mkdir -p /run/encoder/pcm && [ -p /run/encoder/pcm/master.fifo ] || mkfifo /run/encoder/pcm/master.fifo && pnpm --filter @spectado/encoder dev",
+        "mkdir -p /run/encoder/pcm && ([ -p /run/encoder/pcm/hls.fifo ] || mkfifo /run/encoder/pcm/hls.fifo) && ([ -p /run/encoder/pcm/icecast.fifo ] || mkfifo /run/encoder/pcm/icecast.fifo) && pnpm --filter @spectado/encoder dev",
       ]
     volumes:
       - "./apps/encoder:/workspace/apps/encoder"

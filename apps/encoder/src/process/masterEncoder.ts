@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { StreamCodec, StreamSettingsDTO } from "@spectado/shared-types";
+import type { HlsPipelineSettings, StreamCodec } from "@spectado/shared-types";
 import type { EncoderConfig } from "../config.js";
 import type { Logger } from "../util/logger.js";
 import { FfmpegProcess } from "./ffmpegProcess.js";
@@ -13,18 +13,18 @@ const CODEC_ENCODER_NAME: Record<StreamCodec, string> = {
 
 /**
  * Builds the argv for the persistent HLS-encode ffmpeg process: reads raw
- * f32le PCM from the master FIFO, and produces two variants (low/high
+ * f32le PCM from the HLS output's FIFO, and produces two variants (low/high
  * bitrate, same codec, low forced to mono/44100 and high to stereo/48000)
  * as an HLS master playlist + two variant playlists under HLS_OUTPUT_DIR,
  * via ffmpeg's -var_stream_map/%v mechanism. Exported standalone (not just
  * inlined in the class) so it can be unit-tested without spawning anything.
  *
- * Only used when StreamSettings.lowLatencyEnabled is false -- the true case
+ * Only used when the HLS output's lowLatencyEnabled is false -- the true case
  * is handled entirely by llHlsEncoder.ts's LowLatencyEncoder instead (a
- * genuine ffmpeg+gpac LL-HLS pipeline), selected in index.ts before either
- * class is ever constructed.
+ * genuine ffmpeg+gpac LL-HLS pipeline), selected in outputHost.ts's
+ * createHlsPipeline before either class is ever constructed.
  */
-export function buildMasterEncoderArgs(config: EncoderConfig, stream: StreamSettingsDTO): string[] {
+export function buildMasterEncoderArgs(config: EncoderConfig, stream: HlsPipelineSettings): string[] {
   const encoderName = CODEC_ENCODER_NAME[stream.codec];
 
   return [
@@ -40,7 +40,7 @@ export function buildMasterEncoderArgs(config: EncoderConfig, stream: StreamSett
     "-ac",
     "2",
     "-i",
-    config.pcmFifoPath,
+    config.pcmFifoPaths.hls,
 
     // Both variants go into ONE hls output, so every per-stream setting must name its stream. Unindexed
     // `-b:a`/`-ar`/`-ac` given twice apply the last value to both streams (the bug fixed in 0.6.1: "low" was a
@@ -83,18 +83,17 @@ export function buildMasterEncoderArgs(config: EncoderConfig, stream: StreamSett
 
 /**
  * REAL: owns the single persistent HLS-encode ffmpeg process. Wrapped by
- * ProcessSupervisor so a crash respawns it - the FIFO fd owned by
+ * ProcessSupervisor so a crash respawns it - the HLS FIFO fd owned by
  * FifoWriter is unaffected by that (see fifoWriter.ts for why: it holds an
  * independent read+write fd on the same named pipe, so it never sees EOF and
  * doesn't need to reopen anything when this process restarts).
  */
 export class MasterEncoder {
-  readonly outputMode = "HLS" as const;
   private readonly supervisor: ProcessSupervisor;
 
   constructor(
     private readonly config: EncoderConfig,
-    private readonly streamSettings: StreamSettingsDTO,
+    private readonly streamSettings: HlsPipelineSettings,
     private readonly logger: Logger,
   ) {
     this.supervisor = new ProcessSupervisor(() => this.createProcess(), this.logger.child({ component: "masterEncoder" }));
@@ -104,7 +103,7 @@ export class MasterEncoder {
     this.supervisor.start();
   }
 
-  /** Settles once ffmpeg has exited and released the master FIFO. */
+  /** Settles once ffmpeg has exited and released the HLS FIFO. */
   stop(): Promise<void> {
     return this.supervisor.stop();
   }

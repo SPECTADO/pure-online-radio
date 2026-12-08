@@ -3,7 +3,7 @@ import { pollIcecast, type IcecastPoll } from "./icecastClient.js";
 
 /**
  * The api's one shared poll of Icecast's `/admin/stats` (v0.6.0, README "Listener counting"). It runs every
- * LISTENER_READING_INTERVAL_MS in both output modes and feeds two readers without doubling the request rate:
+ * LISTENER_READING_INTERVAL_MS whichever outputs run and feeds two readers without doubling the request rate:
  * - the Icecast listener source (listeners/icecastListenerSource.ts), through `onIcecastPoll`;
  * - System Status, through `currentIcecastPoll`, which reuses a fresh result and only calls Icecast itself when
  *   the poller has nothing recent (not started, or its last poll is older than STATUS_MAX_AGE_MS).

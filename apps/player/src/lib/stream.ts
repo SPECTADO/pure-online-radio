@@ -21,9 +21,28 @@ export type StreamSource =
  */
 export const HLS_FALLBACK_SOURCE: StreamSource = { engine: "hls", url: HLS_PUBLIC_PATH };
 
+/** How often the player re-reads `GET /public/stream` while an output runs, so a switch reaches it without a reload. */
+export const STREAM_INFO_REFETCH_MS = 30_000;
+/** The quieter-but-quicker retry while no output runs: sound should come back soon after the operator switches one on. */
+export const STREAM_INFO_RETRY_MS = 10_000;
+
+/** What the player says while the station sends nothing out. */
+export const NOT_BROADCASTING_MESSAGE = "The station is not broadcasting right now.";
+
+/** The api answered and no output runs (HLS and Icecast both off): nothing to play, and the listener is told so. */
+export function isNotBroadcasting(stream: PublicStreamDTO | undefined): boolean {
+  return stream !== undefined && pickStreamSource(stream, "high", false) === null;
+}
+
+/** The delay to the next `GET /public/stream`: short while nothing is broadcast, so the player recovers by itself. */
+export function streamRefetchInterval(stream: PublicStreamDTO | undefined): number {
+  return isNotBroadcasting(stream) ? STREAM_INFO_RETRY_MS : STREAM_INFO_REFETCH_MS;
+}
+
 /**
- * The source to play for the api's answer and the listener's quality. `undefined` stream = not known yet (first
- * load still running): null, so nothing is attached until it is.
+ * The source to play for the api's answer and the listener's quality: the preferred output (HLS when it runs, else
+ * Icecast). `undefined` stream = not known yet (first load still running), and no output running: null, so nothing
+ * is attached.
  */
 export function pickStreamSource(
   stream: PublicStreamDTO | undefined,
@@ -31,9 +50,12 @@ export function pickStreamSource(
   failed: boolean,
 ): StreamSource | null {
   if (!stream) return failed ? HLS_FALLBACK_SOURCE : null;
-  if (stream.mode === "HLS") return { engine: "hls", url: stream.hls.url };
-  const variant = stream.icecast[quality];
-  return { engine: "icecast", url: variant.url, contentType: variant.contentType, codec: variant.codec };
+  if (stream.preferred === "HLS" && stream.hls) return { engine: "hls", url: stream.hls.url };
+  if (stream.preferred === "ICECAST" && stream.icecast) {
+    const variant = stream.icecast[quality];
+    return { engine: "icecast", url: variant.url, contentType: variant.contentType, codec: variant.codec };
+  }
+  return null;
 }
 
 /**

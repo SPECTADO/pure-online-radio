@@ -52,15 +52,17 @@ describe("playsCsv", () => {
       listenersAtStart: 3,
       avgListeners: 2.75,
       peakListeners: 4,
+      avgHlsListeners: 1.5,
+      avgIcecastListeners: 1.25,
       itemDeleted: false,
     };
     const csv = playsCsv([row]);
     expect(csv.startsWith(CSV_BOM)).toBe(true);
     const lines = csv.slice(1).split("\r\n");
     expect(lines[0]).toBe(
-      "Date;Time;Title;Artist;Album;Composer;Lyricist;Publisher;ISRC;Year;Kind;Duration;Listeners at start;Avg listeners;Peak listeners",
+      "Date;Time;Title;Artist;Album;Composer;Lyricist;Publisher;ISRC;Year;Kind;Duration;Listeners at start;Avg listeners;Peak listeners;Avg HLS listeners;Avg Icecast listeners",
     );
-    expect(lines[1]).toBe('2026-12-01;11:00:00;"Píseň; část 2";Žluťoučký kůň;;\'-Dash;;;CZ1;2001;SONG;0:03:00;3;2,75;4');
+    expect(lines[1]).toBe('2026-12-01;11:00:00;"Píseň; část 2";Žluťoučký kůň;;\'-Dash;;;CZ1;2001;SONG;0:03:00;3;2,75;4;1,5;1,25');
     expect(lines[2]).toBe("");
     expect(lines).toHaveLength(3);
   });

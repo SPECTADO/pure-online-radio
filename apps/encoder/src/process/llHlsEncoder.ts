@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { StreamSettingsDTO } from "@spectado/shared-types";
+import type { HlsPipelineSettings } from "@spectado/shared-types";
 import type { EncoderConfig } from "../config.js";
 import type { Logger } from "../util/logger.js";
 import { FfmpegProcess } from "./ffmpegProcess.js";
@@ -24,14 +24,14 @@ function partSecondsFor(segmentSeconds: number): number {
 
 /**
  * Builds argv for the ffmpeg process that does ENCODING ONLY (no HLS
- * muxing) for low-latency mode: reads the master PCM FIFO, asplits into two
+ * muxing) for low-latency mode: reads the HLS output's PCM FIFO, asplits into two
  * variants, and writes each as ADTS AAC into its own FIFO for gpac (below)
  * to consume. `-y` is required even with `-nostdin` -- ffmpeg's
  * "output already exists, overwrite?" check fires against a pre-created
  * FIFO path just like it would a real file (verified during the
  * feasibility spike; without it ffmpeg silently refuses to open the pipe).
  */
-export function buildLlEncodeArgs(config: EncoderConfig, stream: StreamSettingsDTO, lowFifoPath: string, highFifoPath: string): string[] {
+export function buildLlEncodeArgs(config: EncoderConfig, stream: HlsPipelineSettings, lowFifoPath: string, highFifoPath: string): string[] {
   return [
     "-nostdin",
     "-y",
@@ -46,7 +46,7 @@ export function buildLlEncodeArgs(config: EncoderConfig, stream: StreamSettingsD
     "-ac",
     "2",
     "-i",
-    config.pcmFifoPath,
+    config.pcmFifoPaths.hls,
 
     "-filter_complex",
     "asplit=2[low_in][high_in]",
@@ -108,7 +108,7 @@ export function buildLlEncodeArgs(config: EncoderConfig, stream: StreamSettingsD
  * apps/webserver/Caddyfile's `.m4s` handling for the belt-and-suspenders
  * webserver-side mitigation that remains for whatever race window persists.
  */
-export function buildGpacArgs(config: EncoderConfig, stream: StreamSettingsDTO, lowFifoPath: string, highFifoPath: string): string[] {
+export function buildGpacArgs(config: EncoderConfig, stream: HlsPipelineSettings, lowFifoPath: string, highFifoPath: string): string[] {
   const cdur = partSecondsFor(stream.segmentSeconds);
   const tsb = stream.segmentSeconds * stream.segmentCount;
   const masterPath = path.join(config.hlsOutputDir, "master.m3u8");
@@ -127,7 +127,7 @@ export function buildGpacArgs(config: EncoderConfig, stream: StreamSettingsDTO, 
  * REAL Low Latency HLS: ffmpeg (encode only) -> two FIFOs -> a single `gpac`
  * dasher process producing genuine EXT-X-PART/EXT-X-PRELOAD-HINT byte-range
  * LL-HLS (fMP4/CMAF), replacing the standard MasterEncoder pipeline
- * whenever StreamSettings.lowLatencyEnabled is true. See masterEncoder.ts
+ * whenever the HLS output's lowLatencyEnabled is true. See masterEncoder.ts
  * for the standard (mpegts, ffmpeg-only) pipeline used otherwise.
  *
  * ffmpeg's own HLS muxer has no partial-segment support at all (confirmed
@@ -137,7 +137,6 @@ export function buildGpacArgs(config: EncoderConfig, stream: StreamSettingsDTO, 
  * README section for the fuller writeup.
  */
 export class LowLatencyEncoder {
-  readonly outputMode = "HLS" as const;
   private ffmpeg: FfmpegProcess | null = null;
   /** Settles when both processes of the current group have exited (already settled when none is running). */
   private groupExited: Promise<void> = Promise.resolve();
@@ -150,7 +149,7 @@ export class LowLatencyEncoder {
 
   constructor(
     private readonly config: EncoderConfig,
-    private readonly streamSettings: StreamSettingsDTO,
+    private readonly streamSettings: HlsPipelineSettings,
     private readonly logger: Logger,
   ) {}
 
@@ -159,7 +158,7 @@ export class LowLatencyEncoder {
     this.spawnGroup();
   }
 
-  /** Settles once ffmpeg (the master FIFO's reader) and gpac have both exited. */
+  /** Settles once ffmpeg (the HLS FIFO's reader) and gpac have both exited. */
   stop(): Promise<void> {
     this.stopped = true;
     if (this.restartTimer) clearTimeout(this.restartTimer);
@@ -180,11 +179,11 @@ export class LowLatencyEncoder {
   }
 
   private lowFifoPath(): string {
-    return path.join(path.dirname(this.config.pcmFifoPath), LOW_FIFO_NAME);
+    return path.join(path.dirname(this.config.pcmFifoPaths.hls), LOW_FIFO_NAME);
   }
 
   private highFifoPath(): string {
-    return path.join(path.dirname(this.config.pcmFifoPath), HIGH_FIFO_NAME);
+    return path.join(path.dirname(this.config.pcmFifoPaths.hls), HIGH_FIFO_NAME);
   }
 
   private ensureFifo(fifoPath: string): void {

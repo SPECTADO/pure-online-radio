@@ -21,7 +21,7 @@ import { resolveCommandAck } from "./commandAcks.js";
 
 /**
  * Boots the single encoder-status subscriber (radio.encoder.status.>). This
- * is the bridge from NATS into Redis that GET /public/now-playing reads from; in Icecast mode it also hands each
+ * is the bridge from NATS into Redis that GET /public/now-playing reads from; while the Icecast output runs it also hands each
  * now-playing status to modules/icecast/icecastTitleSync.ts, which sets the title on both mounts.
  *
  * PlaybackHistoryEntry rows are NOT written here: they are
@@ -48,7 +48,7 @@ export function startEncoderStatusSubscriber(): void {
         return;
       }
       await setNowPlaying(parsed.data);
-      // Icecast mode: put the title on both mounts. Fire and forget, never throws, no call in HLS mode.
+      // While the Icecast output runs: put the title on both mounts. Fire and forget, never throws, no call otherwise.
       notifyIcecastNowPlaying(parsed.data);
       return;
     }

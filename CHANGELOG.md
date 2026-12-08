@@ -7,6 +7,89 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-08
+
+HLS and Icecast at the same time (spec: `docs/briefs/v0.7.0-hls-and-icecast-together.md`; ADR-0026, ADR-0027). Released
+on the owner's instruction; Firefox, Safari and iOS Safari, VLC and an upgrade of a published install were not reported
+as tried by hand. Stream Settings shows the listener URLs on top and the two output cards side by side.
+
+**Upgrading from 0.6.x:**
+
+- Nothing is required and nothing changes on air: the migrations turn the 0.6 output switch into two Enabled flags
+  (`outputMode = HLS` becomes HLS on / Icecast off, `ICECAST` the opposite), copy the shared codec and bitrates to the
+  Icecast settings and drop `outputMode`; each old listener minute's HLS / Icecast split is filled from its `source`, which
+  is then dropped. No new image and no new variable.
+- Take the new `deploy/docker-compose.yml` (or re-run `install.sh`): the **encoder healthcheck changed** to read
+  `/run/encoder/healthy`. With the old compose file the container is only reported unhealthy (Docker restarts nothing)
+  while HLS is off.
+- Pull and recreate everything in one go (`docker compose pull && docker compose up -d`): a 0.6 encoder can run only one
+  output. The api, encoder and panel read each other's 0.6 and 0.7 messages during the rolling recreate (checked by unit
+  tests only).
+- To run both outputs, switch the other one on in Settings → Stream Settings, *Save*, *Apply and Restart*.
+
+### Added
+
+- **Two independent outputs** (ADR-0026). Settings → Stream Settings has an **HLS** card and an **Icecast** card, each with
+  an Enabled switch and its **own** codec and low/high bitrates (HLS also segment length and count and Low-Latency).
+  Any combination is allowed: both, one or none. A disabled output keeps its settings. One *Save*, one *Apply and
+  Restart*, whose confirmation names the outputs that will start, stop or restart; saving or applying with both off asks
+  for confirmation ("The station will stop broadcasting").
+- **Independent operation.** The mixer's PCM goes to one FIFO per output and each output has its own ffmpeg, so changing,
+  restarting or stalling one never interrupts the listeners of the other. *Apply and Restart* compares the saved and the
+  running settings per output and starts, stops or restarts only the outputs that differ; the apply result (and the NATS
+  ack) reports each output (`unchanged`, `started`, `stopped`, `restarted`).
+- **No output is a valid, signalled state.** The programme (queue, schedule, mix, play history) keeps running; a banner on
+  every panel page, a warning on System Status ("No output enabled: the station is not broadcasting") and the web
+  player's message ("The station is not broadcasting right now.", quiet retry every 10 s) say so. The encoder container
+  stays healthy.
+- **`GET /public/stream`** returns every running output (`hls?`, `icecast?`) and `preferred` (`HLS` when it runs, else
+  `ICECAST`, else `null`). The web player and the Monitor use HLS when it runs, otherwise Icecast, otherwise say that
+  nothing is broadcast, and follow a change without a reload.
+- **Listener count = HLS + Icecast** (ADR-0027): the live count and every finished minute are the sum of the outputs
+  that were running, with the split stored (`ListenerSample.hlsListeners`, `icecastListeners`) and shown in the chip's
+  tooltip, System Status, the airplay report's plays view and its CSV (new columns *Avg HLS listeners* and *Avg Icecast
+  listeners*) and the `GET /status/listeners*` and `GET /reports/*` JSON.
+- The encoder heartbeat carries `outputs.hls` and `outputs.icecast` (`running`, `healthy`, `runningSettings`, `error`);
+  the stream-settings and apply-status responses are per output.
+
+### Changed
+
+- **Wire contract (breaking for direct API users).** `GET`/`PATCH /settings/stream` use
+  `{ hls: { enabled, … }, icecast: { enabled, … }, updatedAt }` (the route stays `PATCH`; a `PATCH` may carry part of
+  either group). The heartbeat's `outputMode`, `runningSettings` and `outputError` are replaced by `outputs`
+  (`hlsWriterHealthy` now means "every running output is healthy"). `radio.control.listeners` and `GET /status/listeners`
+  carry `{ listeners, hls, icecast, at }`. 0.6 shapes are still read (and the api still sends a 0.6 encoder the flat
+  settings it understands), so a mixed upgrade keeps working.
+- Turning HLS **off** removes its playlists and segments (`/master.m3u8` is a 404); starting or stopping Icecast no longer
+  touches the HLS files, so `/master.m3u8` keeps working next to the Icecast mounts.
+- An encoder without `ICECAST_SOURCE_PASSWORD` now keeps Icecast off and reports why (in 0.6 it fell back to HLS); HLS is
+  unaffected.
+- Track titles are pushed to Icecast whenever its output runs (no longer only in Icecast mode).
+- **Encoder container health**: the encoder rewrites `/run/encoder/healthy` while every enabled output is on air or none is
+  enabled, and the compose healthchecks (`deploy/docker-compose.yml`, `docker-compose.prod.yml`) read that file. The PCM
+  FIFO setting `PCM_FIFO_PATH` is replaced by `PCM_HLS_FIFO_PATH` and `PCM_ICECAST_FIFO_PATH` (not wired through compose).
+- A new Icecast output defaults to MP3 64/128 kbps (off); an upgraded station keeps its shared settings on the output it
+  ran.
+- The listener peak of a minute is the highest summed 10-second reading (not the sum of each output's own peak).
+
+### Removed
+
+- The exclusive HLS | Icecast **Output** switch (`StreamSettings.outputMode`, the `StreamOutputMode` enum) and the single
+  shared codec and bitrates.
+- `ListenerSample.source` (replaced by the split; old rows were filled from it by the migration).
+- `/run/encoder/icecast.progress` and the `PCM_FIFO_PATH` / `master.fifo` FIFO.
+
+### Known limitations
+
+- Two outputs mean two encodes: roughly twice the encoder CPU (documented, not limited, not measured).
+- The listener sum is an approximation: HLS counts distinct players in a 60 s window, Icecast counts open connections, and
+  someone who plays both outputs is counted twice.
+- No external Icecast server, no more than two qualities per output, no different programme per output, and the playout
+  does not stop when no output is enabled.
+- The README Stream Settings screenshot still shows the 0.6 layout.
+- Not tried by hand: the panel and player in a browser (Chrome, Firefox, Safari, iOS Safari), VLC, an upgrade of a published
+  0.6.1 install from the images and a mixed 0.6/0.7 rolling upgrade with real containers.
+
 ## [0.6.1] - 2026-12-08
 
 ### Fixed
@@ -385,7 +468,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.3...v0.6.0
 [0.5.3]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.2...v0.5.3

@@ -7,6 +7,8 @@ export interface HistorySample {
   at: Date;
   listeners: number;
   peak: number;
+  hlsListeners: number;
+  icecastListeners: number;
 }
 
 /** 5-minute buckets up to a day (288 points), 10-minute ones above (at most 288 for 48 h). */
@@ -30,12 +32,14 @@ export interface ListenerHistoryStats {
   average: number | null;
   peak: number | null;
   peakAt: string | null;
+  averageHls: number | null;
+  averageIcecast: number | null;
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
- * Buckets the minute samples of [from, to): mean of `listeners` and highest `peak` per bucket, null for buckets
+ * Buckets the minute samples of [from, to): mean of `listeners` (and of each output's share) and highest `peak` per bucket, null for buckets
  * without samples (the api was down -- a quiet station writes zero rows, not none). Also the window's overall
  * mean and peak (earliest minute on a tie).
  */
@@ -48,8 +52,10 @@ export function buildListenerHistory(
   const bucketMs = bucketMinutes * MINUTE_MS;
   const start = from.getTime();
   const count = Math.max(0, Math.ceil((to.getTime() - start) / bucketMs));
-  const acc = Array.from({ length: count }, () => ({ sum: 0, n: 0, max: 0 }));
+  const acc = Array.from({ length: count }, () => ({ sum: 0, hls: 0, icecast: 0, n: 0, max: 0 }));
   let sum = 0;
+  let hlsSum = 0;
+  let icecastSum = 0;
   let n = 0;
   let peak: HistorySample | null = null;
   for (const s of samples) {
@@ -57,9 +63,13 @@ export function buildListenerHistory(
     if (t < start || t >= to.getTime()) continue;
     const b = acc[Math.floor((t - start) / bucketMs)]!;
     b.sum += s.listeners;
+    b.hls += s.hlsListeners;
+    b.icecast += s.icecastListeners;
     b.n++;
     b.max = Math.max(b.max, s.peak);
     sum += s.listeners;
+    hlsSum += s.hlsListeners;
+    icecastSum += s.icecastListeners;
     n++;
     if (!peak || s.peak > peak.peak || (s.peak === peak.peak && t < peak.at.getTime())) peak = s;
   }
@@ -68,9 +78,13 @@ export function buildListenerHistory(
       start: new Date(start + i * bucketMs).toISOString(),
       avg: b.n > 0 ? round2(b.sum / b.n) : null,
       max: b.n > 0 ? b.max : null,
+      avgHls: b.n > 0 ? round2(b.hls / b.n) : null,
+      avgIcecast: b.n > 0 ? round2(b.icecast / b.n) : null,
     })),
     average: n > 0 ? round2(sum / n) : null,
     peak: peak ? peak.peak : null,
     peakAt: peak ? peak.at.toISOString() : null,
+    averageHls: n > 0 ? round2(hlsSum / n) : null,
+    averageIcecast: n > 0 ? round2(icecastSum / n) : null,
   };
 }

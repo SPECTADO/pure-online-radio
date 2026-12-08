@@ -9,6 +9,8 @@ anchors: [apps/api/src/modules/icecast/icecastPoller.ts, apps/api/src/modules/li
 ---
 # Listener counting in Icecast mode: poll Icecast /admin/stats, open connections summed over both mounts, one ListenerSample series tagged with its source
 
+> **Update, 2026-12-08 (v0.7.0):** the count is no longer taken from one active source; it is the sum of the running outputs with a per-output split, see [ADR-0027](0027-v0-7-0-listener-count-is-the-sum-of-the-running-outputs-with-the-per-output-split.md). The Icecast measure itself (open connections, one shared `/admin/stats` poll) is unchanged.
+
 Refines [ADR-0020](0020-listener-counting-via-caddy-playlist-log-file-tailed-by-the-api.md) (HLS counting, unchanged).
 
 ## Context

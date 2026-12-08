@@ -27,11 +27,12 @@ services:
 
   encoder:
     restart: unless-stopped
-    # Flags a hung ffmpeg/gpac pipeline: the low-bitrate playlist (HLS) or the Icecast push's progress file
-    # (Icecast output) must have been rewritten recently.
+    # Flags a hung encoder or output: the encoder rewrites /run/encoder/healthy every few seconds while every
+    # enabled output is on air (HLS: running and its playlist rewritten within a minute; Icecast: the push makes
+    # progress), and also with no output enabled. Same check for HLS only, Icecast only, both and none.
     # (Informational -- Docker does not restart an unhealthy container; it makes `docker compose ps` honest.)
     healthcheck:
-      test: ["CMD-SHELL", "find /data/hls/low/playlist.m3u8 /run/encoder/icecast.progress -mmin -1 2>/dev/null | grep -q ."]
+      test: ["CMD-SHELL", "find /run/encoder/healthy -mmin -1 2>/dev/null | grep -q ."]
       interval: 15s
       timeout: 5s
       retries: 4

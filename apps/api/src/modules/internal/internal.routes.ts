@@ -17,7 +17,7 @@ import { proxyEpisodeAudio, signedEpisodeStreamUrl, verifyEpisodeStreamSignature
 import { logger } from "../../logger.js";
 import { historySnapshot } from "./historySnapshot.js";
 import { incrementSongPlayCountAndFire } from "../../scheduler/scheduleRuleScheduler.js";
-import { ensureStreamSettings, toStreamSettingsDTO } from "../settings/streamSettings.js";
+import { ensureStreamSettings, toInternalStreamSettings } from "../settings/streamSettings.js";
 import { ensureStationSettings } from "../settings/stationSettings.js";
 import { internalBearer, internalSigned } from "../../middleware/routeAccess.js";
 
@@ -347,10 +347,12 @@ internalRoutes.post("/playback/failed", internalBearer(), async (req, res) => {
 
 // Fetched by the encoder (apps/encoder/src/api/apiClient.ts) at boot and on
 // "Apply and Restart" (radio.encoder.cmd.output.reload) to build its output pipeline --
-// an on-demand read, not a poll.
+// an on-demand read, not a poll. The body is validated against the 0.7 schema but sent with the 0.6 flat projection
+// next to the groups (toInternalStreamSettings), for an encoder that is still 0.6 during an upgrade.
 internalRoutes.get("/stream-settings", internalBearer(), async (_req, res) => {
-  const settings = await ensureStreamSettings();
-  res.json(StreamSettingsSchema.parse(toStreamSettingsDTO(settings)));
+  const body = toInternalStreamSettings(await ensureStreamSettings());
+  StreamSettingsSchema.parse(body);
+  res.json(body);
 });
 
 internalRoutes.get("/playback/next", internalBearer(), async (_req, res) => {

@@ -2,7 +2,7 @@ import { ICECAST_MOUNTS, type IcecastQuality, type NowPlayingDTO } from "@specta
 import { config } from "../../config/env.js";
 
 /**
- * Track titles for Icecast (v0.6.0, README "Track titles in Icecast mode"): the text shown to listeners of the
+ * Track titles for Icecast (v0.6.0, README "Track titles"): the text shown to listeners of the
  * two mounts (ICY metadata, `StreamTitle`) and the call that sets it. ffmpeg cannot change a title mid-stream, so
  * the api tells Icecast over its admin interface: `GET /admin/metadata?mount=/high&mode=updinfo&song=...`.
  *

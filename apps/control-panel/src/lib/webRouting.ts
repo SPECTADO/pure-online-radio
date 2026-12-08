@@ -78,7 +78,7 @@ export const ROUTING_TARGETS: readonly RoutingTarget[] = [
     label: "HLS stream files",
     detail: "/var/www/hls (hls_output volume, written by the encoder)",
     healthKey: "encoder",
-    remark: ".m3u8 hits are logged to the listener_log volume, which the api tails to count listeners in HLS mode",
+    remark: ".m3u8 hits are logged to the listener_log volume, which the api tails to count HLS listeners",
   },
   {
     key: "icecast",
@@ -86,7 +86,7 @@ export const ROUTING_TARGETS: readonly RoutingTarget[] = [
     detail: "icecast:8000 (bundled Icecast, mounts /low and /high)",
     healthKey: "icecast",
     remark:
-      "only these two mounts are public; Icecast's admin, stats and source endpoints answer 404 here (the api reads /admin/stats directly to count listeners in Icecast mode)",
+      "only these two mounts are public; Icecast's admin, stats and source endpoints answer 404 here (the api reads /admin/stats directly to count Icecast listeners)",
   },
   {
     key: "control-panel",

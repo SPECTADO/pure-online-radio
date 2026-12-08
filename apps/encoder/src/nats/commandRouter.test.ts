@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NATS_SUBJECTS } from "@spectado/shared-types";
+import { NATS_SUBJECTS, type OutputReloadResults } from "@spectado/shared-types";
 import { handleCommand, redactCommandPayload, type CommandControllers } from "./commandRouter.js";
 import { capturingLogger } from "../__tests__/helpers.js";
 
@@ -85,7 +85,7 @@ describe("handleCommand", () => {
 });
 
 describe("output.reload", () => {
-  function reloadSetup(reload: () => Promise<void>) {
+  function reloadSetup(reload: () => Promise<OutputReloadResults>) {
     const published: { subject: string; data: unknown }[] = [];
     const nats = { publish: (subject: string, data: unknown) => published.push({ subject, data }) };
     let calls = 0;
@@ -93,33 +93,44 @@ describe("output.reload", () => {
       outputReloader: {
         reload: async () => {
           calls++;
-          await reload();
+          return reload();
         },
       },
     } as unknown as CommandControllers;
     return { published, nats, controllers, calls: () => calls };
   }
+  const ok = (action: OutputReloadResults["hls"]["action"]) => ({ action, ok: true, error: null });
 
-  it("routes radio.encoder.cmd.output.reload to the reloader and acks ok once it resolved", async () => {
-    const { published, nats, controllers, calls } = reloadSetup(async () => {});
+  it("routes radio.encoder.cmd.output.reload to the reloader and acks ok with each output's outcome", async () => {
+    const outputs = { hls: ok("unchanged"), icecast: ok("restarted") };
+    const { published, nats, controllers, calls } = reloadSetup(async () => outputs);
     const { logger } = capturingLogger();
     await handleCommand(nats, logger, controllers, "radio.encoder.cmd.output.reload", { commandId: "r-1" });
     expect(calls()).toBe(1);
     expect(published).toEqual([
-      { subject: NATS_SUBJECTS.encoderStatus.commandAck, data: { commandId: "r-1", ok: true, error: null } },
+      { subject: NATS_SUBJECTS.encoderStatus.commandAck, data: { commandId: "r-1", ok: true, error: null, outputs } },
     ]);
   });
 
-  it("acks ok:false with the reloader's reason", async () => {
-    const { published, nats, controllers } = reloadSetup(async () => {
-      throw new Error("Icecast output selected but ICECAST_SOURCE_PASSWORD is not set for the encoder; running HLS instead");
-    });
+  it("acks ok:false naming the output that failed, with both outcomes", async () => {
+    const refusal = "Icecast output enabled but ICECAST_SOURCE_PASSWORD is not set for the encoder; the Icecast output is not running";
+    const outputs = { hls: ok("restarted"), icecast: { action: "unchanged" as const, ok: false, error: refusal } };
+    const { published, nats, controllers } = reloadSetup(async () => outputs);
     const { logger } = capturingLogger();
     await handleCommand(nats, logger, controllers, NATS_SUBJECTS.cmd.outputReload, { commandId: "r-2" });
+    expect(published[0]!.data).toEqual({ commandId: "r-2", ok: false, error: `Icecast: ${refusal}`, outputs });
+  });
+
+  it("acks ok:false without outputs when the settings could not be read", async () => {
+    const { published, nats, controllers } = reloadSetup(async () => {
+      throw new Error("could not read the saved stream settings from the api; the outputs were not changed");
+    });
+    const { logger } = capturingLogger();
+    await handleCommand(nats, logger, controllers, NATS_SUBJECTS.cmd.outputReload, { commandId: "r-3" });
     expect(published[0]!.data).toEqual({
-      commandId: "r-2",
+      commandId: "r-3",
       ok: false,
-      error: "Icecast output selected but ICECAST_SOURCE_PASSWORD is not set for the encoder; running HLS instead",
+      error: "could not read the saved stream settings from the api; the outputs were not changed",
     });
   });
 });

@@ -5,7 +5,7 @@ vi.mock("../apiClient", () => ({ apiClient: { get: vi.fn() } }));
 const { pickMonitorStream, sameMonitorStream } = await import("./monitorStream");
 
 const icecast: PublicStreamDTO = {
-  mode: "ICECAST",
+  preferred: "ICECAST",
   icecast: {
     low: { url: "/stream/low", absoluteUrl: "http://x/stream/low", codec: "AAC", contentType: "audio/aac", bitrateKbps: 64 },
     high: { url: "/stream/high", absoluteUrl: "http://x/stream/high", codec: "AAC", contentType: "audio/aac", bitrateKbps: 256 },
@@ -18,11 +18,16 @@ describe("pickMonitorStream", () => {
   });
 
   it("plays the master playlist in HLS mode, and when the mode is unknown", () => {
-    expect(pickMonitorStream({ mode: "HLS", hls: { url: "/master.m3u8", absoluteUrl: "http://x/master.m3u8" } })).toEqual({
+    expect(pickMonitorStream({ preferred: "HLS", hls: { url: "/master.m3u8", absoluteUrl: "http://x/master.m3u8" } })).toEqual({
       kind: "hls",
       url: "/master.m3u8",
     });
     expect(pickMonitorStream(null)).toEqual({ kind: "hls", url: "/master.m3u8" });
+  });
+
+  it("prefers HLS when both outputs run", () => {
+    const hls = { url: "/master.m3u8", absoluteUrl: "http://x/master.m3u8" };
+    expect(pickMonitorStream({ ...icecast, preferred: "HLS", hls })).toEqual({ kind: "hls", url: "/master.m3u8" });
   });
 });
 
@@ -30,5 +35,17 @@ describe("sameMonitorStream", () => {
   it("compares engine and URL", () => {
     expect(sameMonitorStream({ kind: "hls", url: "/a" }, { kind: "hls", url: "/a" })).toBe(true);
     expect(sameMonitorStream({ kind: "hls", url: "/a" }, { kind: "icecast", url: "/a" })).toBe(false);
+  });
+});
+
+describe("pickMonitorStream with no output", () => {
+  it("is none when no output runs, so the Monitor shows a clear state instead of retrying HLS", () => {
+    expect(pickMonitorStream({ preferred: null })).toEqual({ kind: "none" });
+  });
+
+  it("treats none as equal to none only", () => {
+    expect(sameMonitorStream({ kind: "none" }, { kind: "none" })).toBe(true);
+    expect(sameMonitorStream({ kind: "none" }, { kind: "hls", url: "/master.m3u8" })).toBe(false);
+    expect(sameMonitorStream({ kind: "icecast", url: "/stream/high" }, { kind: "none" })).toBe(false);
   });
 });

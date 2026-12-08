@@ -83,7 +83,7 @@ async function loadAirplay(req: Request, res: Response): Promise<AirplayReportDT
       ? []
       : await prisma.listenerSample.findMany({
           where: { at: { gte: new Date(from.getTime() - 60_000), lt: new Date(lastEnd) } },
-          select: { at: true, listeners: true, peak: true },
+          select: { at: true, listeners: true, peak: true, hlsListeners: true, icecastListeners: true },
           orderBy: { at: "asc" },
         });
 
@@ -135,7 +135,7 @@ reportsRoutes.get("/listeners", allow("reports.view"), async (req, res, next) =>
     const { from, to } = monthRange(month, timeZone);
     const samples = await prisma.listenerSample.findMany({
       where: { at: { gte: from, lt: to } },
-      select: { at: true, listeners: true, peak: true },
+      select: { at: true, listeners: true, peak: true, hlsListeners: true, icecastListeners: true },
     });
     const body: ListenersReportDTO = {
       month,

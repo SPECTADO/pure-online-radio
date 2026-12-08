@@ -17,7 +17,7 @@ const TICK_ERROR_LOG_INTERVAL_MS = 10_000;
 export const MULTI_MIC_HEADROOM_DB = -3;
 const MULTI_MIC_HEADROOM_GAIN = dbToLinear(MULTI_MIC_HEADROOM_DB);
 
-/** Where finished frames go: the PCM FIFO in production (core/fifoWriter.ts), a collector in tests. */
+/** Where finished frames go: one FIFO per output in production (core/pcmFanOut.ts), a collector in tests. */
 export interface FrameSink {
   writeFrame(buf: Buffer): void;
 }

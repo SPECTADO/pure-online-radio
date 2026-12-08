@@ -71,6 +71,8 @@ export function playsCsv(rows: readonly AirplayPlayRowDTO[]): string {
       numberCell(r.listenersAtStart),
       numberCell(r.avgListeners),
       numberCell(r.peakListeners),
+      numberCell(r.avgHlsListeners),
+      numberCell(r.avgIcecastListeners),
     ]),
   );
 }

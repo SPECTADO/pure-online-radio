@@ -1,18 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { StreamSettingsDTO } from "@spectado/shared-types";
+import type { HlsPipelineSettings } from "@spectado/shared-types";
 import { loadConfig } from "../config.js";
 import { buildMasterEncoderArgs } from "./masterEncoder.js";
 
 const config = loadConfig({ NATS_PASSWORD: "n", API_CALLBACK_TOKEN: "t" });
-const settings: StreamSettingsDTO = {
-  outputMode: "HLS",
+const settings: HlsPipelineSettings = {
   codec: "AAC",
   lowBitrateKbps: 64,
   highBitrateKbps: 192,
   segmentSeconds: 4,
   segmentCount: 8,
   lowLatencyEnabled: false,
-  updatedAt: "2026-12-08T12:00:00.000Z",
 };
 
 describe("buildMasterEncoderArgs", () => {
@@ -20,6 +18,10 @@ describe("buildMasterEncoderArgs", () => {
   /** Everything after the input: the options of the single hls output. */
   const output = args.slice(args.indexOf("-i") + 2);
   const value = (name: string) => output[output.indexOf(name) + 1];
+
+  it("reads the HLS output's own FIFO", () => {
+    expect(args[args.indexOf("-i") + 1]).toBe(config.pcmFifoPaths.hls);
+  });
 
   it("gives each variant its own bitrate by stream index", () => {
     expect(value("-b:a:0")).toBe("64k");

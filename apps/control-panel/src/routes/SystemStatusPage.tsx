@@ -1,16 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
-import type {
-  CategoryLibraryStatsDTO,
-  ComponentHealth,
-  ComponentStatusDTO,
-  LibraryStatsDTO,
-  QueueStatsDTO,
-  StorageStatsDTO,
-  SystemStatusDTO,
+import {
+  STREAM_OUTPUT_KEYS,
+  STREAM_OUTPUT_LABELS,
+  type CategoryLibraryStatsDTO,
+  type HeartbeatStatus,
+  type ComponentHealth,
+  type ComponentStatusDTO,
+  type LibraryStatsDTO,
+  type QueueStatsDTO,
+  type StorageStatsDTO,
+  type SystemStatusDTO,
 } from "@spectado/shared-types";
 import { apiClient, ApiError } from "../lib/apiClient";
 import { formatBytes, formatTimeOfDay, formatUptime } from "../lib/format";
 import { useTimeFormat } from "../lib/useTimeFormat";
+import { describeOutputState, type OutputStateView } from "../lib/streamApply";
+import { useEncoderHeartbeat } from "../lib/useEncoderStatus";
 import { ListenerHistoryCard } from "../components/ListenerHistoryCard";
 import { WebRoutingDiagram } from "../components/WebRoutingDiagram";
 
@@ -46,7 +51,9 @@ export function SystemStatusPage() {
 
       {status && (
         <>
+          <NoOutputWarning components={status.components} />
           <ComponentsSection components={status.components} />
+          <EncoderOutputsSection />
           <ListenerHistoryCard />
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
             {status.queue !== null ? (
@@ -82,6 +89,14 @@ const HEALTH_STYLES: Record<ComponentHealth, string> = {
   idle: "bg-sky-100 text-sky-800",
 };
 
+const MESSAGE_STYLES: Record<ComponentHealth, string> = {
+  ok: "text-red-600",
+  degraded: "text-amber-700",
+  error: "text-red-600",
+  unknown: "text-red-600",
+  idle: "text-slate-500",
+};
+
 const HEALTH_LABELS: Record<ComponentHealth, string> = {
   ok: "Operational",
   degraded: "Degraded",
@@ -89,6 +104,57 @@ const HEALTH_LABELS: Record<ComponentHealth, string> = {
   unknown: "Unknown",
   idle: "Idle",
 };
+
+/** The encoder component's message when no output runs (the api's warning state, a saved choice rather than an outage). */
+function NoOutputWarning({ components }: { components: ComponentStatusDTO[] }) {
+  const encoder = components.find((c) => c.key === "encoder");
+  if (!encoder || encoder.health !== "degraded" || !encoder.message?.startsWith("No output")) return null;
+  return (
+    <div role="alert" className="rounded-md border border-amber-300 bg-amber-100 px-4 py-3 text-sm text-amber-900">
+      <strong>{encoder.message}.</strong> The queue and schedule keep running.
+    </div>
+  );
+}
+
+const OUTPUT_STATE_STYLES: Record<OutputStateView["state"], string> = {
+  "on-air": "bg-green-100 text-green-800",
+  unhealthy: "bg-yellow-100 text-yellow-800",
+  failed: "bg-red-100 text-red-800",
+  off: "bg-slate-100 text-slate-500",
+};
+
+/** What each output runs right now, from the encoder's live heartbeat (every user may see it; the saved settings need settings.stream). */
+function EncoderOutputsSection() {
+  const heartbeat = useEncoderHeartbeat();
+  return (
+    <section className="rounded-lg border border-slate-200 bg-white p-6">
+      <h2 className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400">Outputs</h2>
+      {heartbeat ? <EncoderOutputs outputs={heartbeat.status.outputs} /> : <p className="text-sm text-slate-500">Waiting for the encoder…</p>}
+    </section>
+  );
+}
+
+function EncoderOutputs({ outputs }: { outputs: HeartbeatStatus["outputs"] }) {
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {STREAM_OUTPUT_KEYS.map((key) => {
+        const view = describeOutputState(key, outputs[key]);
+        return (
+          <div key={key} data-testid={`output-${key}`} className="flex flex-col gap-2 rounded-lg border border-slate-200 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-slate-900">{STREAM_OUTPUT_LABELS[key]}</span>
+              <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${OUTPUT_STATE_STYLES[view.state]}`}>
+                {view.label}
+              </span>
+            </div>
+            {view.running && <div className="text-sm text-slate-500">{view.running}</div>}
+            {view.error && <div className={`text-xs ${view.state === "on-air" ? "text-slate-500" : "text-red-600"}`}>{view.error}</div>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function ComponentsSection({ components }: { components: ComponentStatusDTO[] }) {
   return (
@@ -121,8 +187,9 @@ function ComponentCard({ component }: { component: ComponentStatusDTO }) {
         </div>
       )}
       {component.message && (
-        // Red only for a fault: an idle or not-configured component's message is information.
-        <div className={`text-xs ${component.health === "idle" ? "text-slate-500" : "text-red-600"}`}>
+        // Red only for an outage: an idle or not-configured component's message is information, a degraded one
+        // (e.g. the encoder with no output enabled) a warning.
+        <div className={`text-xs ${MESSAGE_STYLES[component.health]}`}>
           {component.message}
         </div>
       )}

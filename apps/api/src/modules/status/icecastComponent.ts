@@ -1,17 +1,17 @@
-import { ICECAST_MOUNTS, type ComponentStatusDTO, type IcecastQuality, type StreamOutputMode } from "@spectado/shared-types";
+import { ICECAST_MOUNTS, type ComponentStatusDTO, type IcecastQuality } from "@spectado/shared-types";
 import type { IcecastPoll } from "../icecast/icecastClient.js";
 
 /**
- * The System Status "icecast" component, from one stats poll and the ACTIVE output mode (what the encoder runs,
- * see settings/activeOutputMode.ts). A pure function so the states are unit-tested.
+ * The System Status "icecast" component, from one stats poll and whether the encoder RUNS the Icecast output (see
+ * settings/activeOutputs.ts). A pure function so the states are unit-tested.
  *
- * In HLS mode Icecast has nothing to do, so a reachable server reads as idle (neutral), not as a fault. In Icecast
- * mode both mounts must have the encoder connected as their source: one missing is degraded, none is an error.
- * An unreachable server is an error in either mode -- the service is always meant to be running.
+ * With the Icecast output off, Icecast has nothing to do, so a reachable server reads as idle (neutral), not as a
+ * fault. With it running both mounts must have the encoder connected as their source: one missing is degraded, none
+ * is an error. An unreachable server is an error either way -- the service is always meant to be running.
  */
 export function icecastComponent(
   poll: IcecastPoll,
-  activeMode: StreamOutputMode,
+  icecastRunning: boolean,
   now: number = Date.now(),
 ): ComponentStatusDTO {
   const base = { key: "icecast", label: "Icecast", uptimeSec: null, currentSegment: null };
@@ -29,8 +29,8 @@ export function icecastComponent(
   const uptimeSec = stats.serverStart ? Math.max(0, Math.round((now - stats.serverStart.getTime()) / 1000)) : null;
   const connected = (Object.keys(ICECAST_MOUNTS) as IcecastQuality[]).filter((q) => stats[q].connected);
 
-  if (activeMode === "HLS") {
-    return { ...base, uptimeSec, health: "idle", message: "Idle: the station's output is HLS" };
+  if (!icecastRunning) {
+    return { ...base, uptimeSec, health: "idle", message: "Idle: the Icecast output is off" };
   }
   if (connected.length === 0) {
     return { ...base, uptimeSec, health: "error", message: "No source connected: the encoder is not pushing to Icecast" };

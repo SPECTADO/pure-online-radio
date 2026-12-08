@@ -6,9 +6,20 @@ import {
   HEARTBEAT_STALE_MS,
   StreamSettingsResponseSchema,
   UpdateStreamSettingsRequestSchema,
+  mergeStreamSettingsUpdate,
+  streamSettingsIssues,
   type ApplyStreamSettingsResult,
+  type OutputReloadResults,
 } from "@spectado/shared-types";
-import { ensureStreamSettings, isIcecastAvailable, toStreamSettingsResponse } from "./streamSettings.js";
+import {
+  ICECAST_NOT_CONFIGURED_MESSAGE,
+  ensureStreamSettings,
+  isIcecastAvailable,
+  toStreamSettingsDTO,
+  toStreamSettingsResponse,
+  toStreamSettingsRowData,
+} from "./streamSettings.js";
+import { applySuccessMessage } from "./applyMessage.js";
 import { allow } from "../../middleware/routeAccess.js";
 import { auditRequest } from "../../lib/audit.js";
 import { logger } from "../../logger.js";
@@ -31,6 +42,9 @@ streamSettingsRoutes.get("/", allow("settings.stream"), async (_req, res) => {
 });
 
 // Save only saves: the encoder keeps running what it runs until "Apply and Restart" (POST /apply) or its next restart.
+// The body may carry one or both output groups, in full or in part (UpdateStreamSettingsRequestSchema); it is merged
+// into the saved settings and the merged result is validated, so a disabled output keeps its settings and the
+// cross-field rules see what will be stored. Both outputs off is a valid save.
 streamSettingsRoutes.patch("/", allow("settings.stream"), async (req, res) => {
   const existing = await ensureStreamSettings();
 
@@ -39,18 +53,21 @@ streamSettingsRoutes.patch("/", allow("settings.stream"), async (req, res) => {
     res.status(400).json({ error: "invalid request", details: parsed.error.issues });
     return;
   }
-  // Saving Icecast mode without the Icecast secrets would leave the encoder refusing it on its next start.
-  if (parsed.data.outputMode === "ICECAST" && !isIcecastAvailable()) {
-    res.status(409).json({
-      error: "The Icecast output is not configured: set ICECAST_SOURCE_PASSWORD and ICECAST_ADMIN_PASSWORD in .env",
-    });
+  const merged = mergeStreamSettingsUpdate(toStreamSettingsDTO(existing), parsed.data);
+  const issues = streamSettingsIssues(merged);
+  if (issues.length > 0) {
+    res.status(400).json({ error: "invalid request", details: issues.map((issue) => ({ code: "custom", ...issue })) });
+    return;
+  }
+  // Enabling Icecast without the Icecast secrets would leave the encoder refusing it.
+  if (merged.icecast.enabled && !isIcecastAvailable()) {
+    res.status(409).json({ error: ICECAST_NOT_CONFIGURED_MESSAGE });
     return;
   }
 
   const updated = await prisma.streamSettings.update({
     where: { id: existing.id },
-    // An absent outputMode (a pre-0.6 client) is left out of the update, so the saved mode stays as it is.
-    data: { ...parsed.data, updatedById: req.user!.id },
+    data: { ...toStreamSettingsRowData(merged), updatedById: req.user!.id },
   });
 
   res.json(StreamSettingsResponseSchema.parse(toStreamSettingsResponse(updated)));
@@ -64,9 +81,18 @@ const APPLY_STATUS: Record<ApplyStreamSettingsResult, number> = { applied: 200, 
  * (explicitly, since the generic hook skips 5xx answers), on top of the command's CommandAuditLog row.
  */
 streamSettingsRoutes.post("/apply", allow("settings.stream"), async (req, res) => {
-  const reply = (result: ApplyStreamSettingsResult, message: string, status = APPLY_STATUS[result]) => {
-    void auditRequest(req, res, { action: "streamSettings.apply", targetType: "streamSettings", meta: { result, status } });
-    const body = ApplyStreamSettingsResponseSchema.parse({ result, message });
+  const reply = (
+    result: ApplyStreamSettingsResult,
+    message: string,
+    status = APPLY_STATUS[result],
+    outputs?: OutputReloadResults,
+  ) => {
+    void auditRequest(req, res, {
+      action: "streamSettings.apply",
+      targetType: "streamSettings",
+      meta: { result, status, ...(outputs ? { outputs } : {}) },
+    });
+    const body = ApplyStreamSettingsResponseSchema.parse({ result, message, outputs });
     // `error` too, so a generic API client shows the reason of a failure.
     res.status(status).json(result === "failed" ? { ...body, error: message } : body);
   };
@@ -98,8 +124,10 @@ streamSettingsRoutes.post("/apply", allow("settings.stream"), async (req, res) =
     return;
   }
   if (ack.ok) {
-    reply("applied", "The saved stream settings are on air.");
+    // ok means every output reached its saved state, so "nothing enabled" is what runs now.
+    const saved = toStreamSettingsDTO(await ensureStreamSettings());
+    reply("applied", applySuccessMessage(ack.outputs, saved.hls.enabled || saved.icecast.enabled), undefined, ack.outputs);
     return;
   }
-  reply("failed", ack.error ?? "The encoder could not apply the settings.");
+  reply("failed", ack.error ?? "The encoder could not apply the settings.", undefined, ack.outputs);
 });

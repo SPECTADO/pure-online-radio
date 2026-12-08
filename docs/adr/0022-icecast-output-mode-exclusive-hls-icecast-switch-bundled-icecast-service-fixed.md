@@ -11,6 +11,8 @@ anchors: [docs/briefs/v0.6.0-icecast.md, infra/docker/icecast/Dockerfile, infra/
 ---
 # Icecast output mode: an exclusive HLS/Icecast switch, a bundled always-on Icecast 2.5 in its own image, one ffmpeg with two fixed mounts, fixed /stream/low and /stream/high through a Caddy allowlist, optional secrets, the active mode taken from the encoder heartbeat, changes applied by a separate "Apply and Restart" (output.reload)
 
+> **Update, 2026-12-08 (v0.7.0):** the *exclusive HLS/Icecast switch* and the single shared codec and bitrates of this ADR are superseded by [ADR-0026](0026-v0-7-0-hls-and-icecast-become-independent-outputs-each-on-off-own-codec-and.md): HLS and Icecast are independent outputs (each on/off, own codec and bitrates), "HLS and Icecast at once" below is no longer rejected, and "the active mode" became the per-output `outputs` of the heartbeat. Everything else here (the bundled Icecast service, the two fixed mounts, the Caddy allowlist, optional secrets, the separate "Apply and Restart", the listener experience) still stands.
+
 ## Context
 
 Until 0.5 the station had one public output: HLS (standard or Low-Latency), served by Caddy as static files. Internet

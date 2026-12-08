@@ -1,24 +1,44 @@
-import { streamPipelineDifferences, toPipelineSettings, type StreamSettingsDTO } from "@spectado/shared-types";
+import {
+  STREAM_OUTPUT_KEYS,
+  STREAM_OUTPUT_LABELS,
+  outputPipelineDifferences,
+  type HlsPipelineSettings,
+  type IcecastPipelineSettings,
+  type OutputReloadResult,
+  type OutputReloadResults,
+  type StreamOutputKey,
+  type StreamSettingsDTO,
+} from "@spectado/shared-types";
 import type { Logger } from "../util/logger.js";
-import type { OutputChoice, OutputHost } from "./outputHost.js";
+import type { BuiltOutput, OutputHost, OutputSlot } from "./outputHost.js";
 
-/** How long a reload waits for the new output to report healthy before it answers "not healthy". */
+/** How long a reload waits for a started output to report healthy before it answers "not healthy". */
 export const RELOAD_HEALTH_TIMEOUT_MS = 10_000;
 /**
- * The new output must stay healthy this long before the reload answers "applied". An HLS pipeline counts as healthy
- * from the moment its ffmpeg is spawned, so without this an ffmpeg that dies right away (and is respawned with
- * backoff, dying again) would be acked as on air.
+ * A started output must stay healthy this long before the reload answers "applied". An HLS pipeline counts as
+ * healthy from the moment its ffmpeg is spawned, so without this an ffmpeg that dies right away (and is respawned
+ * with backoff, dying again) would be acked as on air.
  */
 export const RELOAD_HEALTH_STABLE_MS = 1_500;
 const HEALTH_POLL_MS = 250;
+
+/**
+ * Per output: the pipeline for its saved settings, or null when it cannot run (Icecast without its source password;
+ * the reason is `refusal(key)`). Must not start anything.
+ */
+export interface OutputBuilders {
+  hls: (settings: HlsPipelineSettings) => BuiltOutput<"hls"> | null;
+  icecast: (settings: IcecastPipelineSettings) => BuiltOutput<"icecast"> | null;
+}
 
 export interface OutputReloaderDeps {
   host: OutputHost;
   /** GET /internal/stream-settings; null when the api could not be read. */
   fetchSettings: () => Promise<StreamSettingsDTO | null>;
-  /** createOutputPipeline() bound to the encoder's config/logger. Must not start anything. */
-  build: (settings: StreamSettingsDTO) => OutputChoice;
-  /** Publishes a `status.error` for the output (the refusal of Icecast mode). */
+  build: OutputBuilders;
+  /** Why this output cannot run on this encoder (Icecast without ICECAST_SOURCE_PASSWORD); null when it can. */
+  refusal: (key: StreamOutputKey) => string | null;
+  /** Publishes a `status.error` for the output (the refusal of the Icecast output). */
   reportRefusal: (message: string) => void;
   logger: Logger;
   /**
@@ -32,93 +52,192 @@ export interface OutputReloaderDeps {
 }
 
 /**
- * "Apply and Restart" (`radio.encoder.cmd.output.reload`, v0.6.0): re-reads the saved stream settings and swaps the output
- * pipeline through the OutputHost. The mixer, queue, live mic and relay keep running -- only the output ffmpeg
- * (and gpac for LL-HLS) is replaced, so listeners drop for a few seconds while the FIFO has no reader.
+ * Brings both outputs to these saved settings, each on its own and at the same time: an output whose saved settings
+ * match what it runs is left alone (`unchanged`, no listener drop); one that is saved off is stopped; one that is
+ * saved on and not running is started; one whose settings differ is restarted. Every output that is saved on --
+ * left alone, started or restarted -- must then be (stably) healthy. Never rejects: each output's outcome, failure included, is in the result.
  *
- * Resolves once the new output is healthy and has stayed so for RELOAD_HEALTH_STABLE_MS; rejects (-> ack ok:false
- * with the message) when:
- *  - the settings cannot be read: nothing changes, the old output keeps running;
- *  - the new pipeline's start() throws: OutputHost restarts the previous pipeline (old output, old settings);
- *  - Icecast is refused (no ICECAST_SOURCE_PASSWORD): HLS runs from the new settings, as at boot, and the refusal
- *    stays in the heartbeat's `outputError`;
- *  - the new output is not (stably) healthy within RELOAD_HEALTH_TIMEOUT_MS: the new pipeline stays in place and keeps
- *    retrying with the supervisor's backoff (not rolled back -- the saved settings are what runs, just not
- *    healthy yet); the reason is in the answer and in the heartbeat's `outputError` while it lasts.
- * A reload whose settings match the running pipeline swaps nothing (no listener drop).
+ * Used by the reload (`radio.encoder.cmd.output.reload`) and at boot.
+ */
+export async function bringOutputsTo(
+  settings: StreamSettingsDTO,
+  deps: Omit<OutputReloaderDeps, "fetchSettings" | "onSettled">,
+  /** Recorded as the applied settings' `updatedAt`; null = the built-in defaults (the api was unreachable at boot). */
+  updatedAt: string | null = settings.updatedAt,
+): Promise<OutputReloadResults> {
+  const [hls, icecast] = await Promise.all(STREAM_OUTPUT_KEYS.map((key) => bringOutputTo(key, settings, deps)));
+  deps.host.markApplied(updatedAt);
+  return { hls: hls!, icecast: icecast! };
+}
+
+async function bringOutputTo<K extends StreamOutputKey>(
+  key: K,
+  settings: StreamSettingsDTO,
+  deps: Omit<OutputReloaderDeps, "fetchSettings" | "onSettled">,
+): Promise<OutputReloadResult> {
+  const { host, logger } = deps;
+  const label = STREAM_OUTPUT_LABELS[key];
+  const slot = host.slot(key);
+  const saved = settings[key];
+  const wasRunning = slot.running;
+
+  const refusal = saved.enabled ? deps.refusal(key) : null;
+  if (refusal) {
+    // The configuration does not change at runtime, so a refused output is not running; stopped just in case.
+    if (wasRunning) await slot.apply(null).catch(() => {});
+    slot.setRefusal(refusal);
+    logger.error({ output: key, refusal }, "refusing the saved output");
+    deps.reportRefusal(refusal);
+    return { action: wasRunning ? "stopped" : "unchanged", ok: false, error: refusal };
+  }
+
+  const differences = outputPipelineDifferences(key, saved, slot.runningSettings);
+  if (differences.length === 0) {
+    slot.setRefusal(null);
+    if (!saved.enabled) {
+      // Off and saved off: make sure nothing is left of it (at boot: stale HLS files from a previous run).
+      await slot.apply(null).catch(() => {});
+      return { action: "unchanged", ok: true, error: null };
+    }
+    logger.info({ output: key, settings: slot.runningSettings }, "output reload: already running these settings");
+    // Not restarted, but "applied" still means on air (as in 0.6): an output that runs the saved settings and is
+    // failing (the Icecast push cannot connect) is reported as such, not as applied.
+    if (await waitUntilHealthy(slot, deps)) return { action: "unchanged", ok: true, error: null };
+    return { action: "unchanged", ok: false, error: `the ${label} output is ${notHealthyReason(key, slot, deps)}` };
+  }
+
+  if (!saved.enabled) {
+    logger.info({ output: key }, "output reload: stopping the output");
+    try {
+      await slot.apply(null);
+      return { action: "stopped", ok: true, error: null };
+    } catch (err) {
+      return { action: "stopped", ok: false, error: errorMessage(err) };
+    }
+  }
+
+  const action = wasRunning ? "restarted" : "started";
+  const next = (deps.build[key] as (settings: StreamSettingsDTO[K]) => BuiltOutput<K> | null)(saved);
+  if (!next) {
+    // build() and refusal() disagree; treated as a refusal.
+    const message = `${label} output could not be built`;
+    slot.setRefusal(message);
+    return { action: "unchanged", ok: false, error: message };
+  }
+  logger.info({ output: key, from: slot.runningSettings, to: next.settings, differences }, `output reload: ${action === "started" ? "starting" : "restarting"} the output`);
+  try {
+    await slot.apply(next);
+  } catch (err) {
+    const what = wasRunning ? "it runs its previous settings again" : "it is not running";
+    return { action, ok: false, error: `the ${label} output could not be started (${errorMessage(err)}); ${what}` };
+  }
+
+  if (await waitUntilHealthy(slot, deps)) {
+    logger.info({ output: key }, "output reload: the output is healthy");
+    return { action, ok: true, error: null };
+  }
+  return { action, ok: false, error: `the new ${label} output is ${notHealthyReason(key, slot, deps)}` };
+}
+
+/** "not healthy after N s (why); it keeps retrying" for an output that did not become healthy in time. */
+function notHealthyReason(key: StreamOutputKey, slot: OutputSlot<StreamOutputKey>, opts: { healthTimeoutMs?: number }): string {
+  const seconds = Math.round((opts.healthTimeoutMs ?? RELOAD_HEALTH_TIMEOUT_MS) / 1000);
+  const reason = slot.error ?? (key === "icecast" ? "no progress from the Icecast push" : "the encoder is not running");
+  return `not healthy after ${seconds} s (${reason}); it keeps retrying`;
+}
+
+/**
+ * True once the output has been healthy for `healthStableMs` without a gap. The timeout bounds how long it may
+ * take to BECOME healthy: a streak that is still running at the deadline is allowed to finish.
+ */
+async function waitUntilHealthy(
+  slot: OutputSlot<StreamOutputKey>,
+  opts: { healthTimeoutMs?: number; healthStableMs?: number; healthPollMs?: number },
+): Promise<boolean> {
+  const timeoutMs = opts.healthTimeoutMs ?? RELOAD_HEALTH_TIMEOUT_MS;
+  const stableMs = opts.healthStableMs ?? RELOAD_HEALTH_STABLE_MS;
+  const pollMs = opts.healthPollMs ?? HEALTH_POLL_MS;
+  const deadline = Date.now() + timeoutMs;
+  let healthySince: number | null = null;
+  for (;;) {
+    const now = Date.now();
+    if (slot.isHealthy()) {
+      healthySince ??= now;
+      if (now - healthySince >= stableMs) return true;
+    } else {
+      healthySince = null;
+      if (now >= deadline) return false;
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** The ack's `error` for a reload: each failed output's reason, or null when every output reached its saved state. */
+export function reloadFailureMessage(results: OutputReloadResults): string | null {
+  const failed = STREAM_OUTPUT_KEYS.filter((key) => !results[key].ok).map(
+    (key) => `${STREAM_OUTPUT_LABELS[key]}: ${results[key].error ?? "failed"}`,
+  );
+  return failed.length ? failed.join("; ") : null;
+}
+
+/**
+ * "Apply and Restart" (`radio.encoder.cmd.output.reload`; per output since v0.7.0): re-reads the saved stream
+ * settings and brings each output to them (bringOutputsTo). Only the outputs that differ are started, stopped or
+ * restarted; the other output keeps its ffmpeg and its listeners, and the mixer, queue, live mic and relay keep
+ * running. A restarted output's listeners drop for a few seconds while its FIFO has no reader.
+ *
+ * Resolves with each output's outcome (the ack's `outputs`); an output that failed has ok:false and its reason:
+ *  - the Icecast output is refused (no ICECAST_SOURCE_PASSWORD): it does not run, the refusal stays in the
+ *    heartbeat's `outputs.icecast.error`;
+ *  - a new pipeline's start() throws: the slot restarts its previous pipeline (old settings), or stays off;
+ *  - an enabled output (also one left unchanged) is not (stably) healthy within RELOAD_HEALTH_TIMEOUT_MS: it stays in place and keeps
+ *    retrying with the supervisor's backoff (not rolled back -- the saved settings are what runs, just not healthy
+ *    yet).
+ * Rejects only when the settings cannot be read: then nothing changes.
  * Reloads are serialized: a second one waits for the first.
  */
 export class OutputReloader {
-  private chain: Promise<void> = Promise.resolve();
+  private chain: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: OutputReloaderDeps) {}
 
-  reload(): Promise<void> {
-    const run = this.chain.then(() => this.reloadNow()).finally(() => {
-      try {
-        this.deps.onSettled?.();
-      } catch (err) {
-        this.deps.logger.warn({ err }, "output reload: onSettled failed");
+  reload(): Promise<OutputReloadResults> {
+    return this.enqueue(async () => {
+      const settings = await this.deps.fetchSettings();
+      if (!settings) {
+        throw new Error("could not read the saved stream settings from the api; the outputs were not changed");
       }
+      return bringOutputsTo(settings, this.deps);
     });
-    this.chain = run.catch(() => {});
-    return run;
-  }
-
-  private async reloadNow(): Promise<void> {
-    const { host, logger } = this.deps;
-    const settings = await this.deps.fetchSettings();
-    if (!settings) {
-      throw new Error("could not read the saved stream settings from the api; the output was not changed");
-    }
-    const choice = this.deps.build(settings);
-    const applied = { updatedAt: settings.updatedAt, settings, refusal: choice.refusal };
-    const wanted = toPipelineSettings(choice.pipeline.outputMode, settings);
-    const differences = streamPipelineDifferences(wanted, host.runningSettings);
-
-    if (differences.length === 0) {
-      logger.info({ settings: wanted }, "output reload: already running these settings; nothing restarted");
-      await host.markApplied(applied);
-    } else {
-      logger.info({ from: host.runningSettings, to: wanted, differences }, "output reload: swapping the output pipeline");
-      await host.swap(choice.pipeline, applied);
-    }
-
-    if (choice.refusal) {
-      logger.error({ refusal: choice.refusal }, "refusing the saved output mode");
-      this.deps.reportRefusal(choice.refusal);
-      throw new Error(choice.refusal);
-    }
-
-    if (await this.waitUntilHealthy()) {
-      logger.info({ outputMode: host.outputMode }, "output reload: the output is healthy");
-      return;
-    }
-    const seconds = Math.round((this.deps.healthTimeoutMs ?? RELOAD_HEALTH_TIMEOUT_MS) / 1000);
-    const reason = host.outputError ?? (host.outputMode === "ICECAST" ? "no progress from the Icecast push" : "the encoder is not running");
-    throw new Error(`the new ${host.outputMode === "ICECAST" ? "Icecast" : "HLS"} output is not healthy after ${seconds} s (${reason}); it keeps retrying`);
   }
 
   /**
-   * True once the output has been healthy for `healthStableMs` without a gap. The timeout bounds how long it may
-   * take to BECOME healthy: a streak that is still running at the deadline is allowed to finish.
+   * Boot: brings the outputs to the settings read at startup (`updatedAt` null = the built-in defaults), in the same
+   * queue as the reloads, so an "Apply and Restart" that arrives meanwhile waits for it.
    */
-  private async waitUntilHealthy(): Promise<boolean> {
-    const timeoutMs = this.deps.healthTimeoutMs ?? RELOAD_HEALTH_TIMEOUT_MS;
-    const stableMs = this.deps.healthStableMs ?? RELOAD_HEALTH_STABLE_MS;
-    const pollMs = this.deps.healthPollMs ?? HEALTH_POLL_MS;
-    const deadline = Date.now() + timeoutMs;
-    let healthySince: number | null = null;
-    for (;;) {
-      const now = Date.now();
-      if (this.deps.host.isHealthy()) {
-        healthySince ??= now;
-        if (now - healthySince >= stableMs) return true;
-      } else {
-        healthySince = null;
-        if (now >= deadline) return false;
-      }
-      await new Promise((resolve) => setTimeout(resolve, pollMs));
-    }
+  applyAtBoot(settings: StreamSettingsDTO, updatedAt: string | null): Promise<OutputReloadResults> {
+    return this.enqueue(() => bringOutputsTo(settings, this.deps, updatedAt));
+  }
+
+  private enqueue(work: () => Promise<OutputReloadResults>): Promise<OutputReloadResults> {
+    const run = this.chain
+      .then(work)
+      .then((results) => {
+        this.deps.logger.info({ results }, "outputs brought to the saved settings");
+        return results;
+      })
+      .finally(() => {
+        try {
+          this.deps.onSettled?.();
+        } catch (err) {
+          this.deps.logger.warn({ err }, "output reload: onSettled failed");
+        }
+      });
+    this.chain = run.catch(() => {});
+    return run;
   }
 }

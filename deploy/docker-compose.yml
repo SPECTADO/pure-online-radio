@@ -146,7 +146,7 @@ services:
       timeout: 3s
       retries: 10
 
-  # Icecast streaming server for the Icecast output mode. Always running, never published: the encoder
+  # Icecast streaming server for the Icecast output. Always running, never published: the encoder
   # pushes the two mounts as a source, the api reads its stats, listeners come in through the webserver.
   # Both passwords are optional: left empty, random ones are used and the Icecast output stays unusable.
   icecast:
@@ -208,7 +208,7 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-}
       PODCAST_ALLOW_PRIVATE_NETWORKS: ${PODCAST_ALLOW_PRIVATE_NETWORKS:-false}
       # The bundled Icecast, as the api reaches it over `edge`: /admin/stats feeds System Status, the listener
-      # count in Icecast mode and the track-title push. Empty admin password = Icecast output not configured.
+      # count while the Icecast output runs and the track-title push. Empty admin password = Icecast output not configured.
       ICECAST_URL: http://icecast:8000
       ICECAST_ADMIN_PASSWORD: ${ICECAST_ADMIN_PASSWORD:-}
     depends_on:
@@ -241,8 +241,8 @@ services:
       API_CALLBACK_URL: http://api:3000/internal
       API_CALLBACK_TOKEN: ${ENCODER_CALLBACK_TOKEN}
       HLS_OUTPUT_DIR: /data/hls
-      # Icecast output mode pushes both mounts to the bundled icecast:8000 with this. Empty = the encoder refuses
-      # Icecast mode, reports an error and runs HLS.
+      # The Icecast output pushes both mounts to the bundled icecast:8000 with this. Empty = the encoder refuses
+      # the Icecast output and reports an error (the HLS output is not affected).
       ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:-}
     volumes:
       - "hls_output:/data/hls"
@@ -252,11 +252,12 @@ services:
       api:
         condition: service_healthy
     networks: [data, edge]
-    # Informational (Docker does not restart an unhealthy container): flags a hung ffmpeg/gpac
-    # pipeline -- the low-bitrate playlist must have been rewritten within the last minute (HLS), or the
-    # Icecast push must have touched its progress file within the last minute (Icecast output).
+    # Informational (Docker does not restart an unhealthy container): flags a hung encoder or output --
+    # the encoder rewrites /run/encoder/healthy every few seconds while every enabled output is on air
+    # (HLS: running and its playlist rewritten within a minute; Icecast: the push makes progress), and also
+    # with no output enabled. Same check for HLS only, Icecast only, both and none.
     healthcheck:
-      test: ["CMD-SHELL", "find /data/hls/low/playlist.m3u8 /run/encoder/icecast.progress -mmin -1 2>/dev/null | grep -q ."]
+      test: ["CMD-SHELL", "find /run/encoder/healthy -mmin -1 2>/dev/null | grep -q ."]
       interval: 15s
       timeout: 5s
       retries: 4

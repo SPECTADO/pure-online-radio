@@ -1,17 +1,17 @@
 #!/bin/sh
 set -e
 
-# The master PCM FIFO lives on a private tmpfs/container path, NOT on the
-# shared HLS volume - only this process and the ffmpeg it spawns ever touch
-# it. Created here (once, at container start) rather than baked into the
-# image so it's always a fresh named pipe with no stale fd holders.
+# The PCM FIFOs (one per output: HLS and Icecast, see src/core/pcmFanOut.ts) live on a private
+# container path, NOT on the shared HLS volume - only this process and the ffmpeg it spawns ever touch
+# them. Created here (once, at container start) rather than baked into the image so they're always fresh
+# named pipes with no stale fd holders. The encoder also creates a missing one itself (FifoWriter.open).
 mkdir -p /run/encoder/pcm
-[ -p /run/encoder/pcm/master.fifo ] || mkfifo /run/encoder/pcm/master.fifo
+[ -p /run/encoder/pcm/hls.fifo ] || mkfifo /run/encoder/pcm/hls.fifo
+[ -p /run/encoder/pcm/icecast.fifo ] || mkfifo /run/encoder/pcm/icecast.fifo
 
-# The Icecast push's progress file (icecastEncoder.ts) is what the container healthcheck accepts in place
-# of a fresh HLS playlist. One left by a process that was killed before it could remove it must not vouch
-# for this start.
-rm -f /run/encoder/icecast.progress
+# The health file (src/health/healthFile.ts) is what the container healthcheck reads. One left by a
+# process that was killed must not vouch for this start.
+rm -f /run/encoder/healthy
 
 # Run via tsx rather than plain `node`: @spectado/shared-types ships as raw
 # TypeScript source with no build step of its own (its package.json points

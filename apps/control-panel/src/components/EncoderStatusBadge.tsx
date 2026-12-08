@@ -7,6 +7,7 @@ const LABELS: Record<EncoderOnAirStatus, string> = {
   checking: "Checking…",
   live: "Live",
   degraded: "Degraded",
+  "no-output": "No output",
   "off-air": "Off Air",
 };
 
@@ -17,6 +18,7 @@ const DOT_CLASSES: Record<EncoderOnAirStatus, string> = {
   checking: "bg-amber-500 animate-pulse",
   live: "bg-emerald-500",
   degraded: "bg-amber-500",
+  "no-output": "bg-amber-500",
   "off-air": "bg-slate-400",
 };
 

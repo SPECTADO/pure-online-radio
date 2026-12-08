@@ -10,13 +10,17 @@ const cfg = vi.hoisted(() => ({
 const row = vi.hoisted(() => ({
   current: {
     id: "s1",
-    outputMode: "HLS",
+    hlsEnabled: true,
     codec: "AAC",
     lowBitrateKbps: 64,
     highBitrateKbps: 256,
     segmentSeconds: 4,
     segmentCount: 8,
     lowLatencyEnabled: false,
+    icecastEnabled: false,
+    icecastCodec: "MP3",
+    icecastLowBitrateKbps: 64,
+    icecastHighBitrateKbps: 128,
     updatedAt: new Date("2026-12-08T12:00:00.000Z"),
   } as Record<string, unknown>,
 }));
@@ -102,14 +106,16 @@ beforeEach(() => {
   update.mockClear();
 });
 
-const body = { codec: "MP3", lowBitrateKbps: 64, highBitrateKbps: 128, segmentSeconds: 4, segmentCount: 8, lowLatencyEnabled: false };
+const HLS = { enabled: true, codec: "AAC", lowBitrateKbps: 64, highBitrateKbps: 256, segmentSeconds: 4, segmentCount: 8, lowLatencyEnabled: false };
+const ICECAST = { enabled: false, codec: "MP3", lowBitrateKbps: 64, highBitrateKbps: 128 };
 const patch = (payload: unknown) =>
   fetch(base, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
 
-describe("stream settings routes (output mode)", () => {
-  it("GET reports the mode, whether Icecast is available and the public base URL", async () => {
+describe("stream settings routes (two outputs)", () => {
+  it("GET reports both outputs, whether Icecast is available and the public base URL", async () => {
     expect(await (await fetch(base)).json()).toMatchObject({
-      outputMode: "HLS",
+      hls: HLS,
+      icecast: ICECAST,
       icecastAvailable: true,
       // Trailing slash dropped, so the panel can append the listener paths.
       publicBaseUrl: "https://radio.example.com",
@@ -118,37 +124,83 @@ describe("stream settings routes (output mode)", () => {
     expect(await (await fetch(base)).json()).toMatchObject({ icecastAvailable: false });
   });
 
-  it("saves Icecast mode when it is configured", async () => {
-    const res = await patch({ ...body, outputMode: "ICECAST" });
+  it("saves both outputs on, each with its own codec and bitrates", async () => {
+    const icecast = { enabled: true, codec: "MP3", lowBitrateKbps: 96, highBitrateKbps: 192 };
+    const res = await patch({ hls: HLS, icecast });
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ outputMode: "ICECAST", codec: "MP3", icecastAvailable: true });
+    expect(await res.json()).toMatchObject({ hls: HLS, icecast });
+    expect(update.mock.calls[0]![0].data).toMatchObject({
+      hlsEnabled: true,
+      codec: "AAC",
+      icecastEnabled: true,
+      icecastCodec: "MP3",
+      icecastLowBitrateKbps: 96,
+      icecastHighBitrateKbps: 192,
+      updatedById: "u1",
+    });
   });
 
-  it("answers 409 for Icecast mode without the Icecast secrets, and saves nothing", async () => {
+  it("allows both outputs off", async () => {
+    const res = await patch({ hls: { ...HLS, enabled: false }, icecast: ICECAST });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ hls: { enabled: false }, icecast: { enabled: false } });
+  });
+
+  it("keeps a disabled output's settings and an absent group as saved", async () => {
+    const res = await patch({ hls: { enabled: false } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ hls: { ...HLS, enabled: false }, icecast: ICECAST });
+  });
+
+  it("answers 409 for enabling Icecast without the Icecast secrets, and saves nothing", async () => {
     cfg.icecast.adminPassword = undefined;
-    const res = await patch({ ...body, outputMode: "ICECAST" });
+    const res = await patch({ icecast: { ...ICECAST, enabled: true } });
     expect(res.status).toBe(409);
     expect(update).not.toHaveBeenCalled();
-    expect(JSON.stringify(await res.json())).not.toContain("admin-pw");
+    const json = JSON.stringify(await res.json());
+    expect(json).toContain("ICECAST_SOURCE_PASSWORD");
+    expect(json).not.toContain("admin-pw");
   });
 
-  it("still saves HLS settings without the Icecast secrets", async () => {
+  it("still saves HLS settings (and Icecast's kept settings) without the Icecast secrets", async () => {
     cfg.icecast.adminPassword = undefined;
-    expect((await patch({ ...body, outputMode: "HLS" })).status).toBe(200);
+    expect((await patch({ hls: { ...HLS, highBitrateKbps: 192 }, icecast: { ...ICECAST, codec: "AAC" } })).status).toBe(200);
   });
 
-  it("keeps the saved mode when a pre-0.6 client sends no outputMode", async () => {
-    row.current = { ...row.current, outputMode: "ICECAST" };
-    const res = await patch({ ...body, codec: "AAC" });
+  it("rejects LL-HLS with MP3 while HLS is on, with the merged path", async () => {
+    const res = await patch({ hls: { codec: "MP3", lowLatencyEnabled: true } });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { details: Array<{ path: string[] }> }).details[0]!.path).toEqual(["hls", "lowLatencyEnabled"]);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("accepts MP3 + the LL flag on a disabled HLS output", async () => {
+    expect((await patch({ hls: { enabled: false, codec: "MP3", lowLatencyEnabled: true } })).status).toBe(200);
+  });
+
+  it("rejects a low bitrate above the high one, per output", async () => {
+    const res = await patch({ icecast: { lowBitrateKbps: 192, highBitrateKbps: 128 } });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { details: Array<{ path: string[] }> }).details[0]!.path).toEqual(["icecast", "highBitrateKbps"]);
+  });
+
+  it("upgrades a 0.6 body: Icecast mode switches Icecast on with the flat codec/bitrates and HLS off", async () => {
+    const res = await patch({ outputMode: "ICECAST", codec: "MP3", lowBitrateKbps: 64, highBitrateKbps: 192, segmentSeconds: 4, segmentCount: 8, lowLatencyEnabled: false });
     expect(res.status).toBe(200);
-    expect(update.mock.calls[0]![0].data).not.toHaveProperty("outputMode");
-    expect(await res.json()).toMatchObject({ outputMode: "ICECAST" });
+    expect(await res.json()).toMatchObject({
+      hls: { ...HLS, enabled: false },
+      icecast: { enabled: true, codec: "MP3", lowBitrateKbps: 64, highBitrateKbps: 192 },
+    });
   });
 });
 
 const RUNNING = { codec: "AAC", lowBitrateKbps: 64, highBitrateKbps: 256, segmentSeconds: 4, segmentCount: 8, lowLatencyEnabled: false };
-const freshHeartbeat = (status: Record<string, unknown> = {}) => ({
-  status: { outputMode: "HLS", appliedSettingsUpdatedAt: "2026-12-08T12:00:00.000Z", runningSettings: RUNNING, outputError: null, ...status },
+const OFF = { running: false, healthy: false, runningSettings: null, error: null };
+const freshHeartbeat = (outputs: Record<string, unknown> = {}) => ({
+  status: {
+    appliedSettingsUpdatedAt: "2026-12-08T12:00:00.000Z",
+    outputs: { hls: { running: true, healthy: true, runningSettings: RUNNING, error: null }, icecast: OFF, ...outputs },
+  },
   receivedAt: Date.now(),
 });
 const apply = () => fetch(`${base}/apply`, { method: "POST" });
@@ -158,43 +210,63 @@ describe("stream settings apply status", () => {
     encoder.heartbeat = freshHeartbeat();
     expect(((await (await fetch(base)).json()) as { apply: unknown }).apply).toEqual({
       state: "applied",
-      running: { outputMode: "HLS", ...RUNNING },
-      differences: [],
-      outputError: null,
+      hls: { state: "applied", running: RUNNING, differences: [], error: null },
+      icecast: { state: "applied", running: null, differences: [], error: null },
     });
   });
 
-  it("a save only saves: the answer says the change is not applied, and nothing is sent to the encoder", async () => {
+  it("a save only saves: the answer names what differs per output, and nothing is sent to the encoder", async () => {
     encoder.heartbeat = freshHeartbeat();
-    const res = await patch({ ...body, outputMode: "ICECAST" });
-    expect(((await res.json()) as { apply: unknown }).apply).toMatchObject({ state: "notApplied", differences: ["outputMode", "codec", "highBitrateKbps"] });
+    const res = await patch({ hls: { ...HLS, highBitrateKbps: 192 }, icecast: { ...ICECAST, enabled: true } });
+    expect(((await res.json()) as { apply: unknown }).apply).toMatchObject({
+      state: "notApplied",
+      hls: { state: "notApplied", differences: ["highBitrateKbps"] },
+      icecast: { state: "notApplied", differences: ["enabled"] },
+    });
     expect(encoder.published).toEqual([]);
   });
 
-  it("GET carries the encoder's refusal while Icecast is saved and HLS runs", async () => {
-    row.current = { ...row.current, outputMode: "ICECAST" };
-    encoder.heartbeat = freshHeartbeat({ outputError: "Icecast output selected but ICECAST_SOURCE_PASSWORD is not set" });
+  it("GET carries the encoder's refusal on the Icecast output", async () => {
+    row.current = { ...row.current, icecastEnabled: true };
+    const error = "Icecast output enabled but ICECAST_SOURCE_PASSWORD is not set";
+    encoder.heartbeat = freshHeartbeat({ icecast: { ...OFF, error } });
     expect(((await (await fetch(base)).json()) as { apply: unknown }).apply).toMatchObject({
       state: "notApplied",
-      differences: ["outputMode"],
-      outputError: "Icecast output selected but ICECAST_SOURCE_PASSWORD is not set",
+      hls: { state: "applied" },
+      icecast: { differences: ["enabled"], error },
     });
   });
 });
 
 describe("POST /settings/stream/apply", () => {
-  it("sends output.reload and answers 200 applied on the encoder's ok", async () => {
+  const outputs = {
+    hls: { action: "unchanged", ok: true, error: null },
+    icecast: { action: "started", ok: true, error: null },
+  };
+
+  it("sends output.reload and answers 200 applied on the encoder's ok, with the per-output outcome", async () => {
+    encoder.heartbeat = freshHeartbeat();
+    encoder.ack = { ok: true, error: null, outputs } as never;
+    const res = await apply();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ result: "applied", outputs });
+    expect(encoder.published).toHaveLength(1);
+    expect(audits).toEqual([
+      expect.objectContaining({ action: "streamSettings.apply", meta: { result: "applied", status: 200, outputs } }),
+    ]);
+  });
+
+  it("answers 200 applied without per-output outcome from an encoder that does not send it", async () => {
     encoder.heartbeat = freshHeartbeat();
     const res = await apply();
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ result: "applied" });
-    expect(encoder.published).toHaveLength(1);
-    expect(audits).toEqual([expect.objectContaining({ action: "streamSettings.apply", meta: { result: "applied", status: 200 } })]);
+    expect(await res.json()).not.toHaveProperty("outputs");
+    expect(audits[0]).toMatchObject({ meta: { result: "applied", status: 200 } });
   });
 
   it("answers 502 failed with the encoder's reason (audited too)", async () => {
     encoder.heartbeat = freshHeartbeat();
-    encoder.ack = { ok: false, error: "Icecast output selected but ICECAST_SOURCE_PASSWORD is not set for the encoder; running HLS instead" };
+    encoder.ack = { ok: false, error: "Icecast output enabled but ICECAST_SOURCE_PASSWORD is not set for the encoder" };
     const res = await apply();
     expect(res.status).toBe(502);
     const json = (await res.json()) as { message: string; error: string };

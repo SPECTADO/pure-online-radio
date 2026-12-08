@@ -29,7 +29,7 @@ async function main(): Promise<void> {
   // One /admin/stats poll every 10 s, shared by the Icecast listener source and System Status (no requests when
   // Icecast is not configured).
   startIcecastPoller();
-  // Icecast mode: a connected mount whose track title is missing or stale (a source reconnect clears it) gets it again
+  // While the Icecast output runs: a connected mount whose track title is missing or stale (a source reconnect clears it) gets it again
   // from the same poll. Now-playing changes push the title from the NATS subscriber.
   startIcecastTitleSync();
   // One-shot, fire-and-forget: fills rights metadata (v0.5.0) on songs never scanned; logs its counts.

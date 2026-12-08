@@ -63,6 +63,8 @@ function render(month: string): string {
         listenersAtStart: 3,
         avgListeners: 3,
         peakListeners: 4,
+        avgHlsListeners: 2,
+        avgIcecastListeners: 1,
         itemDeleted: false,
       },
     ],
