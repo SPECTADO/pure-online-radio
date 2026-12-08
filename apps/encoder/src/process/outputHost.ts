@@ -1,5 +1,6 @@
 import {
   STREAM_OUTPUT_KEYS,
+  STREAM_OUTPUT_LABELS,
   toHlsPipelineSettings,
   toIcecastPipelineSettings,
   type HlsPipelineSettings,
@@ -49,6 +50,7 @@ export class OutputSlot<K extends StreamOutputKey> {
   private settings: StreamPipelineSettingsByOutput[K] | null = null;
   private refusal: string | null = null;
   private lastError: string | null = null;
+  private startError: string | null = null;
   private startedAtMs: number | null = null;
   private chain: Promise<void> = Promise.resolve();
   private stopped = false;
@@ -79,17 +81,32 @@ export class OutputSlot<K extends StreamOutputKey> {
     return this.refusal;
   }
 
+  /**
+   * Why the output is off although it was asked to run: its pipeline's start() threw and there was no previous
+   * pipeline to fall back to (e.g. at boot). Null otherwise; cleared by the next change of the slot. A fault, unlike
+   * a refusal (a configuration state).
+   */
+  get startFailure(): string | null {
+    return this.pipeline ? null : this.startError;
+  }
+
   isHealthy(): boolean {
     return this.pipeline?.isHealthy() ?? false;
   }
 
   /**
-   * For the heartbeat: the refusal if there is one, otherwise -- only while the running output is unhealthy -- the
-   * last failure its pipeline reported. Null when there is nothing to say.
+   * For the heartbeat: the refusal if there is one, otherwise the failed start of an output that is off because of it,
+   * otherwise -- only while the running output is unhealthy -- the last failure its pipeline reported. Null when there
+   * is nothing to say.
    */
   get error(): string | null {
     if (this.refusal) return this.refusal;
-    return this.pipeline && !this.isHealthy() ? this.lastError : null;
+    if (!this.pipeline) {
+      return this.startError
+        ? `the ${STREAM_OUTPUT_LABELS[this.key]} output could not be started (${this.startError}); it is not running`
+        : null;
+    }
+    return this.isHealthy() ? null : this.lastError;
   }
 
   /** Records a failure the running pipeline reported (e.g. "Icecast push failed, retrying: ..."). */
@@ -108,8 +125,9 @@ export class OutputSlot<K extends StreamOutputKey> {
    * has started, or the old one has stopped.
    *
    * If the new pipeline's start() throws, the previous pipeline (with its settings) is started again -- pipelines are
-   * restartable after stop() -- or the slot is left off if there was none, and the call rejects with the start
-   * error. That is the defined state after a failed start: the old output back on air, the change reported as failed.
+   * restartable after stop() -- or the slot is left off if there was none (then the start error is kept as
+   * `startFailure`, reported as the slot's `error`), and the call rejects with the start error. That is the defined
+   * state after a failed start: the old output back on air, the change reported as failed.
    */
   apply(next: BuiltOutput<K> | null): Promise<void> {
     const run = this.chain.then(async () => {
@@ -120,6 +138,7 @@ export class OutputSlot<K extends StreamOutputKey> {
         this.hooks.afterStop?.();
       }
       this.lastError = null;
+      this.startError = null;
       if (this.stopped || !next) {
         this.clear();
         this.hooks.afterOff?.();
@@ -142,6 +161,7 @@ export class OutputSlot<K extends StreamOutputKey> {
         } else {
           this.clear();
           this.hooks.afterOff?.();
+          this.startError = err instanceof Error ? err.message : String(err);
         }
         throw err;
       }

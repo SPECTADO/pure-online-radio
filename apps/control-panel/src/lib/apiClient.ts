@@ -165,7 +165,9 @@ function toBody(data: unknown): BodyInit | undefined {
 }
 
 export const apiClient = {
-  get: <T>(path: string) => request<T>(path, { method: "GET" }),
+  /** `cache`: e.g. "no-cache" to revalidate past the browser's HTTP cache (a `Cache-Control: max-age` answer). */
+  get: <T>(path: string, options: { cache?: RequestCache } = {}) =>
+    request<T>(path, { method: "GET", ...(options.cache ? { cache: options.cache } : {}) }),
 
   post: <T>(path: string, data?: unknown) =>
     request<T>(path, {

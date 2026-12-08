@@ -29,7 +29,8 @@ services:
     restart: unless-stopped
     # Flags a hung encoder or output: the encoder rewrites /run/encoder/healthy every few seconds while every
     # enabled output is on air (HLS: running and its playlist rewritten within a minute; Icecast: the push makes
-    # progress), and also with no output enabled. Same check for HLS only, Icecast only, both and none.
+    # progress), and also with no output enabled or with one refused by configuration (Icecast without
+    # ICECAST_SOURCE_PASSWORD, reported in System Status instead). Same check for HLS only, Icecast only, both and none.
     # (Informational -- Docker does not restart an unhealthy container; it makes `docker compose ps` honest.)
     healthcheck:
       test: ["CMD-SHELL", "find /run/encoder/healthy -mmin -1 2>/dev/null | grep -q ."]

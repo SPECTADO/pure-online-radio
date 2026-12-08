@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CommandAckStatusSchema, HeartbeatStatusSchema } from "../nats/messages.js";
+import { CommandAckStatusSchema, HeartbeatStatusSchema, legacyHeartbeatFields } from "../nats/messages.js";
 import {
   StreamSettingsResponseSchema,
   StreamSettingsSchema,
@@ -252,6 +252,54 @@ describe("heartbeat outputs (v0.7.0)", () => {
       runningSettings: { codec: "MP3", lowBitrateKbps: 64, highBitrateKbps: 256 },
       error: null,
     });
+  });
+});
+
+describe("0.6 compatibility fields of a 0.7 heartbeat", () => {
+  const off = { running: false, healthy: false, runningSettings: null, error: null };
+  const hlsOn = { running: true, healthy: true, runningSettings: hlsPipeline, error: null };
+  const icecastOn = { running: true, healthy: false, runningSettings: icecastPipeline, error: "push failed" };
+
+  it("is Icecast only when Icecast runs and HLS does not, in the 0.6 flat shape", () => {
+    expect(legacyHeartbeatFields({ hls: off, icecast: icecastOn })).toEqual({
+      outputMode: "ICECAST",
+      runningSettings: { ...icecastPipeline, segmentSeconds: 4, segmentCount: 8, lowLatencyEnabled: false },
+      outputError: "push failed",
+    });
+  });
+
+  it("is HLS otherwise: both running, HLS only, or nothing running", () => {
+    const hls = { outputMode: "HLS", runningSettings: hlsPipeline, outputError: null };
+    expect(legacyHeartbeatFields({ hls: hlsOn, icecast: icecastOn })).toEqual(hls);
+    expect(legacyHeartbeatFields({ hls: hlsOn, icecast: off })).toEqual(hls);
+    expect(legacyHeartbeatFields({ hls: { ...off, error: "x" }, icecast: off })).toEqual({
+      outputMode: "HLS",
+      runningSettings: null,
+      outputError: "x",
+    });
+  });
+
+  it("survives the 0.7 schema (the encoder publishes the parsed heartbeat), and the 0.7 reading uses `outputs`", () => {
+    const outputs = { hls: off, icecast: icecastOn };
+    const heartbeat = {
+      ts: TS,
+      uptimeSec: 1,
+      activeSlots: { primary: "track", jingle: false, mic: false, micSessions: 0 },
+      mixerUnderruns: 0,
+      hlsWriterHealthy: false,
+      currentSegment: null,
+      live: { sessions: [], musicVolume: 0.3 },
+      outputs,
+      ...legacyHeartbeatFields(outputs),
+    };
+    const parsed = HeartbeatStatusSchema.parse(heartbeat);
+    expect(parsed.outputMode).toBe("ICECAST");
+    expect(parsed.runningSettings?.codec).toBe("MP3");
+    expect(parsed.outputError).toBe("push failed");
+    // A 0.7 reader is unaffected: the outputs are taken as sent, not rebuilt from the 0.6 fields.
+    expect(parsed.outputs).toEqual(outputs);
+    // Even when the 0.6 fields disagree with `outputs`.
+    expect(HeartbeatStatusSchema.parse({ ...heartbeat, outputMode: "HLS" }).outputs).toEqual(outputs);
   });
 });
 

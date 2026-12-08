@@ -1472,7 +1472,9 @@ is greyed out).
     `outputs.icecast.error`, a critical `status.error` is published, the apply fails with the reason; HLS is handled
     on its own and is not affected;
   - a new pipeline's `start()` throws: **that output's previous pipeline and settings are started again** (or the
-    output stays off if it had none), the apply fails;
+    output stays off if it had none), the apply fails. Since 0.7.1 an output left off this way (also at boot) keeps the
+    start error in its heartbeat `error` and is started again by itself after 5 s, doubling up to 60 s, until it
+    starts or the next Apply and Restart;
   - an enabled output is not healthy within 10 s, or does not stay healthy (e.g. Icecast down or rejecting the source,
     an ffmpeg that exits again and again): **it stays in place** and keeps retrying with the usual backoff (it is what
     was saved, so it is not rolled back), the apply fails with the last push error, which the heartbeat keeps
@@ -1518,8 +1520,10 @@ is greyed out).
 - **Health.** The push is healthy only while ffmpeg's `-progress` output time keeps advancing (within 10 s), not
   merely while the process runs; an HLS output must also have rewritten its low playlist within the last minute. The
   encoder's health monitor has three states: *healthy* (every enabled output runs and is healthy), *unhealthy* (a
-  running output is unhealthy, or an enabled output was refused) and *no output* (none enabled: the saved choice, not
-  a fault, so the encoder process is healthy). The encoder rewrites `/run/encoder/healthy` on every heartbeat tick
+  running output is unhealthy, or an enabled output is off because its start failed) and *no output* (none runs: none
+  is enabled, or the enabled ones were refused; not a fault, so the encoder process is healthy). Since 0.7.1 a
+  **refused** output (Icecast without `ICECAST_SOURCE_PASSWORD`) no longer makes the container unhealthy: it is a
+  configuration state, reported in the heartbeat `error` and in System Status, and HLS keeps the container healthy. The encoder rewrites `/run/encoder/healthy` on every heartbeat tick
   while it is healthy or has no output (`health/healthFile.ts`; the entrypoint removes it at container start, so a
   file left by a killed process never vouches for a new one), and the container healthcheck (prod overlay and
   `deploy/docker-compose.yml`) only asks that this file is less than a minute old -- the same check for HLS only,
@@ -1545,7 +1549,10 @@ is greyed out).
   and `bitrateKbps`, and `preferred` is `"HLS"` when HLS runs, else `"ICECAST"`, else `null` (no output: the station is
   not broadcasting). Codec and bitrates are the *running* ones (the heartbeat's `runningSettings`), so a saved
   change is not announced before it is applied; only while the encoder is silent (or for an encoder that does not
-  report them) do the saved values stand in. The settings row is cached for 5 s, as every open player polls this
+  report them) do the saved values stand in. Since 0.7.1 a player (and the panel Monitor) whose stream fails re-reads this endpoint at once, past the browser's
+  10 s cache, and then every 2 to 10 s while the failure lasts, so it moves to the other output a few seconds after
+  its own was switched off (measured 7 to 9 s after Apply and Restart; up to about 40 s in 0.7.0). A healthy player
+  keeps the 30 s poll. The settings row is cached for 5 s, as every open player polls this
   route. Built by `buildPublicStream()` (`packages/shared-types/src/dto/public-stream.ts`); a 0.6 answer
   (`{ mode, hls }` or `{ mode, icecast }`) is read as the same shape with `preferred` = its mode.
 - **Web player.** Reads `GET /public/stream` on load, every 30 s (also in a background tab) and when the tab comes
@@ -1802,8 +1809,10 @@ the checks the phases had left open:
   (`ICECAST` MP3 96/192 → HLS off / Icecast on MP3 96/192 with the segment fields kept; `HLS` AAC 48/192 LL →
   HLS on / Icecast off with the copy) and listener rows with `source` null, `HLS` and `ICECAST` (split filled as
   described). The api's real `/internal/stream-settings` answer parses with the 0.6.1 contract, and a 0.7 heartbeat
-  parses with it too -- but a 0.6 api reads every 0.7 heartbeat as `outputMode: HLS` (it does not know `outputs`), so
-  for the moments a 0.7 encoder runs against a 0.6 api the old api takes an Icecast-only station for HLS.
+  parses with it too. Since 0.7.1 the heartbeat also carries the 0.6 fields (`outputMode`, `runningSettings`,
+  `outputError`, compatibility only, derived from `outputs`), so a 0.6 api that still runs during a rolling upgrade
+  reads an Icecast-only station as Icecast (checked by parsing real heartbeats with the 0.6.1 contract; in 0.7.0 it
+  read every heartbeat as HLS).
 - **Builds.** `docker build -f apps/encoder/Dockerfile --target runtime .` and `docker build -f apps/api/Dockerfile
   --target runner .` are green, and the healthcheck command behaves in the production encoder image (no file: fails;
   fresh file: passes; a file two minutes old: fails). ICY titles reached `/stream/high` with both outputs on.

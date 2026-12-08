@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { StreamOutputKey, StreamSettingsDTO } from "@spectado/shared-types";
 import { silentLogger } from "../__tests__/helpers.js";
 import { OutputHost, type OutputPipeline } from "./outputHost.js";
@@ -64,6 +64,8 @@ interface SetupOptions {
   newComesUp?: Partial<Record<StreamOutputKey, boolean>>;
   newDiesAfterChecks?: Partial<Record<StreamOutputKey, number>>;
   startThrows?: Partial<Record<StreamOutputKey, boolean>>;
+  /** Per output: how many of the pipelines built by the reload throw on start() before one starts. */
+  startThrowsTimes?: Partial<Record<StreamOutputKey, number>>;
   onSettled?: () => void;
 }
 
@@ -90,7 +92,9 @@ async function setup(opts: SetupOptions) {
     const pipeline = new FakePipeline(events, `new-${key}`);
     pipeline.comesUp = opts.newComesUp?.[key] ?? true;
     pipeline.diesAfterChecks = opts.newDiesAfterChecks?.[key] ?? null;
-    if (opts.startThrows?.[key]) {
+    const throwsLeft = opts.startThrowsTimes?.[key] ?? 0;
+    if (throwsLeft > 0) opts.startThrowsTimes![key] = throwsLeft - 1;
+    if (opts.startThrows?.[key] || throwsLeft > 0) {
       pipeline.start = () => {
         throw new Error("spawn exploded");
       };
@@ -116,6 +120,8 @@ async function setup(opts: SetupOptions) {
     healthTimeoutMs: 60,
     healthStableMs: 20,
     healthPollMs: 5,
+    startRetryInitialMs: 30,
+    startRetryMaxMs: 60,
   });
   events.length = 0;
   return { events, refusals, host, reloader, initial };
@@ -301,6 +307,52 @@ describe("OutputReloader", () => {
     expect(events).toEqual(["stop old-hls", "start old-hls"]);
     expect(host.hls.runningSettings?.codec).toBe("AAC");
     expect(host.hls.isHealthy()).toBe(true);
+  });
+
+  it("an output whose first start throws at boot reports the error and is retried until it starts", async () => {
+    const settled: string[] = [];
+    const { events, host, reloader } = await setup({
+      fetched: null,
+      initial: [],
+      startThrowsTimes: { icecast: 2 },
+      onSettled: () => settled.push("settled"),
+    });
+    const boot = saved({ icecast: { enabled: true } });
+    const results = await reloader.applyAtBoot(boot, boot.updatedAt);
+    expect(results.icecast).toEqual({
+      action: "started",
+      ok: false,
+      error: "the Icecast output could not be started (spawn exploded); it is not running",
+    });
+    // The heartbeat (sent from onSettled) carries the reason, not "no output".
+    expect(host.icecast.running).toBe(false);
+    expect(host.icecast.error).toBe("the Icecast output could not be started (spawn exploded); it is not running");
+    expect(host.hls.running).toBe(true);
+    // Retried (30 ms, then 60 ms) with the boot settings until a start succeeds.
+    await vi.waitFor(() => expect(host.icecast.running).toBe(true), { timeout: 2_000 });
+    expect(host.icecast.error).toBeNull();
+    expect(host.icecast.runningSettings).toEqual({ codec: "MP3", lowBitrateKbps: 96, highBitrateKbps: 192 });
+    expect(events.filter((e) => e === "start new-icecast")).toHaveLength(1);
+    // HLS was not touched by the retries.
+    expect(events.filter((e) => e.includes("hls"))).toEqual(["start new-hls"]);
+    // A heartbeat after the boot and after each retry.
+    await vi.waitFor(() => expect(settled).toHaveLength(3), { timeout: 2_000 });
+    reloader.stop();
+  });
+
+  it("an output whose first start threw is started by a later reload", async () => {
+    const { host, reloader } = await setup({
+      fetched: saved({ icecast: { enabled: true } }),
+      startThrowsTimes: { icecast: 1 },
+    });
+    const first = await reloader.reload();
+    expect(first.icecast.ok).toBe(false);
+    expect(host.icecast.startFailure).toBe("spawn exploded");
+    reloader.stop();
+    const second = await reloader.reload();
+    expect(second.icecast).toEqual({ action: "started", ok: true, error: null });
+    expect(host.icecast.error).toBeNull();
+    reloader.stop();
   });
 
   it("calls onSettled after every reload, successful or not (the heartbeat goes out before the ack)", async () => {

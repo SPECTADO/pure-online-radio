@@ -1,7 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  PublicStreamSchema,
   type IcecastQuality,
   type NowPlayingDTO,
   type StationSettingsDTO,
@@ -18,6 +17,7 @@ import { VOLUME_STORAGE_KEY, parseStoredVolume } from "./lib/volume";
 import {
   NOT_BROADCASTING_MESSAGE,
   QUALITY_STORAGE_KEY,
+  fetchPublicStream,
   isNotBroadcasting,
   parseStoredQuality,
   pickStreamSource,
@@ -42,6 +42,11 @@ export function App() {
   const [quality, setQuality] = useState(loadStoredQuality);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [consecutiveFailures, setConsecutiveFailures] = useState(0);
+  // Since when the stream being played fails (AudioElement's onStreamFailingChange); null while it does not.
+  const [streamFailingSince, setStreamFailingSince] = useState<number | null>(null);
+  // Only while the listener wants sound: a paused player has nothing to recover.
+  const recovering = playing && streamFailingSince !== null;
+  const recoveringRef = useRef(recovering);
 
   const nowPlayingQuery = useQuery({
     queryKey: ["public", "now-playing"],
@@ -61,10 +66,13 @@ export function App() {
     queryKey: ["public", "stream"],
     // Parsed, not cast: the engine is built from this answer, and one this player does not understand (another
     // version of the api during an upgrade) must count as a failed poll -- last answer kept, or the HLS fallback --
-    // rather than crash the page.
-    queryFn: async () => PublicStreamSchema.parse(await apiClient.get<unknown>("/public/stream")),
-    // Every 30 s, every 10 s while no output runs (the station recovers by itself, no reload needed).
-    refetchInterval: (query) => streamRefetchInterval(query.state.data),
+    // rather than crash the page. Past the browser's HTTP cache while the stream fails: a cached answer would still
+    // name the output that was just switched off.
+    queryFn: () => fetchPublicStream(recoveringRef.current),
+    // Every 30 s, every 10 s while no output runs (the station recovers by itself, no reload needed), and every few
+    // seconds while the stream being played fails (its output may be gone while the other one runs).
+    refetchInterval: (query) =>
+      streamRefetchInterval(query.state.data, recovering && streamFailingSince !== null ? Date.now() - streamFailingSince : null),
     refetchIntervalInBackground: true,
     refetchOnWindowFocus: true,
   });
@@ -73,6 +81,14 @@ export function App() {
   const source = pickStreamSource(streamQuery.data, quality, streamQuery.isError);
   const notBroadcasting = isNotBroadcasting(streamQuery.data);
   const icecast = streamQuery.data?.preferred === "ICECAST" ? (streamQuery.data.icecast ?? null) : null;
+
+  // The stream just started failing: re-read where to listen right away, not at the next poll. If its output was
+  // switched off and the other one runs, the new answer swaps the engine (AudioElement).
+  useEffect(() => {
+    recoveringRef.current = recovering;
+    if (recovering) void streamQuery.refetch();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recovering]);
 
   useEffect(() => {
     localStorage.setItem(VOLUME_STORAGE_KEY, String(volume));
@@ -118,6 +134,9 @@ export function App() {
         volume={volume}
         onError={setStreamError}
         onPlayingChange={setPlaying}
+        onStreamFailingChange={(failing) =>
+          setStreamFailingSince((since) => (failing ? (since ?? Date.now()) : null))
+        }
       />
 
       <StationHeader station={stationQuery.data} />

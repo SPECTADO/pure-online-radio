@@ -181,6 +181,30 @@ describe("OutputSlot", () => {
     expect(events).toContain("hls files removed");
   });
 
+  it("a failed first start is kept as the output's error until the next change", async () => {
+    const { events, host } = setup();
+    const broken = new FakePipeline(events, "b");
+    broken.start = () => {
+      throw new Error("boom");
+    };
+    await expect(host.hls.apply({ pipeline: broken, settings: HLS })).rejects.toThrow("boom");
+    expect(host.hls.startFailure).toBe("boom");
+    expect(host.hls.error).toBe("the HLS output could not be started (boom); it is not running");
+    // Started later: the failure is gone.
+    await host.hls.apply({ pipeline: new FakePipeline(events, "c"), settings: HLS });
+    expect(host.hls.startFailure).toBeNull();
+    expect(host.hls.error).toBeNull();
+    // A failed restart with a previous pipeline to fall back to is not a start failure: the output runs.
+    const broken2 = new FakePipeline(events, "d");
+    broken2.start = () => {
+      throw new Error("boom");
+    };
+    await expect(host.hls.apply({ pipeline: broken2, settings: HLS })).rejects.toThrow("boom");
+    expect(host.hls.running).toBe(true);
+    expect(host.hls.startFailure).toBeNull();
+    expect(host.hls.error).toBeNull();
+  });
+
   it("reports a pipeline failure as the error only while the output is unhealthy, and forgets it on a change", async () => {
     const { events, host } = setup();
     const a = new FakePipeline(events, "a");

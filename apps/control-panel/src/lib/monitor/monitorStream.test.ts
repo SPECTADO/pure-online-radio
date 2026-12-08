@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { PublicStreamDTO } from "@spectado/shared-types";
 
 vi.mock("../apiClient", () => ({ apiClient: { get: vi.fn() } }));
-const { pickMonitorStream, sameMonitorStream } = await import("./monitorStream");
+const { pickMonitorStream, sameMonitorStream, loadMonitorStream } = await import("./monitorStream");
+const { apiClient } = await import("../apiClient");
 
 const icecast: PublicStreamDTO = {
   preferred: "ICECAST",
@@ -47,5 +48,16 @@ describe("pickMonitorStream with no output", () => {
     expect(sameMonitorStream({ kind: "none" }, { kind: "none" })).toBe(true);
     expect(sameMonitorStream({ kind: "none" }, { kind: "hls", url: "/master.m3u8" })).toBe(false);
     expect(sameMonitorStream({ kind: "icecast", url: "/stream/high" }, { kind: "none" })).toBe(false);
+  });
+});
+
+describe("loadMonitorStream", () => {
+  it("re-reads past the browser's HTTP cache when asked fresh (the played stream failed), not on the normal poll", async () => {
+    const get = vi.mocked(apiClient.get);
+    get.mockResolvedValue(icecast);
+    await expect(loadMonitorStream(true)).resolves.toEqual({ kind: "icecast", url: "/stream/high" });
+    expect(get).toHaveBeenLastCalledWith("/public/stream", { cache: "no-cache" });
+    await loadMonitorStream();
+    expect(get).toHaveBeenLastCalledWith("/public/stream", {});
   });
 });

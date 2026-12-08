@@ -7,6 +7,29 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-09
+
+Fixes for the four known issues of 0.7.0.
+
+### Fixed
+
+- **The web player stayed on an output that was switched off** for up to about 40 s ("reconnecting…") while the other
+  output was running. On a stream failure the player now re-reads the stream info at once, past the browser cache, and
+  keeps doing so while the failure lasts; it moved to the other output 7 to 9 s after Apply and Restart in the test.
+  The panel Monitor does the same. A healthy player polls as before.
+- **The encoder container was reported unhealthy when Icecast was refused** (enabled without
+  `ICECAST_SOURCE_PASSWORD`) although HLS was on air. A refused output is a configuration state: it is still shown in
+  System Status and in Stream Settings, and no longer fails the container healthcheck.
+- **An enabled output that failed to start when the encoder booted left no trace**: System Status said "No output
+  enabled". The error is now recorded on that output, the encoder retries it (5 s, doubling up to 60 s), and the
+  container is unhealthy while it is off. Covered by unit tests only.
+- **A 0.6 api read every 0.7 heartbeat as HLS** during a rolling upgrade. The heartbeat carries the 0.6 fields again
+  (compatibility only).
+
+### Changed
+
+- README Stream Settings, System Status and Dashboard screenshots show the 0.7 panel.
+
 ## [0.7.0] - 2026-12-08
 
 HLS and Icecast at the same time (spec: `docs/briefs/v0.7.0-hls-and-icecast-together.md`; ADR-0026, ADR-0027). Released
@@ -86,7 +109,6 @@ as tried by hand. Stream Settings shows the listener URLs on top and the two out
   someone who plays both outputs is counted twice.
 - No external Icecast server, no more than two qualities per output, no different programme per output, and the playout
   does not stop when no output is enabled.
-- The README Stream Settings screenshot still shows the 0.6 layout.
 - Not tried by hand: the panel and player in a browser (Chrome, Firefox, Safari, iOS Safari), VLC, an upgrade of a published
   0.6.1 install from the images and a mixed 0.6/0.7 rolling upgrade with real containers.
 
@@ -468,7 +490,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.3...v0.6.0

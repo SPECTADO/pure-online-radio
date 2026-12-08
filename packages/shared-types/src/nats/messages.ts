@@ -182,6 +182,45 @@ export type IcecastOutputStatus = z.infer<typeof IcecastOutputStatusSchema>;
 export const HeartbeatOutputsSchema = z.object({ hls: HlsOutputStatusSchema, icecast: IcecastOutputStatusSchema });
 export type HeartbeatOutputs = z.infer<typeof HeartbeatOutputsSchema>;
 
+// --- COMPATIBILITY ONLY: the 0.6 heartbeat's single-output fields -----------------------------------------------
+// A 0.7 encoder still sends them, derived from `outputs` (legacyHeartbeatFields), so a 0.6 api that is still running
+// during a rolling upgrade reads the right output instead of defaulting to HLS. A 0.7 api never reads them: it uses
+// `outputs` whenever that is present. Remove once a 0.6 api can no longer meet a current encoder.
+
+/** COMPATIBILITY ONLY: the 0.6 `outputMode`. */
+export const LegacyOutputModeSchema = z.enum(["HLS", "ICECAST"]);
+/** COMPATIBILITY ONLY: the 0.6 `runningSettings` (the flat pipeline fields without the mode; same shape as HLS's). */
+export const LegacyRunningSettingsSchema = HlsPipelineSettingsSchema;
+
+/**
+ * COMPATIBILITY ONLY: what an Icecast-only station puts in the 0.6 flat `runningSettings` for the HLS-only fields,
+ * which the 0.6 Icecast output did not use either (the 0.6 api ignores them in Icecast mode). The database defaults.
+ */
+export const LEGACY_ICECAST_HLS_FIELDS = { segmentSeconds: 4, segmentCount: 8, lowLatencyEnabled: false } as const;
+
+export interface LegacyHeartbeatFields {
+  outputMode: z.infer<typeof LegacyOutputModeSchema>;
+  runningSettings: z.infer<typeof LegacyRunningSettingsSchema> | null;
+  outputError: string | null;
+}
+
+/**
+ * COMPATIBILITY ONLY: the 0.6 heartbeat fields for these outputs. The 0.6 contract had one output: it is Icecast only
+ * when Icecast runs and HLS does not, else HLS (also when nothing runs); `runningSettings` and `outputError` are that
+ * output's, in the 0.6 flat shape.
+ */
+export function legacyHeartbeatFields(outputs: HeartbeatOutputs): LegacyHeartbeatFields {
+  if (outputs.icecast.running && !outputs.hls.running) {
+    const running = outputs.icecast.runningSettings;
+    return {
+      outputMode: "ICECAST",
+      runningSettings: running ? { ...running, ...LEGACY_ICECAST_HLS_FIELDS } : null,
+      outputError: outputs.icecast.error,
+    };
+  }
+  return { outputMode: "HLS", runningSettings: outputs.hls.runningSettings, outputError: outputs.hls.error };
+}
+
 const HeartbeatStatusObjectSchema = z.object({
   ts: z.string().datetime(),
   uptimeSec: z.number().nonnegative(),
@@ -201,6 +240,11 @@ const HeartbeatStatusObjectSchema = z.object({
   // encoder applies them. A 0.6 heartbeat (`outputMode` + `runningSettings` + `outputError`) is converted by
   // upgradeLegacyHeartbeat below.
   outputs: HeartbeatOutputsSchema,
+  // COMPATIBILITY ONLY (0.6 fields, see legacyHeartbeatFields): optional, sent by a 0.7 encoder for a 0.6 api and
+  // never read by a 0.7 api, which uses `outputs`.
+  outputMode: LegacyOutputModeSchema.optional(),
+  runningSettings: LegacyRunningSettingsSchema.nullable().optional(),
+  outputError: z.string().nullable().optional(),
   // Every RUNNING output is healthy (true with no output running: that is the saved choice, not a fault). Kept from
   // 0.5/0.6, where it meant "the one output is healthy", so an older api still reads a sensible value.
   hlsWriterHealthy: z.boolean(),

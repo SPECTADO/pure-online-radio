@@ -5,8 +5,9 @@ import type { Logger } from "../util/logger.js";
 /**
  * The file the container healthcheck reads (docker-compose.prod.yml, deploy/docker-compose.yml: modified within the
  * last minute). The encoder rewrites it on every heartbeat tick while HealthMonitor.isContainerHealthy() -- with
- * HLS, Icecast, both or no output -- and stops rewriting it when an enabled output is not on air or the event loop
- * hangs. docker/entrypoint.sh removes it at container start, so a file from a previous run vouches for nothing.
+ * HLS, Icecast, both or no output, and also with a refused output -- and stops rewriting it when a running output is
+ * not on air, an enabled output failed to start, or the event loop hangs. docker/entrypoint.sh removes it at container
+ * start, so a file from a previous run vouches for nothing.
  */
 export class HealthFile {
   private warned = false;

@@ -34,11 +34,15 @@ export function cachedMonitorStream(): MonitorStreamChoice | null {
   return latest;
 }
 
-/** Fetches the current choice (deduplicated). A failure keeps the last known choice, or HLS when there is none. */
-export function loadMonitorStream(): Promise<MonitorStreamChoice> {
+/**
+ * Fetches the current choice (deduplicated). A failure keeps the last known choice, or HLS when there is none.
+ * `fresh`: past the browser's HTTP cache (the answer carries a short max-age), for the re-read when the played stream
+ * fails -- a cached answer would still name the output that was just switched off.
+ */
+export function loadMonitorStream(fresh = false): Promise<MonitorStreamChoice> {
   if (!inFlight) {
     inFlight = apiClient
-      .get<unknown>("/public/stream")
+      .get<unknown>("/public/stream", fresh ? { cache: "no-cache" } : {})
       .then((body) => pickMonitorStream(PublicStreamSchema.parse(body)))
       .catch(() => latest ?? pickMonitorStream(null))
       .then((choice) => {
