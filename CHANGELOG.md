@@ -7,6 +7,21 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-08
+
+### Fixed
+
+- **Standard (non-LL) HLS: the low variant was a copy of the high one** (stereo 48 kHz at the high bitrate), so
+  listeners on a slow connection had nothing lower to switch to. The encoder gave `-b:a`/`-ar`/`-ac` twice on one hls
+  output without a stream index, and ffmpeg applied the last value to both streams. The low variant is now mono
+  44.1 kHz at the low bitrate. The bug dates from the first HLS pipeline; LL-HLS and Icecast were not affected.
+  Players will now really switch to the low variant on a bad connection. The change takes effect when the encoder
+  restarts with the new image.
+
+### Changed
+
+- README control panel screenshots retaken for 0.6.0.
+
 ## [0.6.0] - 2026-12-08
 
 Icecast output mode (spec: `docs/briefs/v0.6.0-icecast.md`; ADR-0022, ADR-0023).
@@ -74,7 +89,7 @@ Icecast output mode (spec: `docs/briefs/v0.6.0-icecast.md`; ADR-0022, ADR-0023).
 ### Known issues
 
 - Standard (non-LL) HLS encodes the low and high variants identically (stereo 48 kHz at the high bitrate): a bug in
-  `masterEncoder.ts` that predates 0.6.0 and is not fixed here. LL-HLS and Icecast are unaffected.
+  `masterEncoder.ts` that predates 0.6.0 and is not fixed here (fixed in 0.6.1). LL-HLS and Icecast are unaffected.
 - AAC over Icecast plays in Safari (checked by hand by the owner). Not reported as tried by hand: playback in Firefox,
   iOS Safari and VLC. Otherwise verified with curl, ffprobe, unit tests and one scripted headless Chrome; see the README's Implementation status.
 
@@ -370,7 +385,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.3...v0.6.0
 [0.5.3]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.1...v0.5.2

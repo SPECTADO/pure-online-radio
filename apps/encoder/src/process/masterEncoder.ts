@@ -42,30 +42,24 @@ export function buildMasterEncoderArgs(config: EncoderConfig, stream: StreamSett
     "-i",
     config.pcmFifoPath,
 
+    // Both variants go into ONE hls output, so every per-stream setting must name its stream. Unindexed
+    // `-b:a`/`-ar`/`-ac` given twice apply the last value to both streams (the bug fixed in 0.6.1: "low" was a
+    // copy of "high"). Sample rate and channels are therefore set in the filter graph, the bitrate by index.
     "-filter_complex",
-    "asplit=2[low_in][high_in]",
+    "asplit=2[low_split][high_split];" +
+      "[low_split]aformat=sample_rates=44100:channel_layouts=mono[low_in];" +
+      "[high_split]aformat=sample_rates=48000:channel_layouts=stereo[high_in]",
 
     "-map",
     "[low_in]",
-    "-c:a",
-    encoderName,
-    "-b:a",
-    `${stream.lowBitrateKbps}k`,
-    "-ar",
-    "44100",
-    "-ac",
-    "1",
-
     "-map",
     "[high_in]",
     "-c:a",
     encoderName,
-    "-b:a",
+    "-b:a:0",
+    `${stream.lowBitrateKbps}k`,
+    "-b:a:1",
     `${stream.highBitrateKbps}k`,
-    "-ar",
-    "48000",
-    "-ac",
-    "2",
 
     "-f",
     "hls",

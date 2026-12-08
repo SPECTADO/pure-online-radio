@@ -99,7 +99,7 @@ Wheels, and encoder/stream configuration.
 </td>
 <td width="50%">
 <img src="screenshots/settings-streamSettings.png" alt="Stream Settings">
-<br><sub><b>Stream Settings</b> — the output (HLS or Icecast), codec/bitrate, HLS segment length/count and the Low-Latency HLS toggle; the screenshot predates 0.6.0 and does not show the Output and Listener URLs cards or the Apply and Restart banner.</sub>
+<br><sub><b>Stream Settings</b> — the output (HLS or Icecast), codec/bitrate, HLS segment length/count and the Low-Latency HLS toggle.</sub>
 </td>
 </tr>
 <tr>
@@ -122,8 +122,7 @@ played. The episode picker can queue any specific episode. The clock-wheel step 
 picker gain a **Podcast** kind: the latest episode, the second latest (newest − 1), a random episode, or (in
 schedule rules only) a fixed episode, each with its own "skip if already played" toggle. See [Podcasts](#podcasts).
 
-**Stream Settings** (Settings → Stream Settings, permission `settings.stream` to change anything; screenshot above is
-from before 0.6.0): an **Output** card (HLS | Icecast; Icecast is disabled, with the reason, until the Icecast
+**Stream Settings** (Settings → Stream Settings, permission `settings.stream` to change anything): an **Output** card (HLS | Icecast; Icecast is disabled, with the reason, until the Icecast
 passwords are set), the codec and the two bitrates (shared by both outputs), the HLS-only cards (segment length and
 count, Low-Latency HLS — hidden in Icecast mode and kept unchanged), a read-only **Listener URLs** card with copy
 buttons for the saved output, and a banner "The saved settings are not applied" with an **Apply and Restart** button whenever
@@ -1680,13 +1679,13 @@ install from the published images and on an upgraded 0.5.3 install (the dev stac
 images). Not tried in code either: a live mic session or a relay across a reload (the code path does not touch
 them), and a real podcast episode, relay or jingle on air for the title text (only test statuses and unit tests).
 
-**Known issue found on the way, not fixed (pre-existing, out of 0.6.0's scope):** in **standard** (non-LL) HLS mode
-`masterEncoder.ts` gives both variants the same audio: its unindexed `-b:a`/`-ar`/`-ac` options apply the last one
-(stereo 48 kHz at the *high* bitrate) to both, so `low/` and `high/` are encoded identically (master playlist
-`BANDWIDTH` equal for both; measured again on 2026-12-08 at 64/256 kbps AAC: `BANDWIDTH=281600` twice, and ffprobe
-shows both variants as stereo 48 kHz at about 263 kb/s). LL-HLS and the Icecast push are correct (low mono 44.1 kHz at the low bitrate). The likely
-fix is `-b:a:0`/`-ar:a:0`/`-ac:a:0` and `…:1`; it changes what HLS listeners hear and wants a listening and
-variant-switching check, so it is left for its own change.
+**Fixed in 0.6.1 (found during 0.6.0):** in **standard** (non-LL) HLS mode `masterEncoder.ts` gave both variants the
+same audio: unindexed `-b:a`/`-ar`/`-ac` options, given twice on the one hls output, applied the last value (stereo
+48 kHz at the *high* bitrate) to both, so `low/` was a copy of `high/` and adaptive switching had nothing to switch to.
+The bitrates are now set by stream index (`-b:a:0`, `-b:a:1`) and sample rate/channels per variant in the filter graph
+(`aformat`). Measured on the dev stack at 64/256 kbps AAC: `BANDWIDTH=70400` and `281600`, ffprobe low = mono 44.1 kHz
+at about 76 kb/s, high = stereo 48 kHz at about 283 kb/s. Not tried by hand: how the low variant sounds and variant
+switching in hls.js and Safari on a slow connection. LL-HLS and the Icecast push were always correct.
 
 **Real and verified:**
 
@@ -2181,8 +2180,8 @@ variant-switching check, so it is left for its own change.
   constructs one or the other — or, in Icecast mode, `icecastEncoder.ts` instead — never two at once):
   - **Standard** (`lowLatencyEnabled: false`) — `apps/encoder/src/process/masterEncoder.ts`, unchanged from before
     this feature: a single ffmpeg process does encode *and* HLS muxing (`-f hls`, mpegts segments) in one step.
-    **Known issue:** this pipeline currently encodes `low/` and `high/` identically (both at the high bitrate) -- see
-    the note at the top of this section.
+    Until 0.6.1 this pipeline encoded `low/` and `high/` identically (both at the high bitrate); see the note at the
+    top of this section.
   - **Low Latency HLS** (`lowLatencyEnabled: true`) — `apps/encoder/src/process/llHlsEncoder.ts`, a real,
     spec-compliant LL-HLS pipeline (`EXT-X-PART`/`EXT-X-PRELOAD-HINT`, byte-range parts), *not* the old
     reduced-segment-length approximation this feature originally shipped with. ffmpeg's own HLS muxer has zero
