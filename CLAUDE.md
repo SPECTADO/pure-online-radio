@@ -39,7 +39,8 @@ from the published images were not reported as tried): an exclusive HLS | Icecas
 `radio.encoder.cmd.output.reload`), a bundled always-on `icecast` service, one ffmpeg pushing `/low` and `/high`,
 public `/stream/low|high` through a Caddy allowlist, Icecast listener counting (one `ListenerSample` series tagged
 `source`), ICY track titles, and `GET /public/stream` for the player and the Monitor. The **active** output mode is the
-one in the encoder heartbeat, not the saved setting.
+one in the encoder heartbeat, not the saved setting. 0.6.1 is a small released fix (standard HLS low variant was a
+copy of high).
 
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)
