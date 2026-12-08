@@ -110,7 +110,7 @@ Wheels, and encoder/stream configuration.
 </td>
 <td width="50%">
 <img src="screenshots/settings-streamSettings.png" alt="Stream Settings">
-<br><sub><b>Stream Settings</b> — an HLS and an Icecast card (each with an Enabled switch, codec and bitrates; HLS also segment length/count and the Low-Latency HLS toggle). The screenshot still shows the 0.6 layout with the single Output switch.</sub>
+<br><sub><b>Stream Settings</b> — an HLS and an Icecast card (each with an Enabled switch, codec and bitrates; HLS also segment length/count and the Low-Latency HLS toggle). The listener URLs of the enabled outputs are on top.</sub>
 </td>
 </tr>
 <tr>
@@ -118,7 +118,10 @@ Wheels, and encoder/stream configuration.
 <img src="screenshots/systemStatus.png" alt="System Status">
 <br><sub><b>System Status</b> — per-component health and uptime, the last 24 hours of listeners, current queue depth, library/storage breakdown, and a diagram of how the web server routes requests to each module.</sub>
 </td>
-<td width="50%"></td>
+<td width="50%">
+<img src="screenshots/settings-userPermissions.png" alt="User permissions">
+<br><sub><b>Users</b> — editing a user: a permission template or a custom set of individual permissions (library, on air, live mic, settings, reports), next to the role and a password reset.</sub>
+</td>
 </tr>
 </table>
 
