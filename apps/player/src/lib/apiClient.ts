@@ -19,11 +19,13 @@ export function apiUrl(path: string): string {
 }
 
 export const apiClient = {
-  async get<T>(path: string): Promise<T> {
+  /** `cache`: e.g. "no-cache" to revalidate past the browser's HTTP cache (a `Cache-Control: max-age` answer). */
+  async get<T>(path: string, options: { cache?: RequestCache } = {}): Promise<T> {
     const { apiBaseUrl } = getConfig();
     const res = await fetch(`${apiBaseUrl}${path}`, {
       method: "GET",
       headers: { Accept: "application/json" },
+      ...(options.cache ? { cache: options.cache } : {}),
     });
 
     if (!res.ok) {

@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PublicStreamDTO } from "@spectado/shared-types";
 import {
   HLS_FALLBACK_SOURCE,
   STREAM_INFO_REFETCH_MS,
   STREAM_INFO_RETRY_MS,
+  fetchPublicStream,
   isNotBroadcasting,
   isStreamFailurePause,
   parseStoredQuality,
@@ -93,5 +94,34 @@ describe("not broadcasting", () => {
     expect(streamRefetchInterval(hls)).toBe(STREAM_INFO_REFETCH_MS);
     expect(streamRefetchInterval(undefined)).toBe(STREAM_INFO_REFETCH_MS);
     expect(STREAM_INFO_RETRY_MS).toBeLessThan(STREAM_INFO_REFETCH_MS);
+  });
+});
+
+describe("re-reading the stream info while the played stream fails", () => {
+  it("polls every few seconds while failing, backing off, never slower than the normal poll", () => {
+    expect(streamRefetchInterval(hls, 0)).toBe(2_000);
+    expect(streamRefetchInterval(icecast, 9_000)).toBe(2_000);
+    expect(streamRefetchInterval(hls, 30_000)).toBe(5_000);
+    expect(streamRefetchInterval(hls, 10 * 60_000)).toBe(10_000);
+    expect(streamRefetchInterval(hls, 10 * 60_000)).toBeLessThan(STREAM_INFO_REFETCH_MS);
+  });
+
+  it("leaves a healthy player on the normal poll", () => {
+    expect(streamRefetchInterval(hls, null)).toBe(STREAM_INFO_REFETCH_MS);
+    expect(streamRefetchInterval(icecast)).toBe(STREAM_INFO_REFETCH_MS);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("goes past the browser's HTTP cache only for the re-reads of a failing stream", async () => {
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify(icecast), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(fetchPublicStream(true)).resolves.toEqual(icecast);
+    expect(fetchMock.mock.calls[0]![1]).toMatchObject({ cache: "no-cache" });
+    await fetchPublicStream(false);
+    expect(fetchMock.mock.calls[1]![1]).not.toHaveProperty("cache");
+    expect(String(fetchMock.mock.calls[1]![0])).toMatch(/\/public\/stream$/);
   });
 });

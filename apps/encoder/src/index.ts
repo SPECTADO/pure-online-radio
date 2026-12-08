@@ -124,7 +124,8 @@ async function main(): Promise<void> {
     logger.error({ err }, "could not start the outputs");
   });
 
-  // --- container healthcheck: a file rewritten while every enabled output is on air (or none is enabled) ---
+  // --- container healthcheck: a file rewritten while every running output is on air and no enabled output failed to
+  // start (a refused output, or none enabled, is configuration and keeps it healthy) ---
   const healthFile = new HealthFile(config.healthFile, logger);
   let lastOutputsState: OutputsState | null = null;
   const checkHealth = (): void => {
@@ -133,7 +134,7 @@ async function main(): Promise<void> {
       const outputs = healthMonitor.heartbeatOutputs();
       if (state === "noOutput") logger.warn("no output is enabled: the programme keeps running, nothing is broadcast");
       else if (state === "unhealthy") logger.warn({ outputs }, "an enabled output is not healthy");
-      else logger.info({ outputs }, "every enabled output is healthy");
+      else logger.info({ outputs }, "every running output is healthy");
       lastOutputsState = state;
     }
     if (healthMonitor.isContainerHealthy()) healthFile.touch();
@@ -209,6 +210,7 @@ async function main(): Promise<void> {
     await liveMicServer.stop().catch((err: unknown) => logger.warn({ err }, "error stopping live-mic websocket server"));
     liveMicController?.shutdown();
     mixer.stop();
+    outputReloader.stop();
     await output.stop();
     fifoWriters.hls.close();
     fifoWriters.icecast.close();

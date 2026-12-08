@@ -137,6 +137,8 @@ let streamChoice: MonitorStreamChoice | null = null;
 /** Bumped by every teardown, so an answer of GET /public/stream that arrives late cannot start a stale player. */
 let streamGeneration = 0;
 let streamChoiceTimer: ReturnType<typeof setInterval> | null = null;
+/** Re-reads GET /public/stream now (past the HTTP cache) and moves to another output if the played one is gone. */
+let followOutputNow: (() => void) | null = null;
 let latencyTimer: ReturnType<typeof setInterval> | null = null;
 let realtime: { engine: RealtimeEngine; stop: () => void } | null = null;
 /** True while the chosen output device is being applied: nothing may be audible on the wrong output meanwhile. */
@@ -167,6 +169,7 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => {
     streamGeneration++;
     if (streamChoiceTimer) clearInterval(streamChoiceTimer);
     streamChoiceTimer = null;
+    followOutputNow = null;
     stopStreamPlayer();
     realtime?.stop();
     realtime = null;
@@ -212,6 +215,9 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => {
       onStatus: (status: MonitorStatus, message: string | null) => {
         if (streamPlayer !== player) return;
         set({ status, message });
+        // The stream failed (each reconnect attempt, so on the engine's own backoff): its output may have been
+        // switched off while the other one runs -- check now instead of at the next poll.
+        if (status === "reconnecting") followOutputNow?.();
       },
     };
     const player = choice.kind === "icecast" ? new IcecastLivePlayer(choice.url, callbacks) : new HlsLivePlayer(callbacks);
@@ -234,8 +240,8 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => {
     const generation = streamGeneration;
     // Follow an output switch by the operator: the old output stops (HLS playlists removed, or the mounts gone), so
     // move to the new one rather than retrying a dead URL.
-    const followOutput = () =>
-      void loadMonitorStream().then((choice) => {
+    const followOutput = (fresh = false) =>
+      void loadMonitorStream(fresh).then((choice) => {
         if (generation !== streamGeneration || !streamChoice || sameMonitorStream(choice, streamChoice)) return;
         stopStreamPlayer();
         set({ status: "starting", message: null, streamLatencySec: null });
@@ -251,7 +257,8 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => {
       void loadMonitorStream().then((choice) => {
         if (generation === streamGeneration && !streamPlayer && !streamChoice) startStreamPlayer(choice);
       });
-    streamChoiceTimer = setInterval(followOutput, STREAM_CHOICE_POLL_MS);
+    streamChoiceTimer = setInterval(() => followOutput(), STREAM_CHOICE_POLL_MS);
+    followOutputNow = () => followOutput(true);
   }
 
   function startRealtime(): boolean {

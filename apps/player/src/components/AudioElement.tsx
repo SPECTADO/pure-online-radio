@@ -14,6 +14,12 @@ interface AudioElementProps {
   // The <audio> element is the source of truth for play/pause: the OS, lock screen, headset or
   // Media Session can pause it, and play() can be rejected -- report that back so the UI follows.
   onPlayingChange?: (playing: boolean) => void;
+  /**
+   * true when the current stream fails (hls.js fatal error, a missing playlist, the Icecast mount's error/ended/stall)
+   * and the engine starts reconnecting; false once it plays again, the listener pauses or the engine is replaced.
+   * The parent re-reads GET /public/stream meanwhile: the output may have been switched off while the other one runs.
+   */
+  onStreamFailingChange?: (failing: boolean) => void;
 }
 
 /** Load control for the stream, driven by the playing state so an idle listener downloads nothing
@@ -34,6 +40,8 @@ interface EngineContext {
   audio: HTMLAudioElement;
   playingRef: { current: boolean };
   onErrorRef: { current: ((message: string | null) => void) | undefined };
+  /** Reports that the stream failed and a reconnect is under way (see onStreamFailingChange). */
+  reportFailure: () => void;
   controlRef: { current: StreamControl | null };
   /** Set right before the engine itself reloads or detaches a playing element: the `pause` that follows is ours. */
   ownReloadRef: { current: boolean };
@@ -58,10 +66,19 @@ const ICECAST_STALL_TIMEOUT_MS = 10_000;
  *    closes it (Icecast counts open connections as listeners).
  * Both auto-reconnect on a stream failure (encoder restart, a transient network blip, a stale manifest, a dropped
  * Icecast source) with exponential backoff instead of leaving playback dead until the listener reloads the page. */
-export function AudioElement({ source, playing, muted, volume, onError, onPlayingChange }: AudioElementProps) {
+export function AudioElement({
+  source,
+  playing,
+  muted,
+  volume,
+  onError,
+  onPlayingChange,
+  onStreamFailingChange,
+}: AudioElementProps) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const onErrorRef = useRef(onError);
   const onPlayingChangeRef = useRef(onPlayingChange);
+  const onStreamFailingChangeRef = useRef(onStreamFailingChange);
   const playingRef = useRef(playing);
   const controlRef = useRef<StreamControl | null>(null);
   const ownReloadRef = useRef(false);
@@ -74,6 +91,10 @@ export function AudioElement({ source, playing, muted, volume, onError, onPlayin
   useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
+
+  useEffect(() => {
+    onStreamFailingChangeRef.current = onStreamFailingChange;
+  }, [onStreamFailingChange]);
 
   useEffect(() => {
     playingRef.current = playing;
@@ -135,6 +156,9 @@ export function AudioElement({ source, playing, muted, volume, onError, onPlayin
       audio,
       playingRef,
       onErrorRef,
+      reportFailure() {
+        onStreamFailingChangeRef.current?.(true);
+      },
       controlRef,
       ownReloadRef,
       pauseGuardRef,
@@ -159,6 +183,7 @@ export function AudioElement({ source, playing, muted, volume, onError, onPlayin
       resetBackoff() {
         retryDelayMs = INITIAL_RETRY_DELAY_MS;
         onErrorRef.current?.(null);
+        onStreamFailingChangeRef.current?.(false);
       },
       clearRetry() {
         if (retryTimeout) clearTimeout(retryTimeout);
@@ -183,6 +208,7 @@ export function AudioElement({ source, playing, muted, volume, onError, onPlayin
       controlRef.current = null;
       pauseGuardRef.current = null;
       onErrorRef.current?.(null);
+      onStreamFailingChangeRef.current?.(false);
     };
   }, [engine, url, unplayableCodec]);
 
@@ -239,7 +265,7 @@ function canPlayContentType(contentType: string): boolean {
 
 /** The HLS engine: hls.js, or Safari's native HLS. Returns its teardown. Unchanged behaviour from before v0.6. */
 function startHlsEngine(ctx: EngineContext, streamUrl: string): () => void {
-  const { audio, playingRef, onErrorRef, controlRef, resumeIfPlaying, scheduleRetry, resetBackoff } = ctx;
+  const { audio, playingRef, onErrorRef, reportFailure, controlRef, resumeIfPlaying, scheduleRetry, resetBackoff } = ctx;
 
   if (Hls.isSupported()) {
     // idle: manifest only, no fragments yet; loading: fetching; suspended: paused by the listener.
@@ -307,6 +333,7 @@ function startHlsEngine(ctx: EngineContext, streamUrl: string): () => void {
       instance.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
         onErrorRef.current?.(`Stream error (${data.type}): ${data.details} -- reconnecting…`);
+        reportFailure();
 
         switch (data.type) {
           case Hls.ErrorTypes.NETWORK_ERROR:
@@ -366,6 +393,7 @@ function startHlsEngine(ctx: EngineContext, streamUrl: string): () => void {
 
     function handleNativeError() {
       onErrorRef.current?.("Stream error -- reconnecting…");
+      reportFailure();
       scheduleRetry(() => {
         audio.src = streamUrl;
         audio.load();
@@ -398,8 +426,19 @@ function startHlsEngine(ctx: EngineContext, streamUrl: string): () => void {
  *  - error / ended / a playback stuck in waiting or stalled reconnect with the shared backoff while playing.
  */
 function startIcecastEngine(ctx: EngineContext, mountUrl: string, unplayableCodec: string | null): () => void {
-  const { audio, playingRef, onErrorRef, controlRef, ownReloadRef, pauseGuardRef, resumeIfPlaying, scheduleRetry, resetBackoff, clearRetry } =
-    ctx;
+  const {
+    audio,
+    playingRef,
+    onErrorRef,
+    reportFailure,
+    controlRef,
+    ownReloadRef,
+    pauseGuardRef,
+    resumeIfPlaying,
+    scheduleRetry,
+    resetBackoff,
+    clearRetry,
+  } = ctx;
 
   if (unplayableCodec) {
     onErrorRef.current?.(`This browser can't play the ${unplayableCodec} stream.`);
@@ -440,6 +479,7 @@ function startIcecastEngine(ctx: EngineContext, mountUrl: string, unplayableCode
     if (!connected || !playingRef.current) return;
     clearStall();
     onErrorRef.current?.(message);
+    reportFailure();
     scheduleRetry(() => {
       // Paused in the meantime: the next Play connects itself.
       if (!playingRef.current) return;

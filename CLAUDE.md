@@ -41,6 +41,7 @@ a small released fix (standard HLS low variant was a copy of high).
 v0.7.0 (HLS and Icecast at the same time, `docs/briefs/v0.7.0-hls-and-icecast-together.md`; ADR-0026, ADR-0027) is
 released (on the owner's instruction, 2026-12-08; Firefox, Safari/iOS, VLC and an upgrade of a published install were
 not reported as tried, so do not write "verified by hand"):
+0.7.1 is a small released follow-up (four known issues of 0.7.0 fixed). In 0.7:
 two independent outputs, each with its own Enabled switch and its own codec and bitrates (`StreamSettings` has
 `hlsEnabled`/`icecastEnabled` and an Icecast codec and bitrates; the wire shape is `{ hls: {...}, icecast: {...} }`), any
 of both, one or none; one **Apply and Restart** that starts, stops or restarts only the outputs that differ (one PCM

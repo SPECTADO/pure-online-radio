@@ -11,6 +11,8 @@ export interface OutputSlotHealth<K extends StreamOutputKey> {
   readonly runningSettings: StreamPipelineSettingsByOutput[K] | null;
   readonly startedAt: number | null;
   readonly refusedBecause: string | null;
+  /** Off because its start() threw (no previous pipeline to fall back to); null otherwise. */
+  readonly startFailure: string | null;
   readonly error: string | null;
   isHealthy(): boolean;
 }
@@ -24,10 +26,12 @@ export interface OutputsHealth {
 
 /**
  * The outputs as a whole:
- *  - `healthy`: at least one output runs and every running output is healthy, and no enabled output is refused;
- *  - `unhealthy`: a running output is not healthy, or an enabled output cannot run (refused);
- *  - `noOutput`: no output is enabled -- the saved choice, not a fault: the programme runs, nothing is sent out, and
- *    the encoder process is healthy.
+ *  - `healthy`: at least one output runs and every running output is healthy;
+ *  - `unhealthy`: a running output is not healthy, or an enabled output is off because its start failed (a fault);
+ *  - `noOutput`: no output runs -- none is enabled (the saved choice, not a fault) or the enabled ones are refused:
+ *    the programme runs, nothing is sent out, and the encoder process is healthy.
+ * A refused output (Icecast without ICECAST_SOURCE_PASSWORD) is a configuration state, not a fault: it is reported in
+ * the heartbeat's `error` and System Status, and does not count here (0.6 stayed healthy on HLS in that case too).
  */
 export type OutputsState = "healthy" | "unhealthy" | "noOutput";
 
@@ -87,14 +91,15 @@ export class HealthMonitor {
 
   outputsState(): OutputsState {
     const slots = STREAM_OUTPUT_KEYS.map((key) => this.outputs[key]);
-    if (slots.some((slot) => slot.refusedBecause !== null)) return "unhealthy";
+    if (slots.some((slot) => !slot.running && slot.startFailure !== null)) return "unhealthy";
     if (!slots.some((slot) => slot.running)) return "noOutput";
     return this.runningOutputsHealthy() ? "healthy" : "unhealthy";
   }
 
   /**
    * What the container healthcheck vouches for: the process is alive (the caller runs on the event loop) and every
-   * enabled output is on air -- a refused output fails it, the Icecast push must be making progress, and the HLS
+   * output that should be on air is -- one whose start failed fails it (a refused one does not: that is
+   * configuration, reported in the heartbeat), the Icecast push must be making progress, and the HLS
    * output must also have rewritten its playlist within HLS_PLAYLIST_STALE_MS (or have started less than that ago).
    * With no output enabled the encoder is healthy.
    */

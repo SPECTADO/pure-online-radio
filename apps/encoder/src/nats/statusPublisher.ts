@@ -9,6 +9,7 @@ import {
   RelayStartedStatusSchema,
   RelayEndedStatusSchema,
   LiveStateStatusSchema,
+  legacyHeartbeatFields,
   LiveLevelsStatusSchema,
   MonitorStateSchema,
   type HeartbeatStatus,
@@ -47,6 +48,7 @@ export class StatusPublisher {
   ) {}
 
   publishHeartbeat(): void {
+    const outputs = this.healthMonitor.heartbeatOutputs();
     const status: HeartbeatStatus = {
       ts: new Date().toISOString(),
       uptimeSec: this.healthMonitor.uptimeSec(),
@@ -58,7 +60,10 @@ export class StatusPublisher {
       },
       mixerUnderruns: this.mixer.underrunCount,
       appliedSettingsUpdatedAt: this.healthMonitor.appliedSettingsUpdatedAt(),
-      outputs: this.healthMonitor.heartbeatOutputs(),
+      outputs,
+      // COMPATIBILITY ONLY: the 0.6 single-output fields, so a 0.6 api during a rolling upgrade reads the right
+      // output (it would default to HLS without them). A 0.7 api ignores them. See legacyHeartbeatFields.
+      ...legacyHeartbeatFields(outputs),
       hlsWriterHealthy: this.healthMonitor.runningOutputsHealthy(),
       // No segment while HLS is off (its files were removed when it stopped).
       currentSegment: this.healthMonitor.isHlsRunning() ? getCurrentSegmentFilename(this.hlsOutputDir) : null,

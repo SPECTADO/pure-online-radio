@@ -1,4 +1,5 @@
-import { HLS_PUBLIC_PATH, type IcecastQuality, type PublicStreamDTO } from "@spectado/shared-types";
+import { HLS_PUBLIC_PATH, PublicStreamSchema, type IcecastQuality, type PublicStreamDTO } from "@spectado/shared-types";
+import { apiClient } from "./apiClient";
 
 /** localStorage key of the listener's Icecast quality (Low/High toggle). */
 export const QUALITY_STORAGE_KEY = "spectado-player-quality";
@@ -26,6 +27,18 @@ export const STREAM_INFO_REFETCH_MS = 30_000;
 /** The quieter-but-quicker retry while no output runs: sound should come back soon after the operator switches one on. */
 export const STREAM_INFO_RETRY_MS = 10_000;
 
+/**
+ * While the stream the listener plays keeps failing (hls.js fatal error or a missing playlist, Icecast error/ended):
+ * the output may just have been switched off while the other one runs, so `GET /public/stream` is re-read right away
+ * and then on this short backoff -- every 2 s for the first 10 s, every 5 s up to a minute, then every 10 s -- until
+ * playback recovers or the engine is swapped. A healthy player keeps the normal poll.
+ */
+export function streamFailureRefetchDelay(failingForMs: number): number {
+  if (failingForMs < 10_000) return 2_000;
+  if (failingForMs < 60_000) return 5_000;
+  return 10_000;
+}
+
 /** What the player says while the station sends nothing out. */
 export const NOT_BROADCASTING_MESSAGE = "The station is not broadcasting right now.";
 
@@ -34,9 +47,22 @@ export function isNotBroadcasting(stream: PublicStreamDTO | undefined): boolean 
   return stream !== undefined && pickStreamSource(stream, "high", false) === null;
 }
 
-/** The delay to the next `GET /public/stream`: short while nothing is broadcast, so the player recovers by itself. */
-export function streamRefetchInterval(stream: PublicStreamDTO | undefined): number {
+/**
+ * The delay to the next `GET /public/stream`: short while nothing is broadcast, so the player recovers by itself,
+ * and shorter still while the stream being played fails (`failingForMs`: how long it has been failing; null = it
+ * is not), see streamFailureRefetchDelay.
+ */
+export function streamRefetchInterval(stream: PublicStreamDTO | undefined, failingForMs: number | null = null): number {
+  if (failingForMs !== null) return streamFailureRefetchDelay(failingForMs);
   return isNotBroadcasting(stream) ? STREAM_INFO_RETRY_MS : STREAM_INFO_REFETCH_MS;
+}
+
+/**
+ * `GET /public/stream`, parsed. `fresh`: past the browser's HTTP cache (the answer carries a short max-age), for the
+ * re-reads while the stream fails -- a cached answer would still name the output that was just switched off.
+ */
+export async function fetchPublicStream(fresh: boolean): Promise<PublicStreamDTO> {
+  return PublicStreamSchema.parse(await apiClient.get<unknown>("/public/stream", fresh ? { cache: "no-cache" } : {}));
 }
 
 /**

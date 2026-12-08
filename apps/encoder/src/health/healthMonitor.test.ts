@@ -7,7 +7,14 @@ const ICECAST = { codec: "MP3", lowBitrateKbps: 96, highBitrateKbps: 192 } as co
 
 function slot<K extends StreamOutputKey>(
   settings: StreamPipelineSettingsByOutput[K],
-  state: Partial<{ running: boolean; healthy: boolean; startedAt: number; refusedBecause: string | null; error: string | null }> = {},
+  state: Partial<{
+    running: boolean;
+    healthy: boolean;
+    startedAt: number;
+    refusedBecause: string | null;
+    startFailure: string | null;
+    error: string | null;
+  }> = {},
 ): OutputSlotHealth<K> {
   const running = state.running ?? false;
   return {
@@ -15,6 +22,7 @@ function slot<K extends StreamOutputKey>(
     runningSettings: running ? settings : null,
     startedAt: running ? (state.startedAt ?? 0) : null,
     refusedBecause: state.refusedBecause ?? null,
+    startFailure: running ? null : (state.startFailure ?? null),
     error: state.error ?? null,
     isHealthy: () => running && (state.healthy ?? true),
   };
@@ -67,15 +75,27 @@ describe("HealthMonitor", () => {
     expect(m.isHlsRunning()).toBe(true);
   });
 
-  it("an enabled output that was refused makes it unhealthy, even with the other one fine", () => {
-    const m = monitor({
-      hls: slot<"hls">(HLS, { running: true }),
-      icecast: slot<"icecast">(ICECAST, { refusedBecause: "no source password", error: "no source password" }),
-    });
-    expect(m.outputsState()).toBe("unhealthy");
-    expect(m.isContainerHealthy()).toBe(false);
-    // The heartbeat's flag is about the running outputs only.
+  it("a refused output is configuration, not a fault: the container stays healthy on the other output", () => {
+    const refused = slot<"icecast">(ICECAST, { refusedBecause: "no source password", error: "no source password" });
+    const m = monitor({ hls: slot<"hls">(HLS, { running: true }), icecast: refused });
+    expect(m.outputsState()).toBe("healthy");
+    expect(m.isContainerHealthy()).toBe(true);
     expect(m.runningOutputsHealthy()).toBe(true);
+    // The refusal is still reported, in the heartbeat.
+    expect(m.heartbeatOutputs().icecast).toEqual({ running: false, healthy: false, runningSettings: null, error: "no source password" });
+    // Refused and nothing else enabled: nothing runs, as with no output enabled.
+    const alone = monitor({ hls: slot<"hls">(HLS), icecast: refused }, null);
+    expect(alone.outputsState()).toBe("noOutput");
+    expect(alone.isContainerHealthy()).toBe(true);
+  });
+
+  it("an enabled output whose start failed makes it unhealthy, even with the other one fine", () => {
+    const failed = slot<"icecast">(ICECAST, { startFailure: "spawn exploded", error: "could not be started (spawn exploded)" });
+    for (const hls of [slot<"hls">(HLS, { running: true }), slot<"hls">(HLS)]) {
+      const m = monitor({ hls, icecast: failed });
+      expect(m.outputsState()).toBe("unhealthy");
+      expect(m.isContainerHealthy()).toBe(false);
+    }
   });
 
   it("flags a running HLS output whose playlist stopped being written, after the start grace period", () => {
