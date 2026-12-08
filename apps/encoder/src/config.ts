@@ -22,8 +22,12 @@ const EnvSchema = z.object({
   // --- HLS output ---
   HLS_OUTPUT_DIR: z.string().min(1).default("/data/hls"),
 
-  // --- PCM bus FIFO ---
-  PCM_FIFO_PATH: z.string().min(1).default("/run/encoder/pcm/master.fifo"),
+  // --- PCM bus FIFOs: one per output (v0.7.0), each read by that output's ffmpeg only ---
+  PCM_HLS_FIFO_PATH: z.string().min(1).default("/run/encoder/pcm/hls.fifo"),
+  PCM_ICECAST_FIFO_PATH: z.string().min(1).default("/run/encoder/pcm/icecast.fifo"),
+
+  // --- container healthcheck: touched while the encoder is healthy (health/healthFile.ts) ---
+  HEALTH_FILE: z.string().min(1).default("/run/encoder/healthy"),
 
   // --- status ---
   HEARTBEAT_INTERVAL_MS: z.coerce.number().int().positive().default(5_000),
@@ -35,7 +39,7 @@ const EnvSchema = z.object({
   // The bundled Icecast on the `edge` network; the source user is fixed (`source`) by its config template.
   ICECAST_HOST: z.preprocess((v) => (v === "" ? undefined : v), z.string().min(1).default("icecast")),
   ICECAST_PORT: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().positive().default(8000)),
-  // Optional: without it the encoder refuses Icecast mode, reports an error and runs HLS.
+  // Optional: without it the encoder refuses the Icecast output (reports why) and runs the other output only.
   ICECAST_SOURCE_PASSWORD: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
 });
 
@@ -49,13 +53,18 @@ export interface EncoderConfig {
   apiCallbackToken: string;
   apiTimeoutMs: number;
   hlsOutputDir: string;
-  pcmFifoPath: string;
+  /**
+   * The mixer writes every PCM frame to one FIFO per output (core/pcmFanOut.ts), so each output's ffmpeg has its own
+   * reader end and stopping, restarting or stalling one output never touches the other.
+   */
+  pcmFifoPaths: { hls: string; icecast: string };
+  healthFile: string;
   heartbeatIntervalMs: number;
   liveMicWsPort: number;
   icecast: {
     host: string;
     port: number;
-    /** null = not configured: Icecast mode is refused. Never logged (see ffmpegProcess.ts redactArgs). */
+    /** null = not configured: the Icecast output is refused. Never logged (see ffmpegProcess.ts redactArgs). */
     sourcePassword: string | null;
   };
 }
@@ -82,7 +91,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EncoderConfig 
     apiCallbackToken: data.API_CALLBACK_TOKEN,
     apiTimeoutMs: data.API_TIMEOUT_MS,
     hlsOutputDir: data.HLS_OUTPUT_DIR,
-    pcmFifoPath: data.PCM_FIFO_PATH,
+    pcmFifoPaths: { hls: data.PCM_HLS_FIFO_PATH, icecast: data.PCM_ICECAST_FIFO_PATH },
+    healthFile: data.HEALTH_FILE,
     heartbeatIntervalMs: data.HEARTBEAT_INTERVAL_MS,
     liveMicWsPort: data.LIVE_MIC_WS_PORT,
     icecast: {

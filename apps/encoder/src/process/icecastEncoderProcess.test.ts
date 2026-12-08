@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { StreamSettingsDTO } from "@spectado/shared-types";
+import type { IcecastPipelineSettings } from "@spectado/shared-types";
 import { capturingLogger } from "../__tests__/helpers.js";
 import { loadConfig } from "../config.js";
 
@@ -34,22 +34,12 @@ vi.mock("./ffmpegProcess.js", async (importOriginal) => ({
 const { IcecastEncoder, PROGRESS_STALE_MS } = await import("./icecastEncoder.js");
 
 const PASSWORD = "s3cret-source";
-const settings: StreamSettingsDTO = {
-  outputMode: "ICECAST",
-  codec: "MP3",
-  lowBitrateKbps: 64,
-  highBitrateKbps: 192,
-  segmentSeconds: 4,
-  segmentCount: 8,
-  lowLatencyEnabled: false,
-  updatedAt: "2026-12-08T12:00:00.000Z",
-};
+const settings: IcecastPipelineSettings = { codec: "MP3", lowBitrateKbps: 64, highBitrateKbps: 192 };
 const progress = (us: number) => Buffer.from(`out_time_us=${us}\nprogress=continue\n`);
 
 describe("IcecastEncoder", () => {
   let dir: string;
   let hlsDir: string;
-  let progressFile: string;
   let now: number;
   let errors: string[];
   let lines: string[];
@@ -59,7 +49,6 @@ describe("IcecastEncoder", () => {
     FakeFfmpeg.spawned = [];
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "icecast-encoder-"));
     hlsDir = path.join(dir, "hls");
-    progressFile = path.join(dir, "icecast.progress");
     now = 1_000_000;
     errors = [];
     const captured = capturingLogger();
@@ -71,7 +60,6 @@ describe("IcecastEncoder", () => {
       { host: "icecast", port: 8000, sourcePassword: PASSWORD },
       captured.logger,
       (message) => errors.push(message),
-      progressFile,
       () => now,
     );
   });
@@ -81,33 +69,27 @@ describe("IcecastEncoder", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it("removes the stale HLS output on start and leaves other files alone", () => {
+  it("leaves the HLS output alone on start (the HLS output runs next to it since 0.7.0)", () => {
     fs.mkdirSync(path.join(hlsDir, "low"), { recursive: true });
-    fs.mkdirSync(path.join(hlsDir, "high"), { recursive: true });
     fs.writeFileSync(path.join(hlsDir, "master.m3u8"), "#EXTM3U\n");
     fs.writeFileSync(path.join(hlsDir, "low", "playlist.m3u8"), "#EXTM3U\n");
-    fs.writeFileSync(path.join(hlsDir, "high", "segment_00000001.ts"), "x");
-    fs.writeFileSync(path.join(hlsDir, "keep.txt"), "x");
 
     encoder.start();
 
-    expect(fs.readdirSync(hlsDir)).toEqual(["keep.txt"]);
+    expect(fs.readdirSync(hlsDir).sort()).toEqual(["low", "master.m3u8"]);
+    expect(fs.readdirSync(path.join(hlsDir, "low"))).toEqual(["playlist.m3u8"]);
     expect(FakeFfmpeg.spawned).toHaveLength(1);
     expect(FakeFfmpeg.spawned[0]!.command).toBe("ffmpeg");
   });
 
-  it("is healthy only while ffmpeg's progress advances, and touches the progress file meanwhile", () => {
-    // Left behind by a killed process: must not vouch for the new push.
-    fs.writeFileSync(progressFile, "stale\n");
+  it("is healthy only while ffmpeg's progress advances", () => {
     encoder.start();
     const proc = FakeFfmpeg.spawned[0]!;
-    // Running but no progress block yet: not healthy, no file.
+    // Running but no progress block yet: not healthy.
     expect(encoder.isHealthy()).toBe(false);
-    expect(fs.existsSync(progressFile)).toBe(false);
 
     proc.emit("stdout", progress(2_000_000));
     expect(encoder.isHealthy()).toBe(true);
-    expect(fs.existsSync(progressFile)).toBe(true);
 
     // The process is still there, but the output time stopped moving (Icecast is not reading).
     now += PROGRESS_STALE_MS + 1;
@@ -148,18 +130,15 @@ describe("IcecastEncoder", () => {
     expect(errors).toEqual([]);
   });
 
-  it("stop() removes the progress file, and a late progress block does not bring it back", async () => {
+  it("is not healthy after stop(), even if a late progress block arrives", async () => {
     encoder.start();
     const proc = FakeFfmpeg.spawned[0]!;
     proc.emit("stdout", progress(2_000_000));
-    expect(fs.existsSync(progressFile)).toBe(true);
+    expect(encoder.isHealthy()).toBe(true);
 
     const stopped = encoder.stop();
-    expect(fs.existsSync(progressFile)).toBe(false);
-    now += 60_000;
     proc.emit("stdout", progress(9_000_000));
     await stopped;
-    expect(fs.existsSync(progressFile)).toBe(false);
     expect(encoder.isHealthy()).toBe(false);
   });
 });

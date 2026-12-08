@@ -52,13 +52,21 @@ export function ListenerHistoryView({ history }: { history: ListenerHistoryDTO }
   return (
     <div className="flex flex-col gap-4">
       <div className="grid grid-cols-3 gap-3">
-        <Stat label="Now" value={String(history.current.listeners)} />
+        <Stat
+          label="Now"
+          value={String(history.current.listeners)}
+          sub={`HLS ${history.current.hls} · Icecast ${history.current.icecast}`}
+        />
         <Stat
           label="Peak (24 h)"
           value={history.peak !== null ? String(history.peak) : "—"}
           sub={peakTime ? `at ${peakTime}` : null}
         />
-        <Stat label="Average (24 h)" value={history.average !== null ? history.average.toFixed(1) : "—"} sub={null} />
+        <Stat
+          label="Average (24 h)"
+          value={history.average !== null ? history.average.toFixed(1) : "—"}
+          sub={averageSplit(history)}
+        />
       </div>
       <ListenerSeriesChart
         points={history.buckets}
@@ -79,6 +87,12 @@ export function ListenerHistoryView({ history }: { history: ListenerHistoryDTO }
       />
     </div>
   );
+}
+
+/** "HLS 3.2 · Icecast 1.1" -- each output's share of the average; null without samples. */
+export function averageSplit(history: Pick<ListenerHistoryDTO, "averageHls" | "averageIcecast">): string | null {
+  if (history.averageHls === null || history.averageIcecast === null) return null;
+  return `HLS ${history.averageHls.toFixed(1)} · Icecast ${history.averageIcecast.toFixed(1)}`;
 }
 
 function Stat({ label, value, sub }: { label: string; value: string; sub?: string | null }) {

@@ -46,6 +46,10 @@ export class IcecastListenerSource implements ListenerSource {
     return this.isAvailable(now) ? this.last!.count! : 0;
   }
 
+  clearLive(): void {
+    this.last = null;
+  }
+
   minutesBefore(minute: number): number[] {
     return [...this.minuteMax.keys()].filter((m) => m < minute);
   }

@@ -15,12 +15,17 @@ import { ConnectionErrorBanner } from "./components/ConnectionErrorBanner";
 import { StationHeader } from "./components/StationHeader";
 import { StationFooter } from "./components/StationFooter";
 import { VOLUME_STORAGE_KEY, parseStoredVolume } from "./lib/volume";
-import { QUALITY_STORAGE_KEY, parseStoredQuality, pickStreamSource } from "./lib/stream";
+import {
+  NOT_BROADCASTING_MESSAGE,
+  QUALITY_STORAGE_KEY,
+  isNotBroadcasting,
+  parseStoredQuality,
+  pickStreamSource,
+  streamRefetchInterval,
+} from "./lib/stream";
 
 /** Consecutive failed now-playing polls before we show the connection banner. */
 const FAILURE_THRESHOLD = 3;
-/** How often the player re-reads the station's output, so an operator's HLS <-> Icecast switch reaches it. */
-const STREAM_INFO_REFETCH_MS = 30_000;
 
 function loadStoredVolume(): number {
   return parseStoredVolume(typeof window !== "undefined" ? localStorage.getItem(VOLUME_STORAGE_KEY) : null);
@@ -58,14 +63,16 @@ export function App() {
     // version of the api during an upgrade) must count as a failed poll -- last answer kept, or the HLS fallback --
     // rather than crash the page.
     queryFn: async () => PublicStreamSchema.parse(await apiClient.get<unknown>("/public/stream")),
-    refetchInterval: STREAM_INFO_REFETCH_MS,
+    // Every 30 s, every 10 s while no output runs (the station recovers by itself, no reload needed).
+    refetchInterval: (query) => streamRefetchInterval(query.state.data),
     refetchIntervalInBackground: true,
     refetchOnWindowFocus: true,
   });
   // A failed poll keeps the last answer (react-query keeps data on error); only a first load that failed outright
   // (an api older than 0.6) falls back to HLS.
   const source = pickStreamSource(streamQuery.data, quality, streamQuery.isError);
-  const icecast = streamQuery.data?.mode === "ICECAST" ? streamQuery.data.icecast : null;
+  const notBroadcasting = isNotBroadcasting(streamQuery.data);
+  const icecast = streamQuery.data?.preferred === "ICECAST" ? (streamQuery.data.icecast ?? null) : null;
 
   useEffect(() => {
     localStorage.setItem(VOLUME_STORAGE_KEY, String(volume));
@@ -105,7 +112,8 @@ export function App() {
     <div className="flex min-h-screen w-full flex-col bg-slate-950">
       <AudioElement
         source={source}
-        playing={playing}
+        // The listener's wish to play is kept while nothing is broadcast: sound starts by itself when an output returns.
+        playing={playing && source !== null}
         muted={muted}
         volume={volume}
         onError={setStreamError}
@@ -155,6 +163,15 @@ export function App() {
         />
 
         <div className="flex w-full max-w-xs flex-col gap-2">
+          {notBroadcasting && (
+            <div
+              role="status"
+              className="rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-center text-sm text-slate-300"
+            >
+              {NOT_BROADCASTING_MESSAGE}
+              <span className="mt-0.5 block text-xs text-slate-500">We keep checking and will play as soon as it is back.</span>
+            </div>
+          )}
           <ConnectionErrorBanner visible={consecutiveFailures >= FAILURE_THRESHOLD} />
           {streamError && (
             <div className="rounded-lg border border-red-900/50 bg-red-950/50 px-4 py-2 text-center text-sm text-red-300">

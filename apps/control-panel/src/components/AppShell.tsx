@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Outlet } from "react-router-dom";
 import { NavSidebar } from "./NavSidebar";
 import { TopBar } from "./TopBar";
+import { NoOutputBanner } from "./NoOutputBanner";
 import { ToastContainer } from "./ToastContainer";
 import { UploadQueueTray } from "./UploadQueueTray";
 import { natsClient } from "../lib/natsClient";
@@ -65,6 +66,7 @@ export function AppShell() {
       <NavSidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />
+        <NoOutputBanner />
         <main className="flex-1 overflow-auto p-6">
           <Outlet />
         </main>

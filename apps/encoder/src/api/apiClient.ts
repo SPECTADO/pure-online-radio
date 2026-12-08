@@ -10,18 +10,21 @@ import type { Logger } from "../util/logger.js";
 
 /**
  * Used only if `/internal/stream-settings` can't be reached at boot (API not
- * up yet, network error) -- matches this pipeline's original hardcoded
- * values, so a fresh/unreachable install behaves exactly as it did before
- * Stream Settings existed rather than failing to produce a stream at all.
+ * up yet, network error) -- HLS with this pipeline's original hardcoded
+ * values and Icecast off (a fresh install's defaults), so an unreachable api
+ * still gives a stream rather than none at all.
  */
 export const DEFAULT_STREAM_SETTINGS: StreamSettingsDTO = {
-  outputMode: "HLS",
-  codec: "AAC",
-  lowBitrateKbps: 64,
-  highBitrateKbps: 256,
-  segmentSeconds: 4,
-  segmentCount: 8,
-  lowLatencyEnabled: false,
+  hls: {
+    enabled: true,
+    codec: "AAC",
+    lowBitrateKbps: 64,
+    highBitrateKbps: 256,
+    segmentSeconds: 4,
+    segmentCount: 8,
+    lowLatencyEnabled: false,
+  },
+  icecast: { enabled: false, codec: "MP3", lowBitrateKbps: 64, highBitrateKbps: 128 },
   updatedAt: new Date(0).toISOString(),
 };
 

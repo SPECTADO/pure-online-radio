@@ -194,6 +194,12 @@ export class ListenerTracker {
     return this.lastSeen.size;
   }
 
+  /** Forgets the live client set (the per-minute sets stay): HLS is off, nobody can be listening. */
+  clearLive(): void {
+    this.lastSeen.clear();
+    this.perIp.clear();
+  }
+
   /** Distinct clients seen during the minute starting at `minute` (ms); removes that minute's set. */
   takeMinuteDistinct(minute: number): number {
     const size = this.minuteKeys.get(minute)?.size ?? 0;

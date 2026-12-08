@@ -88,6 +88,9 @@ export const AirplayPlayRowSchema = z.object({
   avgListeners: z.number().nullable(),
   /** Highest minute peak among those samples; null without samples. */
   peakListeners: z.number().int().nullable(),
+  /** The HLS and Icecast shares of avgListeners (they add up to it); null without samples. */
+  avgHlsListeners: z.number().nullable(),
+  avgIcecastListeners: z.number().nullable(),
   /** The media item no longer exists (the row lives on its snapshots). */
   itemDeleted: z.boolean(),
 });
@@ -148,6 +151,9 @@ export const ListenerHourSchema = z.object({
   avg: z.number().nullable(),
   /** Highest minute peak; null when the hour has no samples. */
   max: z.number().int().nullable(),
+  /** The mean's HLS and Icecast shares (they add up to `avg`); null when the hour has no samples. */
+  avgHls: z.number().nullable(),
+  avgIcecast: z.number().nullable(),
 });
 export type ListenerHourDTO = z.infer<typeof ListenerHourSchema>;
 
@@ -177,6 +183,8 @@ export const AIRPLAY_PLAYS_COLUMNS = [
   "Listeners at start",
   "Avg listeners",
   "Peak listeners",
+  "Avg HLS listeners",
+  "Avg Icecast listeners",
 ] as const;
 
 export const AIRPLAY_SUMMARY_COLUMNS = [

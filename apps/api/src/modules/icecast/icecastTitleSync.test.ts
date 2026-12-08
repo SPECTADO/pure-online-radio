@@ -4,14 +4,14 @@
  * escape or loop.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { IcecastQuality, StreamOutputMode } from "@spectado/shared-types";
+import type { IcecastQuality } from "@spectado/shared-types";
 import type { IcecastPoll } from "./icecastClient.js";
 import type { MetadataPushResult } from "./icecastMetadata.js";
 
 vi.mock("../../config/env.js", () => ({ config: { icecast: { url: "http://icecast:8000", adminUser: "admin", adminPassword: "x" } } }));
 vi.mock("../../logger.js", () => ({ logger: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() } }));
 vi.mock("../nowPlaying/nowPlayingCache.js", () => ({ getNowPlaying: vi.fn() }));
-vi.mock("../settings/activeOutputMode.js", () => ({ getActiveOutputMode: vi.fn() }));
+vi.mock("../settings/activeOutputs.js", () => ({ getActiveOutputs: vi.fn() }));
 vi.mock("../settings/stationSettings.js", () => ({ ensureStationSettings: vi.fn() }));
 vi.mock("./icecastPoller.js", () => ({ onIcecastPoll: vi.fn() }));
 
@@ -21,7 +21,7 @@ type NP = { type: "track" | "jingle" | "external_relay" | "filler" | "silence"; 
 const song: NP = { type: "track", title: "Kůň", artist: "Kerová" };
 const SONG_TEXT = "Kerová - Kůň";
 
-let mode: StreamOutputMode;
+let icecastOn: boolean;
 let configured: boolean;
 let cached: NP | null;
 let cacheReads: number;
@@ -33,7 +33,7 @@ let warn: ReturnType<typeof vi.fn<(obj: object, msg: string) => void>>;
 let sync: InstanceType<typeof IcecastTitleSync>;
 
 beforeEach(() => {
-  mode = "ICECAST";
+  icecastOn = true;
   configured = true;
   cached = song;
   cacheReads = 0;
@@ -47,7 +47,7 @@ beforeEach(() => {
   warn = vi.fn<(obj: object, msg: string) => void>();
   sync = new IcecastTitleSync({
     push: (q, s) => pushImpl(q, s),
-    activeMode: async () => mode,
+    icecastRunning: async () => icecastOn,
     nowPlaying: async () => {
       cacheReads++;
       return cached;
@@ -66,7 +66,7 @@ const poll = (low: ReturnType<typeof mount>, high: ReturnType<typeof mount>): Ic
 });
 
 describe("now-playing change", () => {
-  it("pushes 'Artist - Title' to both mounts in Icecast mode", async () => {
+  it("pushes 'Artist - Title' to both mounts with the Icecast output running", async () => {
     await sync.onNowPlaying(song);
     expect(pushes.sort()).toEqual([
       ["high", SONG_TEXT],
@@ -80,8 +80,8 @@ describe("now-playing change", () => {
     expect(pushes.map(([, s]) => s)).toEqual(["Spectado Radio", "Spectado Radio"]); // once per mount; the second is unchanged
   });
 
-  it("makes no call in HLS mode", async () => {
-    mode = "HLS";
+  it("makes no call with the Icecast output off", async () => {
+    icecastOn = false;
     await sync.onNowPlaying(song);
     expect(pushes).toHaveLength(0);
   });
@@ -100,11 +100,11 @@ describe("now-playing change", () => {
     expect(pushes).toHaveLength(4); // no minimum gap for a track change
   });
 
-  it("pushes the same text again after HLS mode in between (the mounts were rebuilt)", async () => {
+  it("pushes the same text again after the Icecast output was off in between (the mounts were rebuilt)", async () => {
     await sync.onNowPlaying(song);
-    mode = "HLS";
+    icecastOn = false;
     await sync.onNowPlaying(song);
-    mode = "ICECAST";
+    icecastOn = true;
     await sync.onNowPlaying(song);
     expect(pushes).toHaveLength(4);
   });
@@ -204,10 +204,10 @@ describe("re-push from the stats poll", () => {
     expect(pushes).toHaveLength(0);
   });
 
-  it("makes no call in HLS mode or without the admin password", async () => {
-    mode = "HLS";
+  it("makes no call with the Icecast output off or without the admin password", async () => {
+    icecastOn = false;
     await sync.onPoll(poll(mount(true, null), mount(true, null)));
-    mode = "ICECAST";
+    icecastOn = true;
     configured = false;
     await sync.onPoll(poll(mount(true, null), mount(true, null)));
     expect(pushes).toHaveLength(0);

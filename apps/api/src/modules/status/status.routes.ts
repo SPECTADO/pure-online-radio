@@ -14,7 +14,8 @@ import {
   type ListenerHistoryDTO,
   type MonitorSnapshotResponseDTO,
   type QueueStatsDTO,
-  type StreamOutputMode,
+  STREAM_OUTPUT_KEYS,
+  type StreamOutputKey,
   type SystemStatusDTO,
 } from "@spectado/shared-types";
 import { logger } from "../../logger.js";
@@ -28,7 +29,7 @@ import { getMonitorState } from "./monitorCache.js";
 import { currentListeners } from "../listeners/listenerService.js";
 import { bucketMinutesFor, buildListenerHistory, historyWindow } from "../listeners/listenerHistory.js";
 import { ensureStationSettings } from "../settings/stationSettings.js";
-import { getActiveOutputMode } from "../settings/activeOutputMode.js";
+import { getActiveOutputs } from "../settings/activeOutputs.js";
 import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const statusRoutes = Router();
@@ -140,24 +141,41 @@ function checkEncoder(): ComponentStatusDTO {
 }
 
 /**
- * The encoder component from a fresh heartbeat: `degraded` when the output is unhealthy (with the encoder's reason
- * when it sent one) and also when it reports an `outputError` while healthy -- the refusal of Icecast mode (no
- * ICECAST_SOURCE_PASSWORD): the station is on air, but not with the output that was saved.
+ * The encoder component from a fresh heartbeat, per output (v0.7.0): `degraded` when a running output is unhealthy
+ * (with the encoder's reason when it sent one) and also when an output reports an `error` while healthy or not
+ * running -- e.g. the refusal of the Icecast output (no ICECAST_SOURCE_PASSWORD): the station may be on air, but not
+ * with every output that was saved. The messages of both outputs are joined. With no output running at all it is
+ * also `degraded` ("No output enabled: the station is not broadcasting", or "No output is running: …" followed by
+ * the reason when an enabled output could not run): a warning, not an outage.
  */
 export function encoderOutputHealth(
-  status: Pick<HeartbeatStatus, "hlsWriterHealthy" | "outputMode" | "outputError">,
+  status: Pick<HeartbeatStatus, "outputs">,
 ): { health: "ok" | "degraded"; message: string | null } {
-  const error = status.outputError ?? null;
-  if (!status.hlsWriterHealthy) {
-    const base = encoderOutputUnhealthyMessage(status.outputMode);
-    return { health: "degraded", message: error ? `${base}: ${error}` : base };
+  const messages: string[] = [];
+  for (const key of STREAM_OUTPUT_KEYS) {
+    const output = status.outputs[key];
+    if (output.running && !output.healthy) {
+      const base = encoderOutputUnhealthyMessage(key);
+      messages.push(output.error ? `${base}: ${output.error}` : base);
+    } else if (output.error) {
+      messages.push(output.error);
+    }
   }
-  return error ? { health: "degraded", message: error } : { health: "ok", message: null };
+  // No output running is the saved choice, not an outage, but the station is silent: a warning (degraded). When an
+  // output reports an error it was enabled and could not run (e.g. Icecast refused), so "enabled" would be wrong.
+  if (!STREAM_OUTPUT_KEYS.some((key) => status.outputs[key].running)) {
+    messages.unshift(messages.length > 0 ? NO_OUTPUT_RUNNING_MESSAGE : NO_OUTPUT_MESSAGE);
+  }
+  return messages.length > 0 ? { health: "degraded", message: messages.join("; ") } : { health: "ok", message: null };
 }
 
-/** `hlsWriterHealthy` means "the output is healthy" in both modes; say which output it is. */
-export function encoderOutputUnhealthyMessage(mode: StreamOutputMode): string {
-  return mode === "ICECAST" ? "Icecast push unhealthy (no progress, reconnecting)" : "HLS writer unhealthy";
+export const NO_OUTPUT_MESSAGE = "No output enabled: the station is not broadcasting";
+/** No output runs although one is enabled: the reason (the output's error) follows it. */
+export const NO_OUTPUT_RUNNING_MESSAGE = "No output is running: the station is not broadcasting";
+
+/** What an unhealthy running output is called in the encoder component. */
+export function encoderOutputUnhealthyMessage(output: StreamOutputKey): string {
+  return output === "icecast" ? "Icecast push unhealthy (no progress, reconnecting)" : "HLS writer unhealthy";
 }
 
 /**
@@ -263,7 +281,7 @@ statusRoutes.get("/", allow("system.view"), async (_req, res) => {
       checkNats(),
       checkStorage(),
       checkEncoder(),
-      Promise.all([currentIcecastPoll(), getActiveOutputMode()]).then(([poll, mode]) => icecastComponent(poll, mode)),
+      Promise.all([currentIcecastPoll(), getActiveOutputs()]).then(([poll, active]) => icecastComponent(poll, active.icecast !== null)),
       checkHttp("webserver", "Web server (Caddy)", "/env-config.js"),
       checkHttp("control-panel", "Control Panel", "/manage/"),
       checkHttp("player", "Web Player", "/"),
@@ -300,8 +318,9 @@ statusRoutes.get("/monitor", authOnly(), async (_req, res) => {
 });
 
 /**
- * The live listener count from the active output's source (README "Listener counting"): HLS = distinct clients that
- * fetched a playlist within the last 60 s (ADR-0020), Icecast = open connections on both mounts (ADR-0023). Auth-only like the panel's other header widgets; the panel loads it once, then follows `radio.control.listeners`.
+ * The live listener count, the running outputs summed with the split (README "Listener counting"): HLS = distinct
+ * clients that fetched a playlist within the last 60 s (ADR-0020), Icecast = open connections on both mounts
+ * (ADR-0023); an output that is off counts 0. Auth-only like the panel's other header widgets; the panel loads it once, then follows `radio.control.listeners`.
  */
 statusRoutes.get("/listeners", authOnly(), (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -328,7 +347,7 @@ statusRoutes.get("/listeners/history", allow("system.view"), async (req, res, ne
       ensureStationSettings(),
       prisma.listenerSample.findMany({
         where: { at: { gte: from, lt: to } },
-        select: { at: true, listeners: true, peak: true },
+        select: { at: true, listeners: true, peak: true, hlsListeners: true, icecastListeners: true },
       }),
     ]);
     const body: ListenerHistoryDTO = {

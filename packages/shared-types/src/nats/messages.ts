@@ -3,7 +3,11 @@ import { PlaybackModeSchema } from "../dto/common.js";
 import { NowPlayingSchema } from "../dto/now-playing.js";
 import { PresenceSnapshotSchema } from "../dto/presence.js";
 import { ListenerCountSchema } from "../dto/listeners.js";
-import { StreamOutputModeSchema, StreamPipelineSettingsSchema } from "../dto/stream-settings.js";
+import {
+  HlsPipelineSettingsSchema,
+  IcecastPipelineSettingsSchema,
+  OutputReloadResultsSchema,
+} from "../dto/stream-settings.js";
 import { LiveSessionStateSchema } from "../live-mic/protocol.js";
 
 /** Every command/status/control payload agreed on by api <-> encoder <-> control-panel. */
@@ -94,9 +98,11 @@ export type RelayStopCommand = z.infer<typeof RelayStopCommandSchema>;
 export const RelayCancelCommandSchema = z.object({ commandId: z.string(), relayId: z.string() });
 export type RelayCancelCommand = z.infer<typeof RelayCancelCommandSchema>;
 
-// "Apply and Restart" (v0.6.0): the encoder re-reads the saved stream settings (GET /internal/stream-settings) and swaps its
-// output pipeline; the mixer, queue, live mic and relay keep running. Acked once the new output is up (ok:true), or
-// with the reason it is not (could not read the settings, Icecast refused, the new output not healthy in time).
+// "Apply and Restart" (v0.6.0; per output since v0.7.0): the encoder re-reads the saved stream settings
+// (GET /internal/stream-settings), compares them with what each output runs (outputPipelineDifferences) and starts,
+// stops or restarts only the outputs that differ -- the other output, the mixer, queue, live mic and relay keep
+// running. Acked once every changed output is up (ok:true), or with the reason it is not (could not read the
+// settings, Icecast refused, an output not healthy in time); the ack's `outputs` carries each output's outcome.
 export const OutputReloadCommandSchema = z.object({ commandId: z.string() });
 export type OutputReloadCommand = z.infer<typeof OutputReloadCommandSchema>;
 
@@ -151,7 +157,32 @@ export const LiveLevelsStatusSchema = z.object({
 });
 export type LiveLevelsStatus = z.infer<typeof LiveLevelsStatusSchema>;
 
-export const HeartbeatStatusSchema = z.object({
+function encoderOutputStatusSchema<T extends z.ZodTypeAny>(pipeline: T) {
+  return z.object({
+    // The encoder runs this output: its pipeline is started (and supervised/restarted on failure) because the
+    // applied settings have it enabled. False when it is off, or when the encoder refused it (see `error`).
+    running: z.boolean(),
+    // Running and producing: the HLS muxer is writing, or the Icecast push is making progress. False when not running.
+    healthy: z.boolean(),
+    // The pipeline settings this output runs; null when it does not run (or, from a 0.5 encoder, unknown).
+    runningSettings: pipeline.nullable(),
+    // Why this output is not running as asked (e.g. Icecast refused: no ICECAST_SOURCE_PASSWORD) or, while it is
+    // unhealthy, the last reason it failed. Null when there is nothing to say.
+    error: z.string().nullable(),
+  });
+}
+
+/** One output in the heartbeat (v0.7.0). */
+export const HlsOutputStatusSchema = encoderOutputStatusSchema(HlsPipelineSettingsSchema);
+export type HlsOutputStatus = z.infer<typeof HlsOutputStatusSchema>;
+export const IcecastOutputStatusSchema = encoderOutputStatusSchema(IcecastPipelineSettingsSchema);
+export type IcecastOutputStatus = z.infer<typeof IcecastOutputStatusSchema>;
+
+/** The heartbeat's `outputs`: both outputs, keyed as StreamOutputKey. */
+export const HeartbeatOutputsSchema = z.object({ hls: HlsOutputStatusSchema, icecast: IcecastOutputStatusSchema });
+export type HeartbeatOutputs = z.infer<typeof HeartbeatOutputsSchema>;
+
+const HeartbeatStatusObjectSchema = z.object({
   ts: z.string().datetime(),
   uptimeSec: z.number().nonnegative(),
   activeSlots: z.object({
@@ -163,30 +194,49 @@ export const HeartbeatStatusSchema = z.object({
     micSessions: z.number().int().nonnegative(),
   }),
   mixerUnderruns: z.number().int().nonnegative(),
-  // The output the running pipeline produces (v0.6.0). The api treats this as the ACTIVE mode: the saved setting
-  // can differ until the encoder applies it. Defaulted for a pre-0.6 encoder, which only knew HLS.
-  outputMode: StreamOutputModeSchema.default("HLS"),
-  // `updatedAt` of the stream settings the running pipeline was started with; null when it runs on the built-in
-  // defaults (the api was unreachable at boot). Optional for a pre-0.6 encoder.
+  // `updatedAt` of the stream settings the running outputs were last (re)started from; null when they run on the
+  // built-in defaults (the api was unreachable at boot). Optional for a pre-0.6 encoder.
   appliedSettingsUpdatedAt: z.string().datetime().nullable().optional(),
-  // The pipeline settings the running output was built from (with `outputMode` above, what is RUNNING). After an
-  // Icecast refusal this is HLS from the same settings. Optional: an encoder before "Apply and Restart" does not send it.
-  runningSettings: StreamPipelineSettingsSchema.omit({ outputMode: true }).nullable().optional(),
-  // Why the running output is not what was asked for (the Icecast refusal), or -- while the output is unhealthy --
-  // the last reason it failed. Null when there is nothing to say. Optional for older encoders.
-  outputError: z.string().nullable().optional(),
-  // "The output is healthy", in either mode (the name predates Icecast and is kept to avoid a contract rename):
-  // the HLS muxer is running, or the Icecast push is making progress.
+  // Each output's state (v0.7.0). The api treats this as what is ON AIR: the saved settings can differ until the
+  // encoder applies them. A 0.6 heartbeat (`outputMode` + `runningSettings` + `outputError`) is converted by
+  // upgradeLegacyHeartbeat below.
+  outputs: HeartbeatOutputsSchema,
+  // Every RUNNING output is healthy (true with no output running: that is the saved choice, not a fault). Kept from
+  // 0.5/0.6, where it meant "the one output is healthy", so an older api still reads a sensible value.
   hlsWriterHealthy: z.boolean(),
   // Filename (not full path) of the most recent complete segment the active
   // HLS muxer (ffmpeg or, in low-latency mode, gpac) has written -- null
   // before the first segment closes, e.g. moments after a fresh spawn, and
-  // always null in Icecast mode.
+  // always null while HLS is not running.
   currentSegment: z.string().nullable(),
   // Same snapshot as the latest `live.state`, so a subscriber that missed it (e.g. after an api restart)
   // converges within one heartbeat.
   live: LiveStateSnapshotSchema,
 });
+
+/**
+ * A 0.5/0.6 heartbeat in the 0.7 shape: its single output (`outputMode`, default HLS) becomes the only running one,
+ * with its `runningSettings` (null from an encoder before "Apply and Restart"; for Icecast the codec/bitrates only),
+ * `outputError` and `hlsWriterHealthy`; the other output is off. A heartbeat that has `outputs` is unchanged.
+ */
+export function upgradeLegacyHeartbeat(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || "outputs" in value) return value;
+  const { outputMode, runningSettings, outputError, ...rest } = value as Record<string, unknown>;
+  const healthy = rest.hlsWriterHealthy === true;
+  const error = typeof outputError === "string" ? outputError : null;
+  const settings = typeof runningSettings === "object" && runningSettings !== null ? (runningSettings as Record<string, unknown>) : null;
+  const off = { running: false, healthy: false, runningSettings: null, error: null };
+  const on = { running: true, healthy, error };
+  if (outputMode === "ICECAST") {
+    const icecastSettings = settings
+      ? { codec: settings.codec, lowBitrateKbps: settings.lowBitrateKbps, highBitrateKbps: settings.highBitrateKbps }
+      : null;
+    return { ...rest, outputs: { hls: off, icecast: { ...on, runningSettings: icecastSettings } } };
+  }
+  return { ...rest, outputs: { hls: { ...on, runningSettings: settings }, icecast: off } };
+}
+
+export const HeartbeatStatusSchema = z.preprocess(upgradeLegacyHeartbeat, HeartbeatStatusObjectSchema);
 export type HeartbeatStatus = z.infer<typeof HeartbeatStatusSchema>;
 
 export const NowPlayingStatusSchema = NowPlayingSchema.extend({
@@ -245,6 +295,9 @@ export const CommandAckStatusSchema = z.object({
   commandId: z.string(),
   ok: z.boolean(),
   error: z.string().nullable(),
+  // Only on the ack of `output.reload` (v0.7.0): what the reload did to each output. `ok` is true only when every
+  // output reached its saved state. Absent from every other ack and from a 0.6 encoder.
+  outputs: OutputReloadResultsSchema.optional(),
 });
 export type CommandAckStatus = z.infer<typeof CommandAckStatusSchema>;
 
@@ -275,8 +328,8 @@ export type AlertBroadcast = z.infer<typeof AlertBroadcastSchema>;
 export const PresenceControlBroadcastSchema = PresenceSnapshotSchema;
 export type PresenceControlBroadcast = z.infer<typeof PresenceControlBroadcastSchema>;
 
-// `radio.control.listeners` -- the api's live listener count (same shape as GET /status/listeners, `source` = the
-// active output mode it was counted from), published every LISTENER_READING_INTERVAL_MS (10 s) whether or not it
+// `radio.control.listeners` -- the api's live listener count (same shape as GET /status/listeners, the running outputs
+// summed, `hls` / `icecast` = the split), published every LISTENER_READING_INTERVAL_MS (10 s) whether or not it
 // changed. See dto/listeners.ts, ADR-0020 (HLS) and ADR-0023 (Icecast).
 export const ListenersControlBroadcastSchema = ListenerCountSchema;
 export type ListenersControlBroadcast = z.infer<typeof ListenersControlBroadcastSchema>;

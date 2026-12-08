@@ -39,7 +39,14 @@ function entry(over: Partial<Omit<HistoryEntryInput, "startedAt">> & { id: strin
   };
 }
 
-const sample = (at: string, listeners: number, peak = listeners): SampleInput => ({ at: new Date(at), listeners, peak });
+// An old (0.6, HLS-only) row unless a split is given: hls defaults to the whole count.
+const sample = (at: string, listeners: number, peak = listeners, icecast = 0): SampleInput => ({
+  at: new Date(at),
+  listeners,
+  peak,
+  hlsListeners: listeners - icecast,
+  icecastListeners: icecast,
+});
 
 describe("windowStats (avg/peak over the minute samples overlapping the play)", () => {
   const samples = prepareSamples([
@@ -52,21 +59,52 @@ describe("windowStats (avg/peak over the minute samples overlapping the play)", 
 
   it("weights each minute by its overlap with [start, end)", () => {
     // 30 s of minute 0 (10), all of minute 1 (20), 30 s of minute 2 (30): (5 + 20 + 15) / 2 = 20.
-    expect(windowStats(samples, t("10:00:30"), t("10:02:30"))).toEqual({ avg: 20, peak: 31 });
+    expect(windowStats(samples, t("10:00:30"), t("10:02:30"))).toEqual({ avg: 20, peak: 31, avgHls: 20, avgIcecast: 0 });
   });
 
   it("an exact minute window sees only that minute; the next minute starting at `end` is excluded", () => {
-    expect(windowStats(samples, t("10:01:00"), t("10:02:00"))).toEqual({ avg: 20, peak: 25 });
+    expect(windowStats(samples, t("10:01:00"), t("10:02:00"))).toEqual({ avg: 20, peak: 25, avgHls: 20, avgIcecast: 0 });
   });
 
   it("no overlapping samples -> nulls; a zero-length window uses the minute containing it", () => {
-    expect(windowStats(samples, t("11:00:00"), t("11:03:00"))).toEqual({ avg: null, peak: null });
-    expect(windowStats(samples, t("10:03:10"), t("10:03:10"))).toEqual({ avg: 40, peak: 50 });
+    expect(windowStats(samples, t("11:00:00"), t("11:03:00"))).toEqual({ avg: null, peak: null, avgHls: null, avgIcecast: null });
+    expect(windowStats(samples, t("10:03:10"), t("10:03:10"))).toEqual({ avg: 40, peak: 50, avgHls: 40, avgIcecast: 0 });
   });
 
   it("gaps in the samples are skipped, not counted as zero", () => {
     const gappy = prepareSamples([sample("2026-12-01T10:00:00Z", 10), sample("2026-12-01T10:05:00Z", 30)]);
-    expect(windowStats(gappy, t("10:00:00"), t("10:06:00"))).toEqual({ avg: 20, peak: 30 });
+    expect(windowStats(gappy, t("10:00:00"), t("10:06:00"))).toEqual({ avg: 20, peak: 30, avgHls: 20, avgIcecast: 0 });
+  });
+});
+
+describe("windowStats with the HLS / Icecast split", () => {
+  const t = (s: string) => Date.parse(`2026-12-01T${s}Z`);
+
+  it("splits the overlap-weighted mean per output; the two shares add up to avg", () => {
+    // Minute 0: 10 = 6 HLS + 4 Icecast; minute 1: 20 = 10 HLS + 10 Icecast; the old row at minute 2 is all HLS.
+    const samples = prepareSamples([
+      sample("2026-12-01T10:00:00Z", 10, 12, 4),
+      sample("2026-12-01T10:01:00Z", 20, 25, 10),
+      sample("2026-12-01T10:02:00Z", 30, 31),
+    ]);
+    const stats = windowStats(samples, t("10:00:00"), t("10:03:00"));
+    expect(stats).toEqual({ avg: 20, peak: 31, avgHls: 15.33, avgIcecast: 4.67 });
+  });
+
+  it("plays rows and the hourly chart carry the split", () => {
+    const rows = buildPlayRows(
+      [entry({ id: "a", startedAt: "2026-12-01T10:00:00Z", durationMs: 120_000 })],
+      [sample("2026-12-01T10:00:00Z", 10, 12, 4), sample("2026-12-01T10:01:00Z", 20, 25, 10)],
+      "UTC",
+    );
+    expect(rows[0]).toMatchObject({ avgListeners: 15, avgHlsListeners: 8, avgIcecastListeners: 7 });
+    const hours = buildListenerHours(
+      [sample("2026-12-01T10:00:00Z", 10, 12, 4), sample("2026-12-01T10:01:00Z", 20, 25, 10)],
+      new Date("2026-12-01T10:00:00Z"),
+      new Date("2026-12-01T11:00:00Z"),
+      "UTC",
+    );
+    expect(hours[0]).toMatchObject({ avg: 15, avgHls: 8, avgIcecast: 7 });
   });
 });
 
@@ -184,7 +222,7 @@ describe("listeners chart (hourly)", () => {
       "Europe/Prague",
     );
     expect(hours).toHaveLength(31 * 24 + 1);
-    expect(hours[0]).toEqual({ start: "2026-09-30T22:00:00.000Z", local: "2026-10-01 00:00", avg: 3, max: 9 });
+    expect(hours[0]).toEqual({ start: "2026-09-30T22:00:00.000Z", local: "2026-10-01 00:00", avg: 3, max: 9, avgHls: 3, avgIcecast: 0 });
     expect(hours[1]!.avg).toBeNull();
     expect(hours.filter((h) => h.local === "2026-10-25 02:00")).toHaveLength(2);
   });

@@ -1,11 +1,15 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import type { Logger } from "../util/logger.js";
 import { FRAME_BYTES } from "./types.js";
 
 /**
- * Owns the single, process-lifetime file descriptor for the master PCM FIFO
- * at PCM_FIFO_PATH (created by docker/entrypoint.sh via mkfifo before this
- * process starts).
+ * Owns the single, process-lifetime file descriptor for one output's PCM FIFO
+ * (PCM_HLS_FIFO_PATH or PCM_ICECAST_FIFO_PATH; created by docker/entrypoint.sh
+ * via mkfifo before this process starts, or by open() if it is missing).
+ * core/pcmFanOut.ts holds one per output and writes every mixer frame to each
+ * output that is on.
  *
  * Critically, we open it with the 'r+' (O_RDWR) flag rather than 'w' (write
  * only). A FIFO opened write-only blocks the open() call until some other
@@ -28,6 +32,12 @@ import { FRAME_BYTES } from "./types.js";
  * that would respawn ffmpeg, since nothing else ever reads this pipe. With
  * O_NONBLOCK a full pipe is just EAGAIN and the frame is dropped.
  */
+/**
+ * After drain() (an output's ffmpeg is about to start), drops are not logged for this long: a fresh ffmpeg opens the
+ * pipe and (Icecast) connects its outputs before it reads steadily, and the frames it misses then are expected.
+ */
+export const START_DROP_QUIET_MS = 5_000;
+
 export class FifoWriter {
   private fd: number | null = null;
   /** Unwritten tail of a frame that only partly fit (a non-blocking write of
@@ -36,17 +46,61 @@ export class FifoWriter {
   private pending: Buffer | null = null;
   private droppedFrames = 0;
   private lastDropLogAt = 0;
+  private quietUntil = 0;
 
   constructor(
     private readonly path: string,
     private readonly logger: Logger,
   ) {}
 
-  /** Opens the FIFO (never blocks -- see the class comment). Call once at startup. */
+  /**
+   * Opens the FIFO (never blocks -- see the class comment), creating it first if it does not exist: the dev stack's
+   * hot reload restarts this process without re-running the container command that makes the FIFOs. Call once at
+   * startup.
+   */
   open(): void {
     if (this.fd !== null) return;
+    this.ensureFifo();
     this.fd = fs.openSync(this.path, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
     this.logger.info({ path: this.path }, "opened PCM FIFO for writing");
+  }
+
+  private ensureFifo(): void {
+    try {
+      if (fs.statSync(this.path).isFIFO()) return;
+      throw new Error(`${this.path} exists and is not a FIFO`);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+    fs.mkdirSync(path.dirname(this.path), { recursive: true });
+    execFileSync("mkfifo", [this.path]);
+  }
+
+  /**
+   * Empties the pipe through this process's own read end and forgets a partly written frame, so the next reader
+   * starts on a frame boundary with current audio instead of what was left unread when the previous reader stopped.
+   * Call only while no other process reads the FIFO (before its output's ffmpeg starts). Returns the bytes dropped.
+   */
+  drain(): number {
+    if (this.fd === null) return 0;
+    this.pending = null;
+    this.quietUntil = Date.now() + START_DROP_QUIET_MS;
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    let total = 0;
+    for (;;) {
+      let read: number;
+      try {
+        read = fs.readSync(this.fd, chunk, 0, chunk.length, null);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EAGAIN") {
+          this.logger.warn({ err, path: this.path }, "PCM FIFO drain failed");
+        }
+        break;
+      }
+      if (read <= 0) break;
+      total += read;
+    }
+    return total;
   }
 
   /**
@@ -97,11 +151,12 @@ export class FifoWriter {
   }
 
   private noteDroppedFrame(): void {
-    this.droppedFrames++;
     const now = Date.now();
+    if (now < this.quietUntil) return;
+    this.droppedFrames++;
     if (now - this.lastDropLogAt >= 10_000) {
       this.logger.warn(
-        { droppedFrames: this.droppedFrames },
+        { droppedFrames: this.droppedFrames, path: this.path },
         "PCM FIFO full (encoder ffmpeg not reading -- restarting?); dropping frames",
       );
       this.lastDropLogAt = now;

@@ -1,37 +1,62 @@
 import {
   HEARTBEAT_STALE_MS,
-  streamPipelineDifferences,
+  outputPipelineDifferences,
   type HeartbeatStatus,
+  type StreamApplyState,
   type StreamApplyStatusDTO,
-  type StreamPipelineSettings,
+  type StreamOutputKey,
+  type StreamOutputsSettings,
+  type StreamPipelineSettingsByOutput,
 } from "@spectado/shared-types";
 
+type ApplyHeartbeat = {
+  status: Pick<HeartbeatStatus, "outputs" | "appliedSettingsUpdatedAt">;
+  receivedAt: number;
+} | null;
+
 /**
- * Whether the saved stream settings are what the encoder RUNS ("Apply and Restart", v0.6.0), from its latest heartbeat.
- * Compared field by field (streamPipelineDifferences), not by `updatedAt`: after an Icecast refusal the encoder runs
- * HLS from the very settings it was given, so the timestamps match while the mode differs. Only an encoder that
- * predates the `runningSettings` report falls back to mode + `appliedSettingsUpdatedAt`.
+ * Whether the saved stream settings are what the encoder RUNS ("Apply and Restart"), per output (v0.7.0), from its
+ * latest heartbeat. Compared field by field (outputPipelineDifferences), not by `updatedAt`: an output the encoder
+ * refused runs nothing while the timestamps match. Only an encoder that does not report an output's running
+ * settings (a 0.5 encoder, upgraded by upgradeLegacyHeartbeat) falls back to on/off + `appliedSettingsUpdatedAt`.
  */
 export function computeApplyStatus(
-  saved: StreamPipelineSettings & { updatedAt: string },
-  heartbeat: {
-    status: Pick<HeartbeatStatus, "outputMode" | "runningSettings" | "appliedSettingsUpdatedAt" | "outputError">;
-    receivedAt: number;
-  } | null,
+  saved: StreamOutputsSettings & { updatedAt: string },
+  heartbeat: ApplyHeartbeat,
   now: number = Date.now(),
 ): StreamApplyStatusDTO {
   if (!heartbeat || now - heartbeat.receivedAt > HEARTBEAT_STALE_MS) {
-    return { state: "encoderOffline", running: null, differences: [], outputError: null };
+    const offline = { state: "encoderOffline" as const, running: null, differences: [], error: null };
+    return { state: "encoderOffline", hls: offline, icecast: offline };
   }
-  const { status } = heartbeat;
-  const outputError = status.outputError ?? null;
-  if (status.runningSettings) {
-    const running: StreamPipelineSettings = { outputMode: status.outputMode, ...status.runningSettings };
-    const differences = streamPipelineDifferences(saved, running);
-    return { state: differences.length > 0 ? "notApplied" : "applied", running, differences, outputError };
+  const hls = outputApplyStatus("hls", saved, heartbeat.status);
+  const icecast = outputApplyStatus("icecast", saved, heartbeat.status);
+  const state: StreamApplyState = hls.state === "applied" && icecast.state === "applied" ? "applied" : "notApplied";
+  return { state, hls, icecast };
+}
+
+function outputApplyStatus<K extends StreamOutputKey>(
+  key: K,
+  saved: StreamOutputsSettings & { updatedAt: string },
+  status: NonNullable<ApplyHeartbeat>["status"],
+): {
+  state: StreamApplyState;
+  running: StreamPipelineSettingsByOutput[K] | null;
+  differences: string[];
+  error: string | null;
+} {
+  const output = status.outputs[key];
+  const wanted = saved[key] as StreamPipelineSettingsByOutput[K] & { enabled: boolean };
+  const error = output.error;
+  let running: StreamPipelineSettingsByOutput[K] | null = null;
+  let differences: string[];
+  if (output.running && !output.runningSettings) {
+    // Running, settings not reported: on/off, then the applied settings' timestamp.
+    if (!wanted.enabled) differences = ["enabled"];
+    else differences = status.appliedSettingsUpdatedAt === saved.updatedAt ? [] : ["updatedAt"];
+  } else {
+    running = output.running ? (output.runningSettings as StreamPipelineSettingsByOutput[K]) : null;
+    differences = outputPipelineDifferences(key, wanted, running);
   }
-  const differences: string[] = [];
-  if (status.outputMode !== saved.outputMode) differences.push("outputMode");
-  else if (status.appliedSettingsUpdatedAt !== saved.updatedAt) differences.push("updatedAt");
-  return { state: differences.length > 0 ? "notApplied" : "applied", running: null, differences, outputError };
+  return { state: differences.length > 0 ? "notApplied" : "applied", running, differences, error };
 }

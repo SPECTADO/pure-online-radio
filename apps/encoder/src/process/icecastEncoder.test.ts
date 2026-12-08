@@ -1,21 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { StreamSettingsDTO } from "@spectado/shared-types";
+import type { IcecastPipelineSettings } from "@spectado/shared-types";
 import { loadConfig } from "../config.js";
 import { redactArgs } from "./ffmpegProcess.js";
 import { PROGRESS_STALE_MS, ProgressTracker, buildIcecastEncoderArgs } from "./icecastEncoder.js";
 
 const config = loadConfig({ NATS_PASSWORD: "n", API_CALLBACK_TOKEN: "t" });
 const target = { host: "icecast", port: 8000, sourcePassword: "s3cret-source" };
-const settings = (codec: "MP3" | "AAC"): StreamSettingsDTO => ({
-  outputMode: "ICECAST",
-  codec,
-  lowBitrateKbps: 64,
-  highBitrateKbps: 192,
-  segmentSeconds: 4,
-  segmentCount: 8,
-  lowLatencyEnabled: false,
-  updatedAt: "2026-12-08T12:00:00.000Z",
-});
+const settings = (codec: "MP3" | "AAC"): IcecastPipelineSettings => ({ codec, lowBitrateKbps: 64, highBitrateKbps: 192 });
 
 /** The argv of one output: from its -map to (and including) its URL. */
 function outputArgs(args: string[], quality: "low" | "high"): string[] {
@@ -30,10 +21,10 @@ function option(args: string[], name: string): string | undefined {
 }
 
 describe("buildIcecastEncoderArgs", () => {
-  it("reads the master FIFO once, splits it in two and has no -re", () => {
+  it("reads the Icecast output's own FIFO once, splits it in two and has no -re", () => {
     const args = buildIcecastEncoderArgs(config, settings("MP3"), target);
     expect(args.filter((a) => a === "-i")).toHaveLength(1);
-    expect(option(args, "-i")).toBe(config.pcmFifoPath);
+    expect(option(args, "-i")).toBe(config.pcmFifoPaths.icecast);
     expect(option(args, "-filter_complex")).toBe("asplit=2[low_in][high_in]");
     expect(args).not.toContain("-re");
     expect(option(args, "-progress")).toBe("pipe:1");

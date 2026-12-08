@@ -40,7 +40,7 @@ describe("listenerStore", () => {
 
     const push = nats.handlers.get(NATS_SUBJECTS.control.listeners)!;
     push({ listeners: 5, at: "2026-12-07T12:00:10.000Z" });
-    expect(useListenerStore.getState().count).toEqual({ listeners: 5, at: "2026-12-07T12:00:10.000Z" });
+    expect(useListenerStore.getState().count).toEqual({ listeners: 5, hls: 5, icecast: 0, at: "2026-12-07T12:00:10.000Z" });
     // Older or malformed readings are ignored.
     push({ listeners: 1, at: "2026-12-07T12:00:05.000Z" });
     push({ listeners: -1, at: "2026-12-07T12:00:20.000Z" });

@@ -5,24 +5,24 @@ import {
   ListenersControlBroadcastSchema,
   NATS_SUBJECTS,
   type ListenerCountDTO,
-  type StreamOutputMode,
 } from "@spectado/shared-types";
 import { logger } from "../../logger.js";
 import { isNatsConnected, publish } from "../../nats/client.js";
 import { onIcecastPoll } from "../icecast/icecastPoller.js";
 import { setListenerCountProvider } from "../internal/historySnapshot.js";
-import { getActiveOutputMode } from "../settings/activeOutputMode.js";
+import { getActiveOutputs } from "../settings/activeOutputs.js";
 import { getLatestHeartbeat } from "../status/heartbeatCache.js";
 import { IcecastListenerSource } from "./icecastListenerSource.js";
 import { ListenerTracker, parsePlaylistHit } from "./listenerCollector.js";
-import { ListenerCounting, type SourcedMinuteSample } from "./listenerCounting.js";
+import { ListenerCounting, type RunningOutputs, type SplitMinuteSample } from "./listenerCounting.js";
 import { LogFileTailer } from "./logTailer.js";
 
 /**
- * Listener counting, the wiring (v0.5.0 brief §2, ADR-0020; v0.6.0 ADR-0023). Two sources, both always running:
- * the HLS tracker and the Icecast source (fed by the shared `/admin/stats` poll, icecast/icecastPoller.ts). The
- * ACTIVE output mode (settings/activeOutputMode.ts: a fresh encoder heartbeat, else the saved setting) picks which
- * one is published, served and written; each ListenerSample row records it in `source` (listenerCounting.ts).
+ * Listener counting, the wiring (v0.5.0 brief §2, ADR-0020; v0.6.0 ADR-0023; v0.7.0 summed count). Two sources, both
+ * always running: the HLS tracker and the Icecast source (fed by the shared `/admin/stats` poll,
+ * icecast/icecastPoller.ts). The outputs the encoder is RUNNING (a fresh heartbeat, else the saved settings,
+ * settings/activeOutputs.ts) decide what is counted: the published and served count and every ListenerSample minute
+ * are the sum of the running outputs, with the split in `hlsListeners` / `icecastListeners` (listenerCounting.ts).
  *
  * HLS: a tailer following the rolling file Caddy writes its `.m3u8` access-log lines to (a tmpfs volume shared with the webserver -- Caddy's write is a local append, so the stream
  * never depends on the api, and there is no address for Caddy to resolve, so an api recreated onto a new IP keeps
@@ -40,9 +40,9 @@ export const LISTENER_LOG_POLL_MS = 1000;
 
 let tracker = new ListenerTracker();
 let icecastSource = new IcecastListenerSource();
-let counting = new ListenerCounting({ HLS: tracker, ICECAST: icecastSource });
-/** The active mode as of the last reading; the fallback when no fresh heartbeat says otherwise. */
-let lastActiveMode: StreamOutputMode = "HLS";
+let counting = new ListenerCounting({ hls: tracker, icecast: icecastSource });
+/** The running outputs as of the last reading; the fallback when no fresh heartbeat says otherwise. */
+let lastRunning: RunningOutputs = { hls: true, icecast: false };
 let unsubscribeIcecast: (() => void) | null = null;
 let tailer: LogFileTailer | null = null;
 let pollTimer: NodeJS.Timeout | null = null;
@@ -66,48 +66,68 @@ export function ingestIcecastPoll(...args: Parameters<IcecastListenerSource["rec
   icecastSource.record(...args);
 }
 
-/** The active mode without waiting: a fresh heartbeat's mode, else the one the last reading used. */
-function activeModeNow(now: number): StreamOutputMode {
+/** The running outputs without waiting: a fresh heartbeat's, else the ones the last reading used. */
+function runningNow(now: number): RunningOutputs {
   const heartbeat = getLatestHeartbeat();
-  if (heartbeat && now - heartbeat.receivedAt <= HEARTBEAT_STALE_MS) return heartbeat.status.outputMode;
-  return lastActiveMode;
+  if (heartbeat && now - heartbeat.receivedAt <= HEARTBEAT_STALE_MS) {
+    const { hls, icecast } = heartbeat.status.outputs;
+    return { hls: hls.running, icecast: icecast.running };
+  }
+  return lastRunning;
 }
 
-/** The active source's live count, or null while it is unavailable (log file not followed / no good Icecast poll). */
+/**
+ * The live count of the running outputs, or null while one of them is unavailable (HLS: log file not followed;
+ * Icecast: no good poll) -- a partial sum would undercount. No output running is a known zero.
+ */
 function availableCount(now: number): number | null {
-  if (activeModeNow(now) === "ICECAST") return icecastSource.isAvailable(now) ? icecastSource.activeCount(now) : null;
-  return tailer?.isFollowing() ? tracker.activeCount(now) : null;
+  const running = runningNow(now);
+  if (running.hls && !tailer?.isFollowing()) return null;
+  if (running.icecast && !icecastSource.isAvailable(now)) return null;
+  return (running.hls ? tracker.activeCount(now) : 0) + (running.icecast ? icecastSource.activeCount(now) : 0);
 }
 
-/** The live count of the active source (GET /status/listeners). 0 while that source is unavailable. */
+/** The live count (GET /status/listeners): the running outputs summed, with the split. An output that is off, or
+ * whose source is unavailable, reads 0. */
 export function currentListeners(now: number = Date.now()): ListenerCountDTO {
-  const source = activeModeNow(now);
-  const listeners = source === "ICECAST" ? icecastSource.activeCount(now) : tracker.activeCount(now);
-  return { listeners, at: new Date(now).toISOString(), source };
+  const running = runningNow(now);
+  const hls = running.hls ? tracker.activeCount(now) : 0;
+  const icecast = running.icecast ? icecastSource.activeCount(now) : 0;
+  return { listeners: hls + icecast, hls, icecast, at: new Date(now).toISOString() };
 }
 
-async function persistSamples(samples: SourcedMinuteSample[]): Promise<void> {
+async function persistSamples(samples: SplitMinuteSample[]): Promise<void> {
   for (const sample of samples) {
     await prisma.listenerSample.upsert({
       where: { at: sample.at },
       create: sample,
-      update: { listeners: sample.listeners, peak: sample.peak, source: sample.source },
+      update: {
+        listeners: sample.listeners,
+        peak: sample.peak,
+        hlsListeners: sample.hlsListeners,
+        icecastListeners: sample.icecastListeners,
+      },
     });
   }
 }
 
-/** One 10-second reading: publish the active source's count, write any finished minute. Never throws. `mode`
- * defaults to the active output mode (heartbeat, else saved setting). */
-export async function listenerTick(now: number = Date.now(), mode?: StreamOutputMode): Promise<void> {
-  const active = mode ?? (await getActiveOutputMode());
-  lastActiveMode = active;
+function outputsRunning(active: { hls: unknown; icecast: unknown }): RunningOutputs {
+  return { hls: active.hls !== null, icecast: active.icecast !== null };
+}
+
+/** One 10-second reading: publish the summed count, write any finished minute. Never throws. `running` defaults to
+ * the outputs the encoder runs (heartbeat, else saved settings). */
+export async function listenerTick(now: number = Date.now(), running?: RunningOutputs): Promise<void> {
+  const active = running ?? outputsRunning(await getActiveOutputs(now));
+  lastRunning = active;
   const reading = counting.tick(now, active);
   if (isNatsConnected()) {
     try {
       publish(NATS_SUBJECTS.control.listeners, ListenersControlBroadcastSchema, {
         listeners: reading.listeners,
+        hls: reading.hls,
+        icecast: reading.icecast,
         at: reading.at.toISOString(),
-        source: reading.source,
       });
     } catch (err) {
       logger.warn({ err }, "[listeners] failed to publish the listener count");
@@ -123,7 +143,7 @@ export async function listenerTick(now: number = Date.now(), mode?: StreamOutput
 /** Starts following the playlist log file, takes the Icecast poller's results (the poller itself is started in
  * index.ts) and the 10-second readings (aligned to :00/:10/...). Call once at bootstrap; resolves after the first
  * log poll. A missing file (webserver not up yet, volume not mounted) is retried every poll and leaves
- * listenersAtStart null meanwhile in HLS mode, never fatal; in Icecast mode a failed `/admin/stats` poll does the
+ * listenersAtStart null meanwhile while HLS runs, never fatal; while Icecast runs a failed `/admin/stats` poll does the
  * same. */
 export async function startListenerCollector(
   path: string = LISTENER_LOG_FILE,
@@ -198,6 +218,6 @@ export function stopListenerCollector(): void {
 export function resetListenerState(newTracker: ListenerTracker = new ListenerTracker()): void {
   tracker = newTracker;
   icecastSource = new IcecastListenerSource();
-  counting = new ListenerCounting({ HLS: tracker, ICECAST: icecastSource });
-  lastActiveMode = "HLS";
+  counting = new ListenerCounting({ hls: tracker, icecast: icecastSource });
+  lastRunning = { hls: true, icecast: false };
 }

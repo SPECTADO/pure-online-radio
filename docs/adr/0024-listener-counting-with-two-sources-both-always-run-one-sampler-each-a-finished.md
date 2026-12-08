@@ -11,6 +11,8 @@ anchors: [apps/api/src/modules/listeners/listenerCounting.ts, apps/api/src/modul
 ---
 # Listener counting with two sources: both always run, one sampler each; a finished minute is taken whole from the source active at its last reading
 
+> **Update, 2026-12-08 (v0.7.0):** the rule that a finished minute is taken whole from the source active at its last reading, and the `ListenerSample.source` tag, are superseded by [ADR-0027](0027-v0-7-0-listener-count-is-the-sum-of-the-running-outputs-with-the-per-output-split.md). Both sources still run all the time with one sampler each.
+
 ## Context
 Listeners can be counted from two sources. The HLS log tracker reports distinct listeners in a 60 s window, while Icecast reports open connections with both mounts summed. Both run in both modes. The Icecast figure comes from one shared 10 s `/admin/stats` poll, which System Status also uses (25 s cache, single-flight). Mixing the two definitions in one minute or one peak would make the numbers inconsistent, and a mid-minute mode switch would combine values from different sources.
 

@@ -2,19 +2,18 @@ import {
   ICECAST_MOUNTS,
   type IcecastQuality,
   type NowPlayingDTO,
-  type StreamOutputMode,
 } from "@spectado/shared-types";
 import { config } from "../../config/env.js";
 import { logger } from "../../logger.js";
 import { getNowPlaying } from "../nowPlaying/nowPlayingCache.js";
-import { getActiveOutputMode } from "../settings/activeOutputMode.js";
+import { getActiveOutputs } from "../settings/activeOutputs.js";
 import { ensureStationSettings } from "../settings/stationSettings.js";
 import type { IcecastPoll } from "./icecastClient.js";
 import { pushIcecastTitle, songTextFor, titleMatches, type MetadataPushResult } from "./icecastMetadata.js";
 import { onIcecastPoll } from "./icecastPoller.js";
 
 /**
- * Keeps both Icecast mounts' track titles in step with now-playing (v0.6.0, README "Track titles in Icecast mode").
+ * Keeps both Icecast mounts' track titles in step with now-playing (v0.6.0, README "Track titles").
  * Two triggers, one rule ("a mount should carry the text for the item on air"):
  * - a now-playing status from the encoder: push the new text to both mounts (`onNowPlaying`, called by the NATS
  *   subscriber after it cached the status);
@@ -29,7 +28,8 @@ import { onIcecastPoll } from "./icecastPoller.js";
  * out right after it, and the wanted text is only trusted for WANTED_TEXT_MAX_AGE_MS before the poll works it out
  * again (which also picks up a renamed station while a jingle or silence is on air).
  *
- * Only while the ACTIVE output mode is Icecast and the admin password is configured; in HLS mode nothing is called.
+ * Only while the encoder RUNS the Icecast output (v0.7.0: with or without HLS) and the admin password is configured;
+ * with the Icecast output off nothing is called.
  * Failures are logged (short reason, no password, rate-limited), never thrown and never retried on a timer: the
  * next now-playing change or the next poll is the retry, so a broken Icecast costs at most one request per mount per
  * poll. Everything runs fire-and-forget off the NATS handler and the poller, so it can never hold up playback or
@@ -47,7 +47,8 @@ const QUALITIES = Object.keys(ICECAST_MOUNTS) as IcecastQuality[];
 
 export interface TitleSyncDeps {
   push(quality: IcecastQuality, song: string): Promise<MetadataPushResult>;
-  activeMode(): Promise<StreamOutputMode>;
+  /** Whether the encoder runs the Icecast output now (whatever HLS does). */
+  icecastRunning(): Promise<boolean>;
   /** The cached now-playing, or null when nothing is cached. */
   nowPlaying(): Promise<Pick<NowPlayingDTO, "type" | "title" | "artist"> | null>;
   /** The station name; throws when it cannot be read (no title is invented then). */
@@ -100,7 +101,7 @@ export class IcecastTitleSync {
     this.wanted = null;
     try {
       if (!(await this.shouldRun())) {
-        // Not our turn (HLS mode): what was pushed earlier is no longer known to be on the mounts.
+        // Not our turn (the Icecast output is off): what was pushed earlier is no longer known to be on the mounts.
         for (const q of QUALITIES) this.mounts[q].pushedText = null;
         return;
       }
@@ -147,7 +148,7 @@ export class IcecastTitleSync {
   }
 
   private async shouldRun(): Promise<boolean> {
-    return this.deps.configured() && (await this.deps.activeMode()) === "ICECAST";
+    return this.deps.configured() && (await this.deps.icecastRunning());
   }
 
   private async pushTo(quality: IcecastQuality, text: string): Promise<void> {
@@ -171,7 +172,7 @@ export class IcecastTitleSync {
       // Forget what was pushed: whatever the mount shows now, the next poll should compare against the real stats.
       mount.pushedText = null;
       if (result.noSource) {
-        // The source is reconnecting (or the encoder has just left Icecast mode): the next poll sees the mount
+        // The source is reconnecting (or the encoder has just stopped the Icecast output): the next poll sees the mount
         // again and pushes then. Not worth a warning.
         this.deps.log.debug({ mount: ICECAST_MOUNTS[quality], error: result.error }, "[icecast] title not set, mount has no source");
         return;
@@ -194,7 +195,7 @@ export class IcecastTitleSync {
 
 const sync = new IcecastTitleSync({
   push: (quality, song) => pushIcecastTitle(quality, song),
-  activeMode: getActiveOutputMode,
+  icecastRunning: async () => (await getActiveOutputs()).icecast !== null,
   nowPlaying: getNowPlaying,
   stationName: async () => (await ensureStationSettings()).name,
   configured: () => Boolean(config.icecast.adminPassword),

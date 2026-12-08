@@ -14,6 +14,7 @@ import {
   OutputReloadCommandSchema,
   CommandAckStatusSchema,
   type CommandAckStatus,
+  type OutputReloadResults,
 } from "@spectado/shared-types";
 import type { z } from "zod";
 import type { NatsClient } from "./natsClient.js";
@@ -21,7 +22,7 @@ import type { QueueController } from "../controllers/queueController.js";
 import type { JingleController } from "../controllers/jingleController.js";
 import type { RelayController } from "../controllers/relayController.js";
 import type { LiveMicController } from "../controllers/liveMicController.js";
-import type { OutputReloader } from "../process/outputReloader.js";
+import { reloadFailureMessage, type OutputReloader } from "../process/outputReloader.js";
 import type { Logger } from "../util/logger.js";
 
 interface CommandEntry {
@@ -53,7 +54,10 @@ export interface CommandControllers {
   jingleController: JingleController;
   relayController: RelayController;
   liveMicController: LiveMicController;
-  /** "Apply and Restart": swaps the output pipeline; rejects with the reason the new output is not (healthily) running. */
+  /**
+   * "Apply and Restart": starts, stops or restarts the outputs that differ from the saved settings and resolves with
+   * each output's outcome (the ack's `outputs`); rejects only when the settings could not be read.
+   */
   outputReloader: Pick<OutputReloader, "reload">;
 }
 
@@ -109,21 +113,29 @@ export async function handleCommand(
   logger.info({ subject, command: entry.name, commandId, payload: redactCommandPayload(parsed.data) }, `received cmd ${entry.name}`);
 
   let error: string | null = null;
+  let outputs: OutputReloadResults | undefined;
   try {
-    await dispatch(subject, parsed.data, controllers);
+    const result = await dispatch(subject, parsed.data, controllers);
+    if (result) {
+      // output.reload: ok only when every output reached its saved state; the ack carries each output's outcome.
+      outputs = result;
+      error = reloadFailureMessage(result);
+      if (error) logger.error({ subject, command: entry.name, commandId, outputs }, "output reload did not fully apply");
+    }
   } catch (err) {
     error = err instanceof Error ? err.message : String(err);
     logger.error({ err, subject, command: entry.name, commandId }, "command handler threw");
   }
 
   try {
-    publishAck(natsClient, logger, { commandId, ok: error === null, error });
+    publishAck(natsClient, logger, { commandId, ok: error === null, error, ...(outputs ? { outputs } : {}) });
   } catch (err) {
     logger.error({ err, subject, commandId }, "failed to publish command ack");
   }
 }
 
-async function dispatch(subject: string, data: unknown, controllers: CommandControllers): Promise<void> {
+/** Runs one command. Resolves with the per-output outcome for `output.reload`, with nothing for every other command. */
+async function dispatch(subject: string, data: unknown, controllers: CommandControllers): Promise<OutputReloadResults | void> {
   switch (subject) {
     case NATS_SUBJECTS.cmd.advance:
       await controllers.queueController.handleAdvance(data as z.infer<typeof AdvanceCommandSchema>);
@@ -156,8 +168,7 @@ async function dispatch(subject: string, data: unknown, controllers: CommandCont
       controllers.liveMicController.handleSetMusicVolume(data as z.infer<typeof LiveMusicVolumeCommandSchema>);
       return;
     case NATS_SUBJECTS.cmd.outputReload:
-      await controllers.outputReloader.reload();
-      return;
+      return controllers.outputReloader.reload();
     default:
       return;
   }

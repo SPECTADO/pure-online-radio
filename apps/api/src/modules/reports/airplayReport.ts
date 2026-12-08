@@ -50,6 +50,8 @@ export interface SampleInput {
   at: Date;
   listeners: number;
   peak: number;
+  hlsListeners: number;
+  icecastListeners: number;
 }
 
 const MINUTE_MS = 60_000;
@@ -114,14 +116,22 @@ function windowEnd(e: HistoryEntryInput, nowMs: number): number {
 /**
  * Listener stats over [startMs, endMs) from minute samples sorted by `at`. Every sample whose minute
  * [at, at+60 s) overlaps the window counts: `avg` is the overlap-weighted mean of the samples' distinct
- * listeners, `peak` the highest minute peak. A zero-length window uses the sample containing its start.
+ * listeners (`avgHls` / `avgIcecast` the same mean of each output's share, adding up to `avg`), `peak` the highest
+ * minute peak. A zero-length window uses the sample containing its start.
  * Binary search to the first overlapping minute, then a short scan -- O(log n + minutes played).
  */
+export interface WindowStats {
+  avg: number | null;
+  peak: number | null;
+  avgHls: number | null;
+  avgIcecast: number | null;
+}
+
 export function windowStats(
-  samples: readonly { atMs: number; listeners: number; peak: number }[],
+  samples: readonly { atMs: number; listeners: number; peak: number; hls: number; icecast: number }[],
   startMs: number,
   endMs: number,
-): { avg: number | null; peak: number | null } {
+): WindowStats {
   const end = Math.max(endMs, startMs + 1);
   let lo = 0;
   let hi = samples.length;
@@ -131,6 +141,8 @@ export function windowStats(
     else lo = mid + 1;
   }
   let weighted = 0;
+  let weightedHls = 0;
+  let weightedIcecast = 0;
   let weight = 0;
   let peak: number | null = null;
   for (let i = lo; i < samples.length && samples[i]!.atMs < end; i++) {
@@ -138,15 +150,22 @@ export function windowStats(
     const w = Math.min(s.atMs + MINUTE_MS, end) - Math.max(s.atMs, startMs);
     if (w <= 0) continue;
     weighted += s.listeners * w;
+    weightedHls += s.hls * w;
+    weightedIcecast += s.icecast * w;
     weight += w;
     peak = peak === null ? s.peak : Math.max(peak, s.peak);
   }
-  return { avg: weight > 0 ? round2(weighted / weight) : null, peak };
+  return {
+    avg: weight > 0 ? round2(weighted / weight) : null,
+    peak,
+    avgHls: weight > 0 ? round2(weightedHls / weight) : null,
+    avgIcecast: weight > 0 ? round2(weightedIcecast / weight) : null,
+  };
 }
 
 export function prepareSamples(samples: readonly SampleInput[]) {
   return samples
-    .map((s) => ({ atMs: s.at.getTime(), listeners: s.listeners, peak: s.peak }))
+    .map((s) => ({ atMs: s.at.getTime(), listeners: s.listeners, peak: s.peak, hls: s.hlsListeners, icecast: s.icecastListeners }))
     .sort((a, b) => a.atMs - b.atMs);
 }
 
@@ -175,6 +194,8 @@ export function buildPlayRows(
         listenersAtStart: e.listenersAtStart,
         avgListeners: stats.avg,
         peakListeners: stats.peak,
+        avgHlsListeners: stats.avgHls,
+        avgIcecastListeners: stats.avgIcecast,
         itemDeleted: isDeleted(e),
       };
     });
@@ -263,7 +284,7 @@ export function buildListenerHours(
   timeZone: string,
 ): ListenerHourDTO[] {
   const clock = new LocalClock(timeZone);
-  const buckets = new Map<number, { sum: number; n: number; max: number }>();
+  const buckets = new Map<number, { sum: number; hls: number; icecast: number; n: number; max: number }>();
   for (const s of samples) {
     const t = s.at.getTime();
     if (t < from.getTime() || t >= to.getTime()) continue;
@@ -271,10 +292,12 @@ export function buildListenerHours(
     const b = buckets.get(key);
     if (b) {
       b.sum += s.listeners;
+      b.hls += s.hlsListeners;
+      b.icecast += s.icecastListeners;
       b.n++;
       b.max = Math.max(b.max, s.peak);
     } else {
-      buckets.set(key, { sum: s.listeners, n: 1, max: s.peak });
+      buckets.set(key, { sum: s.listeners, hls: s.hlsListeners, icecast: s.icecastListeners, n: 1, max: s.peak });
     }
   }
   const hours: ListenerHourDTO[] = [];
@@ -286,6 +309,8 @@ export function buildListenerHours(
       local: clock.hourLabel(h),
       avg: b ? round2(b.sum / b.n) : null,
       max: b ? b.max : null,
+      avgHls: b ? round2(b.hls / b.n) : null,
+      avgIcecast: b ? round2(b.icecast / b.n) : null,
     });
     const next = clock.localHourStart(h + HOUR_MS);
     h = next > h ? next : h + HOUR_MS;

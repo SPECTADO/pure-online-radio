@@ -73,6 +73,8 @@ function ReportTable({ report }: { report: AirplayReportDTO }) {
           num(r.listenersAtStart),
           num(r.avgListeners),
           num(r.peakListeners),
+          num(r.avgHlsListeners),
+          num(r.avgIcecastListeners),
         ])
       : report.rows.slice(0, TABLE_ROW_LIMIT).map((r) => [
           r.title,

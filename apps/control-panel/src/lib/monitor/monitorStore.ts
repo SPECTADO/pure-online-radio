@@ -14,7 +14,13 @@ import { showToast } from "../toastStore";
 import { CLOCK_SYNC_INTERVAL_MS, measureOffset } from "./clockSync";
 import { HlsLivePlayer, preloadHls } from "./hlsLivePlayer";
 import { IcecastLivePlayer } from "./icecastLivePlayer";
-import { cachedMonitorStream, loadMonitorStream, sameMonitorStream, type MonitorStreamChoice } from "./monitorStream";
+import {
+  MONITOR_NO_OUTPUT_MESSAGE,
+  cachedMonitorStream,
+  loadMonitorStream,
+  sameMonitorStream,
+  type MonitorStreamChoice,
+} from "./monitorStream";
 import { micMonitorAdapter, type MicMonitorStatus } from "./micMonitorAdapter";
 import { isNewerState } from "./mixModel";
 import { RealtimeEngine } from "./realtimeEngine";
@@ -22,7 +28,8 @@ import { RealtimeEngine } from "./realtimeEngine";
 /**
  * The header Monitor: one control, three modes, so the two playback engines can never run together.
  *  - stream: the real public output (what listeners hear, a few seconds behind) -- hlsLivePlayer.ts, or
- *    icecastLivePlayer.ts while the station's output is Icecast (chosen by GET /public/stream, monitorStream.ts).
+ *    icecastLivePlayer.ts while only Icecast runs (chosen by GET /public/stream, monitorStream.ts); with no output
+ *    running it shows "no output" and keeps looking, so sound starts by itself when an output is switched on.
  *  - realtime: an approximate browser-side re-creation of the encoder's mix -- realtimeEngine.ts.
  * Plus "Hear my mic", which goes through micMonitorAdapter.ts (the live-mic audio engine) and works in any mode.
  *
@@ -120,7 +127,7 @@ export function monitorModeNeedsHeadphones(mode: MonitorMode, thisTabOnAir: bool
 
 const LATENCY_POLL_MS = 2_000;
 /** Stream mode re-reads the station's output this often, so an operator's HLS <-> Icecast switch is followed. */
-const STREAM_CHOICE_POLL_MS = 30_000;
+const STREAM_CHOICE_POLL_MS = 15_000;
 
 // --- Running engines (module-level: at most one of the two exists) ---------------------------------------------
 
@@ -195,6 +202,12 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => {
   }
 
   function startStreamPlayer(choice: MonitorStreamChoice): void {
+    if (choice.kind === "none") {
+      // Nothing to play: the choice poll (followOutput) moves on as soon as an output runs.
+      streamChoice = choice;
+      set({ status: "waiting", message: MONITOR_NO_OUTPUT_MESSAGE, streamLatencySec: null });
+      return;
+    }
     const callbacks = {
       onStatus: (status: MonitorStatus, message: string | null) => {
         if (streamPlayer !== player) return;
@@ -236,7 +249,7 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => {
       followOutput();
     } else
       void loadMonitorStream().then((choice) => {
-        if (generation === streamGeneration && !streamPlayer) startStreamPlayer(choice);
+        if (generation === streamGeneration && !streamPlayer && !streamChoice) startStreamPlayer(choice);
       });
     streamChoiceTimer = setInterval(followOutput, STREAM_CHOICE_POLL_MS);
   }

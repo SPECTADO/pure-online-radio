@@ -3,15 +3,16 @@ import {
   ICECAST_CONTENT_TYPES,
   ICECAST_PUBLIC_PATHS,
   StreamCodecSchema,
+  StreamOutputSchema,
+  type IcecastPipelineSettings,
   type IcecastQuality,
-  type StreamCodec,
-  type StreamOutputMode,
+  type StreamOutput,
 } from "./stream-settings.js";
 
 /** The HLS output's public entry point (a multivariant playlist; the player's hls.js picks low/high itself). */
 export const HLS_PUBLIC_PATH = "/master.m3u8";
 
-/** How long `GET /public/stream` may be cached: short, so a mode switch reaches players within their ~30 s poll. */
+/** How long `GET /public/stream` may be cached: short, so an output switched on or off reaches players within their ~30 s poll. */
 export const PUBLIC_STREAM_MAX_AGE_SEC = 10;
 
 /** One Icecast mount as listeners reach it. */
@@ -26,21 +27,40 @@ export const PublicIcecastVariantSchema = z.object({
 });
 export type PublicIcecastVariantDTO = z.infer<typeof PublicIcecastVariantSchema>;
 
+/** The HLS output as listeners reach it. */
+export const PublicHlsSchema = z.object({ url: z.string(), absoluteUrl: z.string() });
+export type PublicHlsDTO = z.infer<typeof PublicHlsSchema>;
+
+/** The Icecast output as listeners reach it: its two mounts. */
+export const PublicIcecastSchema = z.object({ low: PublicIcecastVariantSchema, high: PublicIcecastVariantSchema });
+export type PublicIcecastDTO = z.infer<typeof PublicIcecastSchema>;
+
 /**
- * `GET /public/stream` (v0.6.0): what listeners should open right now -- the ACTIVE output (what the encoder runs),
- * not the saved setting. Read by the public player (to pick its engine) and by the panel's Stream Monitor.
+ * `GET /public/stream` (v0.7.0): what listeners can open right now -- every RUNNING output (what the encoder runs,
+ * not the saved settings), and `preferred`: `HLS` when it runs, else `ICECAST`, else `null` (no output: the station
+ * is not broadcasting). Read by the public player (to pick its engine) and by the panel's Stream Monitor.
+ * A 0.6 answer (`{ mode, hls }` or `{ mode, icecast }`) is upgraded to the same shape with `preferred` = its mode.
  */
-export const PublicStreamSchema = z.discriminatedUnion("mode", [
+export const PublicStreamSchema = z.preprocess(
+  (value) => {
+    if (typeof value !== "object" || value === null || "preferred" in value || !("mode" in value)) return value;
+    const { mode, ...rest } = value as Record<string, unknown>;
+    return { ...rest, preferred: mode };
+  },
   z.object({
-    mode: z.literal("HLS"),
-    hls: z.object({ url: z.string(), absoluteUrl: z.string() }),
+    hls: PublicHlsSchema.optional(),
+    icecast: PublicIcecastSchema.optional(),
+    preferred: StreamOutputSchema.nullable(),
   }),
-  z.object({
-    mode: z.literal("ICECAST"),
-    icecast: z.object({ low: PublicIcecastVariantSchema, high: PublicIcecastVariantSchema }),
-  }),
-]);
+);
 export type PublicStreamDTO = z.infer<typeof PublicStreamSchema>;
+
+/** The output a listener should open when several run: HLS first, then Icecast, else none. */
+export function preferredOutput(running: { hls: boolean; icecast: boolean }): StreamOutput | null {
+  if (running.hls) return "HLS";
+  if (running.icecast) return "ICECAST";
+  return null;
+}
 
 /** `base` + `path`, tolerating a trailing slash on the base (PUBLIC_BASE_URL is operator-typed). */
 export function toAbsoluteUrl(base: string, path: string): string {
@@ -57,26 +77,30 @@ export function liveEdgeUrl(url: string, now: number = Date.now()): string {
 }
 
 /**
- * The listener addresses of an output mode. Pure, shared by the api (`GET /public/stream`, from the active mode) and
- * the panel's Stream Settings "Listener URLs" card (from the saved mode), so the two can never disagree.
+ * The listener addresses of the given outputs (`hls`: whether it is included; `icecast`: its codec and bitrates, or
+ * null when not included). Pure, shared by the api (`GET /public/stream`, from the RUNNING outputs) and the panel's
+ * Stream Settings "Listener URLs" card (from the ENABLED outputs), so the two can never disagree.
  */
 export function buildPublicStream(
-  mode: StreamOutputMode,
-  settings: { codec: StreamCodec; lowBitrateKbps: number; highBitrateKbps: number },
+  outputs: { hls: boolean; icecast: IcecastPipelineSettings | null },
   publicBaseUrl: string,
 ): PublicStreamDTO {
-  if (mode === "HLS") {
-    return { mode, hls: { url: HLS_PUBLIC_PATH, absoluteUrl: toAbsoluteUrl(publicBaseUrl, HLS_PUBLIC_PATH) } };
-  }
-  const variant = (quality: IcecastQuality, bitrateKbps: number): PublicIcecastVariantDTO => ({
-    url: ICECAST_PUBLIC_PATHS[quality],
-    absoluteUrl: toAbsoluteUrl(publicBaseUrl, ICECAST_PUBLIC_PATHS[quality]),
-    codec: settings.codec,
-    contentType: ICECAST_CONTENT_TYPES[settings.codec],
-    bitrateKbps,
-  });
-  return {
-    mode,
-    icecast: { low: variant("low", settings.lowBitrateKbps), high: variant("high", settings.highBitrateKbps) },
+  const stream: PublicStreamDTO = {
+    preferred: preferredOutput({ hls: outputs.hls, icecast: outputs.icecast !== null }),
   };
+  if (outputs.hls) {
+    stream.hls = { url: HLS_PUBLIC_PATH, absoluteUrl: toAbsoluteUrl(publicBaseUrl, HLS_PUBLIC_PATH) };
+  }
+  const icecast = outputs.icecast;
+  if (icecast) {
+    const variant = (quality: IcecastQuality, bitrateKbps: number): PublicIcecastVariantDTO => ({
+      url: ICECAST_PUBLIC_PATHS[quality],
+      absoluteUrl: toAbsoluteUrl(publicBaseUrl, ICECAST_PUBLIC_PATHS[quality]),
+      codec: icecast.codec,
+      contentType: ICECAST_CONTENT_TYPES[icecast.codec],
+      bitrateKbps,
+    });
+    stream.icecast = { low: variant("low", icecast.lowBitrateKbps), high: variant("high", icecast.highBitrateKbps) };
+  }
+  return stream;
 }
