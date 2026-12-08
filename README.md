@@ -1197,7 +1197,8 @@ Admin and Station manager templates) on the page and on all three api routes. De
 - **Month and time zone.** A month runs from local midnight on the 1st to local midnight on the 1st of the next
   month in the **station time zone** (Settings → Station Settings → Display, `StationSettings.timeZone`), DST
   included. A play belongs to the month it *started* in. Dates and times in the report are station-local. The page
-  defaults to the previous month.
+  picks the month with two selects (year — the current one and the nine before it — and month) and defaults to the
+  previous month.
 - **Kinds.** Checkboxes filter by kind (songs, jingles, ads, voice tracks, podcasts, external streams, live mic);
   the default is songs only.
 - **Rights columns.** Title, artist, album, composer, lyricist, publisher and ISRC come from the snapshot taken

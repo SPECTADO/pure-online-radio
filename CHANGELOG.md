@@ -7,6 +7,14 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-08
+
+### Changed
+
+- **Reports: year and month selects.** The month is picked with two select boxes (year, month) instead of the
+  browser's month input.
+- **Reports: Summary is the default view.** The page opens on the per-song summary; Plays is one click away.
+
 ## [0.5.2] - 2026-12-08
 
 ### Added
@@ -291,7 +299,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.4.1...v0.5.0

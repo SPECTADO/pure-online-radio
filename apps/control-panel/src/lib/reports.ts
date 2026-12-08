@@ -9,6 +9,20 @@ export function previousMonth(now: Date = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
+/** Month select options: value "01".."12", English month name as the label. */
+export const MONTH_OPTIONS: ReadonlyArray<{ value: string; label: string }> = Array.from({ length: 12 }, (_, i) => ({
+  value: String(i + 1).padStart(2, "0"),
+  label: new Date(2000, i, 1).toLocaleString("en", { month: "long" }),
+}));
+
+/** Year select options, newest first: the current year and the 9 before it, plus `selectedYear` if it falls outside. */
+export function reportYearOptions(selectedYear: number, now: Date = new Date()): number[] {
+  const current = now.getFullYear();
+  const years = Array.from({ length: 10 }, (_, i) => current - i);
+  if (!years.includes(selectedYear)) years.push(selectedYear);
+  return years.sort((a, b) => b - a);
+}
+
 /** Kind checkboxes, in display order. */
 export const REPORT_KIND_OPTIONS: ReadonlyArray<{ kind: PlaybackMediaKind; label: string }> = [
   { kind: "SONG", label: "Songs" },

@@ -1,5 +1,5 @@
 // Reports page (v0.5.0, ADR-0021): gating (nav entry + route guard) and the defaults -- previous month,
-// Songs only, plays view -- rendered with react-dom/server; query data is pre-seeded, nothing is fetched.
+// Songs only, summary view (0.5.3), year + month selects -- rendered with react-dom/server; query data is pre-seeded, nothing is fetched.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("zustand", async () => {
@@ -17,7 +17,7 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AirplayReportDTO, AuthUserDTO, ListenersReportDTO, Permission } from "@spectado/shared-types";
 import { useAuthStore } from "../lib/authStore";
-import { airplayQuery, previousMonth } from "../lib/reports";
+import { airplayQuery, MONTH_OPTIONS, previousMonth, reportYearOptions } from "../lib/reports";
 import { RequirePermission } from "../components/RequirePermission";
 import { visibleNav } from "../components/NavSidebar";
 import { ReportsPage } from "./ReportsPage";
@@ -68,6 +68,31 @@ function render(month: string): string {
     ],
   };
   client.setQueryData(["reports", "airplay", month, ["SONG"], "plays"], report);
+  const summary: AirplayReportDTO = {
+    ...report,
+    view: "summary",
+    rows: [
+      {
+        key: "song:s1",
+        mediaKind: "SONG",
+        title: "Song One",
+        artist: "Artist",
+        album: null,
+        composer: "Composer X",
+        lyricist: null,
+        publisher: "Pub Y",
+        isrc: "CZ0000000001",
+        year: 2001,
+        plays: 1,
+        totalDurationMs: 180_000,
+        listenersAtStartSum: 3,
+        avgListenersPerPlay: 3,
+        peakListeners: 4,
+        itemDeleted: false,
+      },
+    ],
+  };
+  client.setQueryData(["reports", "airplay", month, ["SONG"], "summary"], summary);
   const listeners: ListenersReportDTO = { month, timeZone: "Europe/Prague", from: report.from, to: report.to, hours: [] };
   client.setQueryData(["reports", "listeners", month], listeners);
   return renderToStaticMarkup(
@@ -88,15 +113,26 @@ describe("Reports page", () => {
     expect(airplayQuery("2026-11", ["SONG", "AD"], "summary")).toBe("month=2026-11&kinds=SONG%2CAD&view=summary");
   });
 
-  it("with reports.view: defaults to the previous month, Songs only, plays view, rights columns shown", () => {
+  it("year and month options", () => {
+    expect(MONTH_OPTIONS.map((m) => m.value)).toEqual(["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]);
+    expect(MONTH_OPTIONS[0]!.label).toBe("January");
+    const now = new Date(2026, 11, 7);
+    expect(reportYearOptions(2026, now)).toEqual([2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017]);
+    expect(reportYearOptions(2010, now).at(-1)).toBe(2010);
+  });
+
+  it("with reports.view: defaults to the previous month, Songs only, summary view, rights columns shown", () => {
     vi.useFakeTimers({ now: new Date(2026, 11, 7, 12), toFake: ["Date"] });
     signIn(["reports.view"]);
     const html = render("2026-11");
-    expect(html).toContain('value="2026-11"');
+    expect(html).toMatch(/<option value="2026" selected="">2026<\/option>/);
+    expect(html).toMatch(/<option value="11" selected="">November<\/option>/);
+    expect(html).not.toContain('type="month"');
     expect(html).toMatch(/<input type="checkbox" checked=""\/>Songs/);
     expect(html).toMatch(/<input type="checkbox"\/>Jingles/);
-    expect(html).toMatch(/aria-pressed="true"[^>]*>Plays/);
-    for (const col of ["Composer", "Lyricist", "Publisher", "ISRC", "Listeners at start", "Peak listeners"]) {
+    expect(html).toMatch(/aria-pressed="true"[^>]*>Summary/);
+    expect(html).toMatch(/aria-pressed="false"[^>]*>Plays/);
+    for (const col of ["Composer", "Lyricist", "Publisher", "ISRC", "Plays", "Total duration", "Peak listeners"]) {
       expect(html).toContain(col);
     }
     expect(html).toContain("Composer X");

@@ -10,7 +10,15 @@ import {
   type PlaybackMediaKind,
 } from "@spectado/shared-types";
 import { apiClient } from "../lib/apiClient";
-import { airplayQuery, downloadApiFile, formatLongDuration, previousMonth, REPORT_KIND_OPTIONS } from "../lib/reports";
+import {
+  airplayQuery,
+  downloadApiFile,
+  formatLongDuration,
+  MONTH_OPTIONS,
+  previousMonth,
+  REPORT_KIND_OPTIONS,
+  reportYearOptions,
+} from "../lib/reports";
 import { showToast } from "../lib/toastStore";
 import { rowActionButton } from "../lib/buttonStyles";
 import { ListenersChart } from "../components/ListenersChart";
@@ -122,9 +130,10 @@ function ReportTable({ report }: { report: AirplayReportDTO }) {
 export function ReportsPage() {
   const [month, setMonth] = useState(() => previousMonth());
   const [kinds, setKinds] = useState<PlaybackMediaKind[]>([...DEFAULT_REPORT_KINDS]);
-  const [view, setView] = useState<AirplayView>("plays");
+  const [view, setView] = useState<AirplayView>("summary");
   const [downloading, setDownloading] = useState(false);
 
+  const [selectedYear, selectedMonth] = month.split("-") as [string, string];
   const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month);
   const query = airplayQuery(month, kinds, view);
   const report = useQuery({
@@ -176,16 +185,35 @@ export function ReportsPage() {
       </p>
 
       <div className="flex flex-wrap items-end gap-4">
-        <label className="flex flex-col gap-1 text-xs font-medium text-slate-600">
-          Month
-          <input
-            type="month"
-            value={month}
-            onChange={(e) => setMonth(e.target.value)}
-            className={inputClass}
-            aria-label="Report month"
-          />
-        </label>
+        <div className="flex flex-col gap-1">
+          <span className="text-xs font-medium text-slate-600">Month</span>
+          <div className="flex gap-2">
+            <select
+              value={selectedYear}
+              onChange={(e) => setMonth(`${e.target.value}-${selectedMonth}`)}
+              className={inputClass}
+              aria-label="Report year"
+            >
+              {reportYearOptions(Number(selectedYear)).map((y) => (
+                <option key={y} value={String(y)}>
+                  {y}
+                </option>
+              ))}
+            </select>
+            <select
+              value={selectedMonth}
+              onChange={(e) => setMonth(`${selectedYear}-${e.target.value}`)}
+              className={inputClass}
+              aria-label="Report month"
+            >
+              {MONTH_OPTIONS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
         <fieldset className="flex flex-col gap-1">
           <legend className="text-xs font-medium text-slate-600">Kinds</legend>
           <div className="flex flex-wrap gap-3 pt-1">
