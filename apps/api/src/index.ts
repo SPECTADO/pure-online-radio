@@ -6,6 +6,8 @@ import { logger } from "./logger.js";
 import { connectNats, disconnectNats } from "./nats/client.js";
 import { startEncoderStatusSubscriber } from "./nats/subscriber.js";
 import { startSongMetadataBackfill } from "./modules/library/songMetadataBackfill.js";
+import { startIcecastPoller, stopIcecastPoller } from "./modules/icecast/icecastPoller.js";
+import { startIcecastTitleSync, stopIcecastTitleSync } from "./modules/icecast/icecastTitleSync.js";
 import { startListenerCollector, stopListenerCollector } from "./modules/listeners/listenerService.js";
 import { startLiveMicRevocationGuard } from "./modules/users/liveMicRevocation.js";
 import { redis } from "./redis/client.js";
@@ -21,8 +23,15 @@ async function main(): Promise<void> {
   startEncoderStatusSubscriber();
   const schedulerTimer = startScheduler();
   const presenceTimer = startPresenceSweeper();
-  // Caddy's .m3u8 access log (a rolling file on the shared listener_log volume) -> live listener count, minute samples, listenersAtStart (ADR-0020).
+  // Listener counts from the active output's source: Caddy's .m3u8 access log (HLS, a rolling file on the shared
+  // listener_log volume, ADR-0020) or Icecast's /admin/stats (ADR-0023); also live count, minute samples, listenersAtStart.
   void startListenerCollector();
+  // One /admin/stats poll every 10 s, shared by the Icecast listener source and System Status (no requests when
+  // Icecast is not configured).
+  startIcecastPoller();
+  // Icecast mode: a connected mount whose track title is missing or stale (a source reconnect clears it) gets it again
+  // from the same poll. Now-playing changes push the title from the NATS subscriber.
+  startIcecastTitleSync();
   // One-shot, fire-and-forget: fills rights metadata (v0.5.0) on songs never scanned; logs its counts.
   startSongMetadataBackfill();
 
@@ -42,6 +51,8 @@ async function main(): Promise<void> {
     stopScheduler(schedulerTimer);
     stopScheduler(presenceTimer);
     stopListenerCollector();
+    stopIcecastPoller();
+    stopIcecastTitleSync();
     server.close();
 
     await Promise.allSettled([disconnectNats(), redis.quit(), prisma.$disconnect()]);

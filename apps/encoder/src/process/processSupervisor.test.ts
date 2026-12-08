@@ -15,8 +15,10 @@ class FakeProc extends EventEmitter {
     // Node reports a failed spawn asynchronously, with 'error' only.
     if (!this.spawnOk) queueMicrotask(() => this.emit("error", new Error("spawn ENOENT")));
   }
-  kill(): void {
+  signals: string[] = [];
+  kill(signal = "SIGTERM"): void {
     this.killed = true;
+    this.signals.push(signal);
   }
 }
 
@@ -56,5 +58,35 @@ describe("ProcessSupervisor", () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(procs).toHaveLength(2);
     sup.stop();
+  });
+
+  it("stop() settles only once the process has exited", async () => {
+    const proc = new FakeProc(true);
+    const sup = new ProcessSupervisor(() => proc as unknown as FfmpegProcess, silentLogger());
+    sup.start();
+    let settled = false;
+    const stopped = sup.stop().then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(proc.signals).toEqual(["SIGTERM"]);
+    expect(settled).toBe(false);
+    proc.emit("exit", 0, "SIGTERM");
+    await stopped;
+    expect(settled).toBe(true);
+    expect(sup.isHealthy()).toBe(false);
+  });
+
+  it("stop() escalates to SIGKILL when the process ignores SIGTERM", async () => {
+    const proc = new FakeProc(true);
+    const sup = new ProcessSupervisor(() => proc as unknown as FfmpegProcess, silentLogger());
+    sup.start();
+    const stopped = sup.stop();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(proc.signals).toEqual(["SIGTERM", "SIGKILL"]);
+    proc.emit("exit", null, "SIGKILL");
+    await stopped;
+  });
+
+  it("stop() settles at once when nothing is running", async () => {
+    await new ProcessSupervisor(() => new FakeProc(true) as unknown as FfmpegProcess, silentLogger()).stop();
   });
 });

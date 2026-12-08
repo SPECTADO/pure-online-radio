@@ -1,10 +1,15 @@
 import { z } from "zod";
+import { StreamOutputModeSchema } from "./stream-settings.js";
 
 /**
- * Listener counting (v0.5.0 brief §2, ADR-0020). Caddy writes the access-log line of every `.m3u8` request to a file
- * tailed by the api, which counts distinct clients (a salted hash of client IP + User-Agent, never stored). A listener is
- * a client that fetched a playlist within the last LISTENER_WINDOW_MS; every HLS player re-fetches its media
- * playlist every segment duration, so an active player is never older than a few seconds there.
+ * Listener counting. The api counts from the source that matches the ACTIVE output mode (README "Listener
+ * counting"):
+ * - HLS (v0.5.0 brief §2, ADR-0020): Caddy writes the access-log line of every `.m3u8` request to a file tailed by
+ *   the api, which counts distinct clients (a salted hash of client IP + User-Agent, never stored). A listener is a
+ *   client that fetched a playlist within the last LISTENER_WINDOW_MS; every HLS player re-fetches its media playlist
+ *   every segment duration, so an active player is never older than a few seconds there.
+ * - Icecast (v0.6.0, ADR-0023): the api polls Icecast's `/admin/stats` every LISTENER_READING_INTERVAL_MS; a listener
+ *   is an open connection, `/low` and `/high` summed.
  */
 export const LISTENER_WINDOW_MS = 60_000;
 /** How often the api computes the active count, tracks the minute's peak and publishes `radio.control.listeners`. */
@@ -16,6 +21,8 @@ export const LISTENER_SAMPLE_RETENTION_MONTHS = 25;
 export const ListenerCountSchema = z.object({
   listeners: z.number().int().nonnegative(),
   at: z.string().datetime(),
+  /** Which source counted it (v0.6.0): the active output mode at the reading. Absent from pre-0.6 apis. */
+  source: StreamOutputModeSchema.optional(),
 });
 export type ListenerCountDTO = z.infer<typeof ListenerCountSchema>;
 

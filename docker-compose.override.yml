@@ -27,6 +27,10 @@ services:
       - "127.0.0.1:8222:8222"
       - "127.0.0.1:9222:9222"
 
+  # Icecast status/admin pages on host :8100 for debugging (admin login: `admin` + ICECAST_ADMIN_PASSWORD).
+  icecast:
+    ports: ["127.0.0.1:8100:8000"]
+
   # NOTE: apps/api and apps/encoder Dockerfiles both use WORKDIR /workspace in
   # their "builder" stage (unlike control-panel/player, which use /app) — the
   # bind-mount targets below must match that or hot reload silently no-ops.

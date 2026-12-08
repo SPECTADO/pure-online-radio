@@ -1,0 +1,64 @@
+import { describe, expect, it } from "vitest";
+import type { PublicStreamDTO } from "@spectado/shared-types";
+import { HLS_FALLBACK_SOURCE, isStreamFailurePause, parseStoredQuality, pickStreamSource } from "./stream";
+
+const icecast: PublicStreamDTO = {
+  mode: "ICECAST",
+  icecast: {
+    low: { url: "/stream/low", absoluteUrl: "http://x/stream/low", codec: "MP3", contentType: "audio/mpeg", bitrateKbps: 64 },
+    high: { url: "/stream/high", absoluteUrl: "http://x/stream/high", codec: "MP3", contentType: "audio/mpeg", bitrateKbps: 192 },
+  },
+};
+const hls: PublicStreamDTO = { mode: "HLS", hls: { url: "/master.m3u8", absoluteUrl: "http://x/master.m3u8" } };
+
+describe("parseStoredQuality", () => {
+  it("starts on High when nothing (or garbage) is stored", () => {
+    expect(parseStoredQuality(null)).toBe("high");
+    expect(parseStoredQuality("")).toBe("high");
+    expect(parseStoredQuality("medium")).toBe("high");
+  });
+
+  it("keeps a remembered choice", () => {
+    expect(parseStoredQuality("low")).toBe("low");
+    expect(parseStoredQuality("high")).toBe("high");
+  });
+});
+
+describe("pickStreamSource", () => {
+  it("plays the chosen Icecast mount in Icecast mode", () => {
+    expect(pickStreamSource(icecast, "low", false)).toEqual({
+      engine: "icecast",
+      url: "/stream/low",
+      contentType: "audio/mpeg",
+      codec: "MP3",
+    });
+    expect(pickStreamSource(icecast, "high", false)?.url).toBe("/stream/high");
+  });
+
+  it("ignores the quality in HLS mode (hls.js picks the variant itself)", () => {
+    expect(pickStreamSource(hls, "low", false)).toEqual({ engine: "hls", url: "/master.m3u8" });
+  });
+
+  it("attaches nothing while the first answer is pending, and falls back to HLS when the api has no answer", () => {
+    expect(pickStreamSource(undefined, "high", false)).toBeNull();
+    expect(pickStreamSource(undefined, "high", true)).toEqual(HLS_FALLBACK_SOURCE);
+  });
+});
+
+describe("isStreamFailurePause", () => {
+  const healthy = { connected: true, playing: true, ended: false, failed: false };
+
+  it("takes a pause of a healthy stream as the listener's (headset, lock screen, OS)", () => {
+    expect(isStreamFailurePause(healthy)).toBe(false);
+  });
+
+  it("ignores the pause a browser fires when the stream broke: after an error, or before `ended`", () => {
+    expect(isStreamFailurePause({ ...healthy, failed: true })).toBe(true);
+    expect(isStreamFailurePause({ ...healthy, ended: true })).toBe(true);
+  });
+
+  it("never swallows a pause once the listener stopped or nothing is attached", () => {
+    expect(isStreamFailurePause({ ...healthy, failed: true, playing: false })).toBe(false);
+    expect(isStreamFailurePause({ ...healthy, ended: true, connected: false })).toBe(false);
+  });
+});

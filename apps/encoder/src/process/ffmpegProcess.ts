@@ -22,6 +22,21 @@ import type { Logger } from "../util/logger.js";
  *                                    arrive before the last of them)
  *   - "error"  (err: Error)          failed to spawn / runtime error
  */
+/** Options whose next argv entry is a secret (the Icecast source password, icecastEncoder.ts). */
+const SECRET_OPTIONS = new Set(["-password"]);
+const REDACTED = "***";
+
+/**
+ * argv as it may be logged: the value after a secret option is masked, and so is any password embedded in a
+ * URL's userinfo (`scheme://user:secret@host`), in case one is ever passed that way. Pure, for unit tests.
+ */
+export function redactArgs(args: readonly string[]): string[] {
+  return args.map((arg, i) => {
+    if (i > 0 && SECRET_OPTIONS.has(args[i - 1]!)) return REDACTED;
+    return arg.replace(/^([a-z][a-z0-9+.-]*:\/\/[^/:@\s]*):[^@/\s]*@/i, `$1:${REDACTED}@`);
+  });
+}
+
 export class FfmpegProcess extends EventEmitter {
   private child: ChildProcessByStdio<Writable, Readable, Readable> | null = null;
   private stderrCarry = "";
@@ -35,7 +50,7 @@ export class FfmpegProcess extends EventEmitter {
   }
 
   start(): void {
-    this.logger.info({ command: this.command, args: this.args }, "spawning child process");
+    this.logger.info({ command: this.command, args: redactArgs(this.args) }, "spawning child process");
     const child = spawn(this.command, this.args, { stdio: ["pipe", "pipe", "pipe"] });
     this.child = child;
 
@@ -53,6 +68,10 @@ export class FfmpegProcess extends EventEmitter {
     });
 
     child.on("error", (err) => {
+      // Node attaches the whole argv to a spawn error (`spawnargs`) and pino serializes an error's own properties,
+      // so mask it like the spawn log above -- on the error itself, since listeners may log it too.
+      const withArgs = err as Error & { spawnargs?: unknown };
+      if (Array.isArray(withArgs.spawnargs)) withArgs.spawnargs = redactArgs(withArgs.spawnargs.map(String));
       this.logger.error({ err, command: this.command }, "ffmpeg process failed to spawn");
       this.emit("error", err);
     });

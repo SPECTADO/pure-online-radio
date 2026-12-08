@@ -30,6 +30,13 @@ const EnvSchema = z.object({
 
   // --- live mic websocket ---
   LIVE_MIC_WS_PORT: z.coerce.number().int().positive().default(8080),
+
+  // --- Icecast output (v0.6.0, README "Icecast output") ---
+  // The bundled Icecast on the `edge` network; the source user is fixed (`source`) by its config template.
+  ICECAST_HOST: z.preprocess((v) => (v === "" ? undefined : v), z.string().min(1).default("icecast")),
+  ICECAST_PORT: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().positive().default(8000)),
+  // Optional: without it the encoder refuses Icecast mode, reports an error and runs HLS.
+  ICECAST_SOURCE_PASSWORD: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
 });
 
 export interface EncoderConfig {
@@ -45,6 +52,12 @@ export interface EncoderConfig {
   pcmFifoPath: string;
   heartbeatIntervalMs: number;
   liveMicWsPort: number;
+  icecast: {
+    host: string;
+    port: number;
+    /** null = not configured: Icecast mode is refused. Never logged (see ffmpegProcess.ts redactArgs). */
+    sourcePassword: string | null;
+  };
 }
 
 /**
@@ -72,5 +85,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EncoderConfig 
     pcmFifoPath: data.PCM_FIFO_PATH,
     heartbeatIntervalMs: data.HEARTBEAT_INTERVAL_MS,
     liveMicWsPort: data.LIVE_MIC_WS_PORT,
+    icecast: {
+      host: data.ICECAST_HOST,
+      port: data.ICECAST_PORT,
+      sourcePassword: data.ICECAST_SOURCE_PASSWORD ?? null,
+    },
   };
 }

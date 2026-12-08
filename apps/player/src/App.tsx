@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { NowPlayingDTO, StationSettingsDTO } from "@spectado/shared-types";
+import {
+  PublicStreamSchema,
+  type IcecastQuality,
+  type NowPlayingDTO,
+  type StationSettingsDTO,
+} from "@spectado/shared-types";
 import { apiClient, apiUrl } from "./lib/apiClient";
 import { AlbumArt } from "./components/AlbumArt";
 import { TrackInfo } from "./components/TrackInfo";
@@ -10,18 +15,26 @@ import { ConnectionErrorBanner } from "./components/ConnectionErrorBanner";
 import { StationHeader } from "./components/StationHeader";
 import { StationFooter } from "./components/StationFooter";
 import { VOLUME_STORAGE_KEY, parseStoredVolume } from "./lib/volume";
+import { QUALITY_STORAGE_KEY, parseStoredQuality, pickStreamSource } from "./lib/stream";
 
 /** Consecutive failed now-playing polls before we show the connection banner. */
 const FAILURE_THRESHOLD = 3;
+/** How often the player re-reads the station's output, so an operator's HLS <-> Icecast switch reaches it. */
+const STREAM_INFO_REFETCH_MS = 30_000;
 
 function loadStoredVolume(): number {
   return parseStoredVolume(typeof window !== "undefined" ? localStorage.getItem(VOLUME_STORAGE_KEY) : null);
+}
+
+function loadStoredQuality(): IcecastQuality {
+  return parseStoredQuality(typeof window !== "undefined" ? localStorage.getItem(QUALITY_STORAGE_KEY) : null);
 }
 
 export function App() {
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(loadStoredVolume);
+  const [quality, setQuality] = useState(loadStoredQuality);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [consecutiveFailures, setConsecutiveFailures] = useState(0);
 
@@ -37,9 +50,30 @@ export function App() {
     queryFn: () => apiClient.get<StationSettingsDTO>("/public/station"),
   });
 
+  // The output listeners should open (HLS or an Icecast mount). Polled, and re-read when the tab comes back, so an
+  // operator's output switch reaches an open player without a reload; AudioElement swaps the engine while playing.
+  const streamQuery = useQuery({
+    queryKey: ["public", "stream"],
+    // Parsed, not cast: the engine is built from this answer, and one this player does not understand (another
+    // version of the api during an upgrade) must count as a failed poll -- last answer kept, or the HLS fallback --
+    // rather than crash the page.
+    queryFn: async () => PublicStreamSchema.parse(await apiClient.get<unknown>("/public/stream")),
+    refetchInterval: STREAM_INFO_REFETCH_MS,
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: true,
+  });
+  // A failed poll keeps the last answer (react-query keeps data on error); only a first load that failed outright
+  // (an api older than 0.6) falls back to HLS.
+  const source = pickStreamSource(streamQuery.data, quality, streamQuery.isError);
+  const icecast = streamQuery.data?.mode === "ICECAST" ? streamQuery.data.icecast : null;
+
   useEffect(() => {
     localStorage.setItem(VOLUME_STORAGE_KEY, String(volume));
   }, [volume]);
+
+  useEffect(() => {
+    localStorage.setItem(QUALITY_STORAGE_KEY, quality);
+  }, [quality]);
 
   useEffect(() => {
     if (nowPlayingQuery.isSuccess) {
@@ -59,6 +93,7 @@ export function App() {
     function handleVisibilityChange() {
       if (document.visibilityState === "visible") {
         nowPlayingQuery.refetch();
+        streamQuery.refetch();
       }
     }
     document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -68,7 +103,14 @@ export function App() {
 
   return (
     <div className="flex min-h-screen w-full flex-col bg-slate-950">
-      <AudioElement playing={playing} muted={muted} volume={volume} onError={setStreamError} onPlayingChange={setPlaying} />
+      <AudioElement
+        source={source}
+        playing={playing}
+        muted={muted}
+        volume={volume}
+        onError={setStreamError}
+        onPlayingChange={setPlaying}
+      />
 
       <StationHeader station={stationQuery.data} />
 
@@ -84,6 +126,17 @@ export function App() {
           playing={playing}
           muted={muted}
           volume={volume}
+          // Icecast only: HLS players pick their variant themselves.
+          qualities={
+            icecast
+              ? {
+                  value: quality,
+                  lowKbps: icecast.low.bitrateKbps,
+                  highKbps: icecast.high.bitrateKbps,
+                  onChange: setQuality,
+                }
+              : null
+          }
           onTogglePlay={() => setPlaying((p) => !p)}
           onToggleMute={() => {
             // "Unmute" at volume 0 would otherwise change nothing audible.

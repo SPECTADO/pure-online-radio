@@ -40,6 +40,43 @@ describe("web routing table vs apps/webserver/Caddyfile", () => {
   });
 });
 
+// The Icecast route is a security allowlist (README "Icecast output"): only the two mounts may reach Icecast, or
+// its admin and stats pages and a source PUT become public. The route-key checks above cannot see inside the
+// `handle /stream/*` block, so the shape that matters is pinned here.
+describe("Icecast allowlist in the Caddyfile", () => {
+  const lines = caddyfile.split("\n").map((l) => l.replace(/(^|\s)#.*$/, "").trim());
+  const start = lines.indexOf("handle /stream/* {");
+  // The block's own lines: from its opening line to the brace that closes it.
+  const block: string[] = [];
+  let depth = 0;
+  for (const line of start < 0 ? [] : lines.slice(start)) {
+    block.push(line);
+    for (const ch of line) depth += ch === "{" ? 1 : ch === "}" ? -1 : 0;
+    if (depth === 0) break;
+  }
+
+  it("proxies to Icecast from one place only, inside the /stream block", () => {
+    expect(start).toBeGreaterThan(0);
+    expect(lines.filter((l) => /\bicecast:8000\b/.test(l))).toEqual(["reverse_proxy icecast:8000 {"]);
+    expect(block).toContain("reverse_proxy icecast:8000 {");
+  });
+
+  it("matches GET/HEAD on exactly the two mounts and rebuilds the upstream path from the capture", () => {
+    expect(block).toContain("method GET HEAD");
+    expect(block).toContain("path_regexp icecastMount ^/stream/(low|high)$");
+    expect(block).toContain("handle @icecastMount {");
+    expect(block).toContain("rewrite * /{re.icecastMount.1}");
+    // Nothing in the block forwards the client's own path.
+    expect(block.some((l) => /strip_prefix|handle_path/.test(l))).toBe(false);
+  });
+
+  it("answers 404 for everything else under /stream/", () => {
+    const fallback = block.indexOf("handle {");
+    expect(fallback).toBeGreaterThan(block.indexOf("handle @icecastMount {"));
+    expect(block[fallback + 1]).toBe("respond 404");
+  });
+});
+
 describe("caddyfileSiteRoutes", () => {
   it("ignores comments, the global block, other sites and nested blocks", () => {
     const sample = [

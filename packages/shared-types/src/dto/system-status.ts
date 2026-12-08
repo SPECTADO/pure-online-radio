@@ -1,6 +1,8 @@
 import { z } from "zod";
 
-export const ComponentHealthSchema = z.enum(["ok", "degraded", "error", "unknown"]);
+// "idle" is a neutral state that is not a fault: the component is fine but has nothing to do or is not set up
+// (Icecast reachable with no source connected, or without its passwords configured). "unknown" is "no data yet".
+export const ComponentHealthSchema = z.enum(["ok", "degraded", "error", "unknown", "idle"]);
 export type ComponentHealth = z.infer<typeof ComponentHealthSchema>;
 
 export const ComponentStatusSchema = z.object({

@@ -21,6 +21,8 @@ export const NATS_SUBJECTS = {
     relayStart: "radio.encoder.cmd.relay.start",
     relayStop: "radio.encoder.cmd.relay.stop",
     relayCancel: "radio.encoder.cmd.relay.cancel",
+    // Re-read the saved stream settings and swap the output pipeline ("Apply and Restart", v0.6.0).
+    outputReload: "radio.encoder.cmd.output.reload",
   },
   encoderStatus: {
     heartbeat: "radio.encoder.status.heartbeat",
@@ -45,7 +47,8 @@ export const NATS_SUBJECTS = {
     // Full presence snapshot (who is logged in to the panel, who can control the broadcast, Mic ready);
     // published by the api on every change. See dto/presence.ts.
     presence: "radio.control.presence",
-    // Live HLS listener count {listeners, at}, published by the api every 10 s. See dto/listeners.ts.
+    // Live listener count {listeners, at, source} of the active output (HLS or Icecast), published by the api every
+    // 10 s. See dto/listeners.ts.
     listeners: "radio.control.listeners",
   },
 } as const;

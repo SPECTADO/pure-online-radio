@@ -9,21 +9,26 @@ import {
   SystemStatusSchema,
   type CategoryLibraryStatsDTO,
   type ComponentStatusDTO,
+  type HeartbeatStatus,
   type LibraryStatsDTO,
   type ListenerHistoryDTO,
   type MonitorSnapshotResponseDTO,
   type QueueStatsDTO,
+  type StreamOutputMode,
   type SystemStatusDTO,
 } from "@spectado/shared-types";
 import { logger } from "../../logger.js";
 import { getStorageStats, isStorageHealthy } from "../../lib/storage.js";
 import { getNatsUptimeSec, isNatsConnected } from "../../nats/client.js";
 import { getRedisUptimeSec, redis } from "../../redis/client.js";
+import { currentIcecastPoll } from "../icecast/icecastPoller.js";
 import { getLatestHeartbeat } from "./heartbeatCache.js";
+import { icecastComponent } from "./icecastComponent.js";
 import { getMonitorState } from "./monitorCache.js";
 import { currentListeners } from "../listeners/listenerService.js";
 import { bucketMinutesFor, buildListenerHistory, historyWindow } from "../listeners/listenerHistory.js";
 import { ensureStationSettings } from "../settings/stationSettings.js";
+import { getActiveOutputMode } from "../settings/activeOutputMode.js";
 import { allow, authOnly } from "../../middleware/routeAccess.js";
 
 export const statusRoutes = Router();
@@ -123,14 +128,36 @@ function checkEncoder(): ComponentStatusDTO {
     };
   }
 
+  const output = encoderOutputHealth(heartbeat.status);
   return {
     key: "encoder",
     label: "Encoder",
-    health: heartbeat.status.hlsWriterHealthy ? "ok" : "degraded",
+    health: output.health,
     uptimeSec: heartbeat.status.uptimeSec,
-    message: heartbeat.status.hlsWriterHealthy ? null : "HLS writer unhealthy",
+    message: output.message,
     currentSegment: heartbeat.status.currentSegment,
   };
+}
+
+/**
+ * The encoder component from a fresh heartbeat: `degraded` when the output is unhealthy (with the encoder's reason
+ * when it sent one) and also when it reports an `outputError` while healthy -- the refusal of Icecast mode (no
+ * ICECAST_SOURCE_PASSWORD): the station is on air, but not with the output that was saved.
+ */
+export function encoderOutputHealth(
+  status: Pick<HeartbeatStatus, "hlsWriterHealthy" | "outputMode" | "outputError">,
+): { health: "ok" | "degraded"; message: string | null } {
+  const error = status.outputError ?? null;
+  if (!status.hlsWriterHealthy) {
+    const base = encoderOutputUnhealthyMessage(status.outputMode);
+    return { health: "degraded", message: error ? `${base}: ${error}` : base };
+  }
+  return error ? { health: "degraded", message: error } : { health: "ok", message: null };
+}
+
+/** `hlsWriterHealthy` means "the output is healthy" in both modes; say which output it is. */
+export function encoderOutputUnhealthyMessage(mode: StreamOutputMode): string {
+  return mode === "ICECAST" ? "Icecast push unhealthy (no progress, reconnecting)" : "HLS writer unhealthy";
 }
 
 /**
@@ -236,6 +263,7 @@ statusRoutes.get("/", allow("system.view"), async (_req, res) => {
       checkNats(),
       checkStorage(),
       checkEncoder(),
+      Promise.all([currentIcecastPoll(), getActiveOutputMode()]).then(([poll, mode]) => icecastComponent(poll, mode)),
       checkHttp("webserver", "Web server (Caddy)", "/env-config.js"),
       checkHttp("control-panel", "Control Panel", "/manage/"),
       checkHttp("player", "Web Player", "/"),
@@ -272,8 +300,8 @@ statusRoutes.get("/monitor", authOnly(), async (_req, res) => {
 });
 
 /**
- * The live HLS listener count (v0.5.0, ADR-0020): distinct clients that fetched a playlist within the last 60 s.
- * Auth-only like the panel's other header widgets; the panel loads it once, then follows `radio.control.listeners`.
+ * The live listener count from the active output's source (README "Listener counting"): HLS = distinct clients that
+ * fetched a playlist within the last 60 s (ADR-0020), Icecast = open connections on both mounts (ADR-0023). Auth-only like the panel's other header widgets; the panel loads it once, then follows `radio.control.listeners`.
  */
 statusRoutes.get("/listeners", authOnly(), (_req, res) => {
   res.setHeader("Cache-Control", "no-store");

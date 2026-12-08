@@ -1,7 +1,7 @@
 # spectado-pure-online-radio
 
-Self-hosted online radio platform (manager control panel, public player, ffmpeg-based HLS encoder, Express API,
-Postgres/Redis/Garage (S3)/NATS) orchestrated via Docker Compose. Stack: TypeScript 7, Prisma 7 (driver-adapter-based
+Self-hosted online radio platform (manager control panel, public player, ffmpeg-based encoder with an HLS or
+(since 0.6.0) Icecast output, Express API, Postgres/Redis/Garage (S3)/NATS/Icecast) orchestrated via Docker Compose. Stack: TypeScript 7, Prisma 7 (driver-adapter-based
 client, no schema-level `url`, connection config lives in `packages/database/prisma.config.ts`), Express 5, Vite 8 +
 React 19 + React Router 7 for the control panel, Vite 8 + React 19 for the player, Zod 4 for the shared wire
 contract, `@nats-io/*` v3 NATS clients (not the old `nats`/`nats.ws`). Toolchain: Node 24, pnpm 10.34.9 (pinned in
@@ -31,7 +31,15 @@ mic", ADR-0018) are in. A new panel action must be gated with the same key as it
 guard from `apps/api/src/middleware/routeAccess.ts` and added to `apps/api/src/routePermissions.ts`, or the
 route-matrix test fails; writes behind `allow()`/`allowAny()` are audited automatically (`apps/api/src/lib/audit.ts`).
 v0.5.0 (reporting + listener counting, `docs/briefs/v0.5.0-reporting.md`; ADR-0020, ADR-0021) is released
-(verified by hand in the browser by the user).
+(verified by hand in the browser by the user); 0.5.1 to 0.5.3 are small released follow-ups.
+v0.6.0 (Icecast output mode, `docs/briefs/v0.6.0-icecast.md`; ADR-0022, ADR-0023) is released (the
+owner confirmed by hand that AAC over Icecast plays in Safari; Firefox, iOS Safari, VLC and a fresh/upgraded install
+from the published images were not reported as tried): an exclusive HLS | Icecast switch in Stream Settings
+(`StreamSettings.outputMode`) put on air by a separate **Apply and Restart** (`POST /settings/stream/apply` ->
+`radio.encoder.cmd.output.reload`), a bundled always-on `icecast` service, one ffmpeg pushing `/low` and `/high`,
+public `/stream/low|high` through a Caddy allowlist, Icecast listener counting (one `ListenerSample` series tagged
+`source`), ICY track titles, and `GET /public/stream` for the player and the Monitor. The **active** output mode is the
+one in the encoder heartbeat, not the saved setting.
 
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)
@@ -78,6 +86,12 @@ whenever the status of a feature changes.
   A new env var or service in `docker-compose.yml` must be mirrored there (and in `install.sh` if it is a secret).
   Images are built by `.github/workflows/docker-publish.yml`; the `webserver` release image is the default stage of
   `apps/webserver/Dockerfile` (SPAs baked in), while the dev stack uses its `base` target.
+- `infra/docker/icecast/` — the Icecast image (Alpine package, config template + entrypoint that fills in the
+  optional passwords; seventh published image). The api's Icecast code is `apps/api/src/modules/icecast/` and
+  `modules/listeners/`, the encoder's push `apps/encoder/src/process/icecastEncoder.ts` behind `outputHost.ts` /
+  `outputReloader.ts`. A new env var or service for it is mirrored in `deploy/docker-compose.yml` and `install.sh`.
+  In the dev stack only `icecast.xml.template` is bind-mounted (`docker compose restart icecast` picks it up); a
+  change to its Dockerfile or `docker-entrypoint.sh` needs `docker compose build icecast`.
 - `packages/shared-types` — the wire contract (DTOs + NATS subjects/Zod schemas) shared by api/control-panel/encoder.
   Change here first when adding an endpoint or message shape; don't redefine types locally in an app.
 - `packages/database/prisma/schema.prisma` — the full data model; migrations are real and committed under
@@ -90,5 +104,9 @@ whenever the status of a feature changes.
   in-file and the matching README Troubleshooting entries before changing it.
   Adding/removing/renaming a `handle`/`handle_path`/`redir` there also means updating the System Status routing
   table `apps/control-panel/src/lib/webRouting.ts` (`webRouting.test.ts` parses the Caddyfile and fails on drift).
+  `handle /stream/*` is the Icecast allowlist: only `GET`/`HEAD` on exactly `/stream/low` and `/stream/high` reach
+  Icecast (the upstream path is rebuilt as `/low` or `/high`), everything else under `/stream/` is a 404 so Icecast's
+  admin/stats/source endpoints stay private; it is mirrored in `webRouting.ts` and both Vite dev proxies. A webserver
+  restart cuts every Icecast listener.
 
 @AGENTS.md

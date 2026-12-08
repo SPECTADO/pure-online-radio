@@ -7,6 +7,7 @@ const BOX: Record<ComponentHealth | "none", string> = {
   degraded: "border-yellow-300 bg-yellow-50",
   error: "border-red-300 bg-red-50",
   unknown: "border-slate-300 bg-slate-50",
+  idle: "border-sky-300 bg-sky-50",
   none: "border-slate-300 bg-white",
 };
 const DOT: Record<ComponentHealth, string> = {
@@ -14,12 +15,14 @@ const DOT: Record<ComponentHealth, string> = {
   degraded: "bg-yellow-500",
   error: "bg-red-500",
   unknown: "bg-slate-400",
+  idle: "bg-sky-400",
 };
 const HEALTH_TEXT: Record<ComponentHealth, string> = {
   ok: "Operational",
   degraded: "Degraded",
   error: "Down",
   unknown: "Unknown",
+  idle: "Idle",
 };
 
 type HealthOf = (key: string | null) => ComponentHealth | null;
@@ -58,7 +61,7 @@ export function WebRoutingDiagram({ components }: { components: ComponentStatusD
           <span className="font-medium text-slate-900">Clients</span>
           <ul className="flex flex-col gap-1 text-xs text-slate-600">
             <li>Listeners' browsers (player)</li>
-            <li>HLS apps &amp; players</li>
+            <li>HLS &amp; Icecast apps and players</li>
             <li>Staff browsers (control panel, live mic)</li>
           </ul>
         </div>
@@ -82,7 +85,7 @@ export function WebRoutingDiagram({ components }: { components: ComponentStatusD
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
-        {(["ok", "degraded", "error", "unknown"] as const).map((h) => (
+        {(["ok", "idle", "degraded", "error", "unknown"] as const).map((h) => (
           <span key={h} className="flex items-center gap-1.5">
             <span className={`inline-block h-2 w-2 rounded-full ${DOT[h]}`} /> {HEALTH_TEXT[h]}
           </span>

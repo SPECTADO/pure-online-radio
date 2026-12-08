@@ -5,6 +5,8 @@ const INITIAL_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 8_000;
 /** How long a process must stay up before we consider it "healthy again" and reset backoff to the initial value. */
 const HEALTHY_UPTIME_MS = 10_000;
+/** stop() escalates to SIGKILL if the process has not exited this long after SIGTERM. */
+const STOP_KILL_AFTER_MS = 3_000;
 
 export type ProcessFactory = () => FfmpegProcess;
 
@@ -26,6 +28,8 @@ export class ProcessSupervisor {
   private restartTimer: NodeJS.Timeout | null = null;
   private healthyResetTimer: NodeJS.Timeout | null = null;
   private healthy = false;
+  /** Settles when the current process has exited (already settled when none is running). */
+  private currentExited: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly factory: ProcessFactory,
@@ -37,12 +41,21 @@ export class ProcessSupervisor {
     this.spawn();
   }
 
-  stop(): void {
+  /**
+   * Stops supervising and terminates the process. The returned promise settles once it has really exited, so a
+   * caller that hands the same resource (the master PCM FIFO) to another process can wait for it -- callers that
+   * do not care may ignore it.
+   */
+  stop(): Promise<void> {
     this.stopped = true;
     if (this.restartTimer) clearTimeout(this.restartTimer);
     if (this.healthyResetTimer) clearTimeout(this.healthyResetTimer);
     this.healthy = false;
-    this.current?.kill("SIGTERM");
+    const proc = this.current;
+    if (!proc) return Promise.resolve();
+    proc.kill("SIGTERM");
+    const escalation = setTimeout(() => proc.kill("SIGKILL"), STOP_KILL_AFTER_MS);
+    return this.currentExited.finally(() => clearTimeout(escalation));
   }
 
   /** Whether the currently-supervised process is up and has been considered started. */
@@ -54,11 +67,15 @@ export class ProcessSupervisor {
     const proc = this.factory();
     this.current = proc;
 
+    let markExited: () => void = () => {};
+    this.currentExited = new Promise<void>((resolve) => (markExited = resolve));
+
     // 'exit' and 'error' both funnel here, guarded so one process schedules at most one restart.
     let handled = false;
     const handleExit = (code: number | null, signal: NodeJS.Signals | null): void => {
       if (handled) return;
       handled = true;
+      markExited();
       this.healthy = false;
       if (this.healthyResetTimer) clearTimeout(this.healthyResetTimer);
       if (this.stopped) {

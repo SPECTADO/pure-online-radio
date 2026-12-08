@@ -11,6 +11,7 @@ import {
   RelayStartCommandSchema,
   RelayStopCommandSchema,
   RelayCancelCommandSchema,
+  OutputReloadCommandSchema,
   CommandAckStatusSchema,
   type CommandAckStatus,
 } from "@spectado/shared-types";
@@ -20,6 +21,7 @@ import type { QueueController } from "../controllers/queueController.js";
 import type { JingleController } from "../controllers/jingleController.js";
 import type { RelayController } from "../controllers/relayController.js";
 import type { LiveMicController } from "../controllers/liveMicController.js";
+import type { OutputReloader } from "../process/outputReloader.js";
 import type { Logger } from "../util/logger.js";
 
 interface CommandEntry {
@@ -43,6 +45,7 @@ const COMMAND_SCHEMAS: Record<string, CommandEntry> = {
   [NATS_SUBJECTS.cmd.relayStart]: { name: "relay.start", schema: RelayStartCommandSchema },
   [NATS_SUBJECTS.cmd.relayStop]: { name: "relay.stop", schema: RelayStopCommandSchema },
   [NATS_SUBJECTS.cmd.relayCancel]: { name: "relay.cancel", schema: RelayCancelCommandSchema },
+  [NATS_SUBJECTS.cmd.outputReload]: { name: "output.reload", schema: OutputReloadCommandSchema },
 };
 
 export interface CommandControllers {
@@ -50,6 +53,8 @@ export interface CommandControllers {
   jingleController: JingleController;
   relayController: RelayController;
   liveMicController: LiveMicController;
+  /** "Apply and Restart": swaps the output pipeline; rejects with the reason the new output is not (healthily) running. */
+  outputReloader: Pick<OutputReloader, "reload">;
 }
 
 /** Payload keys whose values must never reach a log line (the live mic session token). */
@@ -149,6 +154,9 @@ async function dispatch(subject: string, data: unknown, controllers: CommandCont
       return;
     case NATS_SUBJECTS.cmd.liveMusicVolume:
       controllers.liveMicController.handleSetMusicVolume(data as z.infer<typeof LiveMusicVolumeCommandSchema>);
+      return;
+    case NATS_SUBJECTS.cmd.outputReload:
+      await controllers.outputReloader.reload();
       return;
     default:
       return;

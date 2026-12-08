@@ -9,6 +9,7 @@ import {
   LiveStartCommandSchema,
   LiveStopCommandSchema,
   NATS_SUBJECTS,
+  OutputReloadCommandSchema,
   QueueUpdatedBroadcastSchema,
   RelayStartCommandSchema,
   RelayStopCommandSchema,
@@ -19,6 +20,7 @@ import {
   type LiveMusicVolumeCommand,
   type LiveStartCommand,
   type LiveStopCommand,
+  type OutputReloadCommand,
   type PlaybackMode,
   type RelayStartCommand,
   type RelayStopCommand,
@@ -190,6 +192,19 @@ export async function publishRelayStopCommand(params: {
 }): Promise<RelayStopCommand> {
   const command: RelayStopCommand = { commandId: randomUUID(), relayId: params.relayId };
   await auditAndPublish(NATS_SUBJECTS.cmd.relayStop, RelayStopCommandSchema, command, params.userId);
+  return command;
+}
+
+/**
+ * "Apply and Restart": the encoder re-reads the saved stream settings and swaps its output pipeline. The caller picks the
+ * commandId so it can register its ack waiter (nats/commandAcks.ts) before the command goes out.
+ */
+export async function publishOutputReloadCommand(params: {
+  commandId: string;
+  userId: string | null;
+}): Promise<OutputReloadCommand> {
+  const command: OutputReloadCommand = { commandId: params.commandId };
+  await auditAndPublish(NATS_SUBJECTS.cmd.outputReload, OutputReloadCommandSchema, command, params.userId);
   return command;
 }
 

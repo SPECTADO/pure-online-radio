@@ -180,8 +180,8 @@ export function ReportsPage() {
       </div>
 
       <p className="text-sm text-slate-500">
-        Monthly airplay report with rights metadata for the collecting societies, and listener counts from the HLS
-        stream.
+        Monthly airplay report with rights metadata for the collecting societies, and listener counts from the station's
+        stream (HLS or Icecast, whichever was on air).
       </p>
 
       <div className="flex flex-wrap items-end gap-4">

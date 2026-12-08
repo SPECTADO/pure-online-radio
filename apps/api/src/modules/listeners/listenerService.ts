@@ -1,20 +1,30 @@
 import { prisma } from "@spectado/database";
 import {
+  HEARTBEAT_STALE_MS,
   LISTENER_READING_INTERVAL_MS,
   ListenersControlBroadcastSchema,
   NATS_SUBJECTS,
   type ListenerCountDTO,
+  type StreamOutputMode,
 } from "@spectado/shared-types";
 import { logger } from "../../logger.js";
 import { isNatsConnected, publish } from "../../nats/client.js";
+import { onIcecastPoll } from "../icecast/icecastPoller.js";
 import { setListenerCountProvider } from "../internal/historySnapshot.js";
+import { getActiveOutputMode } from "../settings/activeOutputMode.js";
+import { getLatestHeartbeat } from "../status/heartbeatCache.js";
+import { IcecastListenerSource } from "./icecastListenerSource.js";
 import { ListenerTracker, parsePlaylistHit } from "./listenerCollector.js";
-import { ListenerSampler, type MinuteSample } from "./listenerSampler.js";
+import { ListenerCounting, type SourcedMinuteSample } from "./listenerCounting.js";
 import { LogFileTailer } from "./logTailer.js";
 
 /**
- * Listener counting, the wiring (brief §2, ADR-0020): a tailer following the rolling file Caddy writes its `.m3u8`
- * access-log lines to (a tmpfs volume shared with the webserver -- Caddy's write is a local append, so the stream
+ * Listener counting, the wiring (v0.5.0 brief §2, ADR-0020; v0.6.0 ADR-0023). Two sources, both always running:
+ * the HLS tracker and the Icecast source (fed by the shared `/admin/stats` poll, icecast/icecastPoller.ts). The
+ * ACTIVE output mode (settings/activeOutputMode.ts: a fresh encoder heartbeat, else the saved setting) picks which
+ * one is published, served and written; each ListenerSample row records it in `source` (listenerCounting.ts).
+ *
+ * HLS: a tailer following the rolling file Caddy writes its `.m3u8` access-log lines to (a tmpfs volume shared with the webserver -- Caddy's write is a local append, so the stream
  * never depends on the api, and there is no address for Caddy to resolve, so an api recreated onto a new IP keeps
  * counting), the 10-second reading that is published on `radio.control.listeners`, and the per-minute
  * ListenerSample upsert. All state is in memory: after an api restart the count starts from zero (the tailer starts
@@ -29,7 +39,11 @@ export const LISTENER_LOG_FILE = "/var/log/listeners/playlists.log";
 export const LISTENER_LOG_POLL_MS = 1000;
 
 let tracker = new ListenerTracker();
-let sampler = new ListenerSampler(tracker);
+let icecastSource = new IcecastListenerSource();
+let counting = new ListenerCounting({ HLS: tracker, ICECAST: icecastSource });
+/** The active mode as of the last reading; the fallback when no fresh heartbeat says otherwise. */
+let lastActiveMode: StreamOutputMode = "HLS";
+let unsubscribeIcecast: (() => void) | null = null;
 let tailer: LogFileTailer | null = null;
 let pollTimer: NodeJS.Timeout | null = null;
 let lastPollError: string | null = null;
@@ -47,29 +61,53 @@ export function ingestLines(text: string, now: number = Date.now()): void {
   }
 }
 
-/** The live count (GET /status/listeners). */
-export function currentListeners(now: number = Date.now()): ListenerCountDTO {
-  return { listeners: tracker.activeCount(now), at: new Date(now).toISOString() };
+/** Feeds one Icecast `/admin/stats` poll result into the Icecast source (the poller calls this). */
+export function ingestIcecastPoll(...args: Parameters<IcecastListenerSource["record"]>): void {
+  icecastSource.record(...args);
 }
 
-async function persistSamples(samples: MinuteSample[]): Promise<void> {
+/** The active mode without waiting: a fresh heartbeat's mode, else the one the last reading used. */
+function activeModeNow(now: number): StreamOutputMode {
+  const heartbeat = getLatestHeartbeat();
+  if (heartbeat && now - heartbeat.receivedAt <= HEARTBEAT_STALE_MS) return heartbeat.status.outputMode;
+  return lastActiveMode;
+}
+
+/** The active source's live count, or null while it is unavailable (log file not followed / no good Icecast poll). */
+function availableCount(now: number): number | null {
+  if (activeModeNow(now) === "ICECAST") return icecastSource.isAvailable(now) ? icecastSource.activeCount(now) : null;
+  return tailer?.isFollowing() ? tracker.activeCount(now) : null;
+}
+
+/** The live count of the active source (GET /status/listeners). 0 while that source is unavailable. */
+export function currentListeners(now: number = Date.now()): ListenerCountDTO {
+  const source = activeModeNow(now);
+  const listeners = source === "ICECAST" ? icecastSource.activeCount(now) : tracker.activeCount(now);
+  return { listeners, at: new Date(now).toISOString(), source };
+}
+
+async function persistSamples(samples: SourcedMinuteSample[]): Promise<void> {
   for (const sample of samples) {
     await prisma.listenerSample.upsert({
       where: { at: sample.at },
       create: sample,
-      update: { listeners: sample.listeners, peak: sample.peak },
+      update: { listeners: sample.listeners, peak: sample.peak, source: sample.source },
     });
   }
 }
 
-/** One 10-second reading: publish the count, write any finished minute. Never throws. */
-export async function listenerTick(now: number = Date.now()): Promise<void> {
-  const reading = sampler.tick(now);
+/** One 10-second reading: publish the active source's count, write any finished minute. Never throws. `mode`
+ * defaults to the active output mode (heartbeat, else saved setting). */
+export async function listenerTick(now: number = Date.now(), mode?: StreamOutputMode): Promise<void> {
+  const active = mode ?? (await getActiveOutputMode());
+  lastActiveMode = active;
+  const reading = counting.tick(now, active);
   if (isNatsConnected()) {
     try {
       publish(NATS_SUBJECTS.control.listeners, ListenersControlBroadcastSchema, {
         listeners: reading.listeners,
         at: reading.at.toISOString(),
+        source: reading.source,
       });
     } catch (err) {
       logger.warn({ err }, "[listeners] failed to publish the listener count");
@@ -82,9 +120,11 @@ export async function listenerTick(now: number = Date.now()): Promise<void> {
   }
 }
 
-/** Starts following the playlist log file and the 10-second readings (aligned to :00/:10/...). Call once at
- * bootstrap; resolves after the first poll. A missing file (webserver not up yet, volume not mounted) is retried
- * every poll and leaves listenersAtStart null meanwhile, never fatal. */
+/** Starts following the playlist log file, takes the Icecast poller's results (the poller itself is started in
+ * index.ts) and the 10-second readings (aligned to :00/:10/...). Call once at bootstrap; resolves after the first
+ * log poll. A missing file (webserver not up yet, volume not mounted) is retried every poll and leaves
+ * listenersAtStart null meanwhile in HLS mode, never fatal; in Icecast mode a failed `/admin/stats` poll does the
+ * same. */
 export async function startListenerCollector(
   path: string = LISTENER_LOG_FILE,
   pollMs: number = LISTENER_LOG_POLL_MS,
@@ -93,7 +133,8 @@ export async function startListenerCollector(
   running = true;
   const own = new LogFileTailer({ path, onLine: (line) => ingestLines(line) });
   tailer = own;
-  setListenerCountProvider(() => (tailer?.isFollowing() ? tracker.activeCount(Date.now()) : null));
+  unsubscribeIcecast = onIcecastPoll((poll, at) => ingestIcecastPoll(poll, at));
+  setListenerCountProvider(() => availableCount(Date.now()));
 
   let ticking = false;
   const tick = () => {
@@ -148,11 +189,15 @@ export function stopListenerCollector(): void {
   alignTimer = intervalTimer = pollTimer = null;
   void tailer?.close();
   tailer = null;
+  unsubscribeIcecast?.();
+  unsubscribeIcecast = null;
   setListenerCountProvider(() => null);
 }
 
 /** Test hook: fresh state (and an injectable salt). */
 export function resetListenerState(newTracker: ListenerTracker = new ListenerTracker()): void {
   tracker = newTracker;
-  sampler = new ListenerSampler(tracker);
+  icecastSource = new IcecastListenerSource();
+  counting = new ListenerCounting({ HLS: tracker, ICECAST: icecastSource });
+  lastActiveMode = "HLS";
 }

@@ -95,6 +95,7 @@ export function buildMasterEncoderArgs(config: EncoderConfig, stream: StreamSett
  * doesn't need to reopen anything when this process restarts).
  */
 export class MasterEncoder {
+  readonly outputMode = "HLS" as const;
   private readonly supervisor: ProcessSupervisor;
 
   constructor(
@@ -109,8 +110,9 @@ export class MasterEncoder {
     this.supervisor.start();
   }
 
-  stop(): void {
-    this.supervisor.stop();
+  /** Settles once ffmpeg has exited and released the master FIFO. */
+  stop(): Promise<void> {
+    return this.supervisor.stop();
   }
 
   isHealthy(): boolean {

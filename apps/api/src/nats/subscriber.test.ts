@@ -12,7 +12,12 @@ vi.mock("./client.js", () => ({
     handler = h;
   },
 }));
-vi.mock("../modules/nowPlaying/nowPlayingCache.js", () => ({ setNowPlaying: vi.fn() }));
+const setNowPlaying = vi.fn();
+const notifyIcecastNowPlaying = vi.fn();
+vi.mock("../modules/nowPlaying/nowPlayingCache.js", () => ({ setNowPlaying: (...a: unknown[]) => setNowPlaying(...a) }));
+vi.mock("../modules/icecast/icecastTitleSync.js", () => ({
+  notifyIcecastNowPlaying: (...a: unknown[]) => notifyIcecastNowPlaying(...a),
+}));
 vi.mock("../modules/status/heartbeatCache.js", () => ({ setLatestHeartbeat: vi.fn() }));
 vi.mock("../modules/status/monitorCache.js", () => ({ setMonitorState: (...a: unknown[]) => setMonitorState(...a) }));
 vi.mock("../modules/liveMic/liveMicSessionState.js", () => ({ applyCommandAck: vi.fn(), applyLiveSnapshot: vi.fn() }));
@@ -31,6 +36,8 @@ const monitor = {
 
 beforeEach(() => {
   setMonitorState.mockReset().mockResolvedValue(undefined);
+  setNowPlaying.mockReset().mockResolvedValue(undefined);
+  notifyIcecastNowPlaying.mockReset();
   warn.mockReset();
 });
 
@@ -44,5 +51,33 @@ describe("encoder status subscriber: monitor", () => {
     await handler!(NATS_SUBJECTS.encoderStatus.monitor, { ...monitor, primary: { kind: "track" } });
     expect(setMonitorState).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledOnce();
+  });
+});
+
+describe("encoder status subscriber: nowPlaying", () => {
+  const nowPlaying = {
+    ts: "2026-12-06T10:00:05.000Z",
+    trackId: "t1",
+    isLive: true,
+    type: "track",
+    title: "Kůň",
+    artist: "Kerová",
+    album: null,
+    coverArtUrl: null,
+    startedAt: "2026-12-06T10:00:05.000Z",
+    durationMs: 180000,
+    mode: "LIVE",
+  };
+
+  it("caches a valid status, then hands it to the Icecast title sync", async () => {
+    await handler!(NATS_SUBJECTS.encoderStatus.nowPlaying, nowPlaying);
+    expect(setNowPlaying).toHaveBeenCalledWith(expect.objectContaining({ title: "Kůň" }));
+    expect(notifyIcecastNowPlaying).toHaveBeenCalledWith(expect.objectContaining({ title: "Kůň", artist: "Kerová" }));
+  });
+
+  it("does not notify for an invalid status", async () => {
+    await handler!(NATS_SUBJECTS.encoderStatus.nowPlaying, { ...nowPlaying, type: "bogus" });
+    expect(setNowPlaying).not.toHaveBeenCalled();
+    expect(notifyIcecastNowPlaying).not.toHaveBeenCalled();
   });
 });

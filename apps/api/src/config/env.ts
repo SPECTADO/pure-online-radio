@@ -65,6 +65,13 @@ const EnvSchema = z.object({
   // through the api's guarded stream proxy at <this>/internal/podcast-episodes/:id/stream (ADR-0010), so
   // the encoder never fetches a feed-supplied URL itself. Only change it if the api service is renamed.
   INTERNAL_API_URL: z.preprocess((v) => (v === "" ? undefined : v), z.string().url().default("http://api:3000")),
+
+  // The bundled Icecast (v0.6.0, README "Icecast output"), as this api reaches it over the `edge` network. Compose
+  // pins the URL to the service; an empty value falls back to the default like the other optional ones.
+  ICECAST_URL: z.preprocess((v) => (v === "" ? undefined : v), z.string().url().default("http://icecast:8000")),
+  // The Icecast admin password (user `admin`), for GET /admin/stats. Empty/unset = the Icecast output is not
+  // configured: System Status says so and the api never calls Icecast.
+  ICECAST_ADMIN_PASSWORD: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
 });
 
 function loadEnv() {
@@ -131,4 +138,11 @@ export const config = {
 
   podcastAllowPrivateNetworks: env.PODCAST_ALLOW_PRIVATE_NETWORKS,
   internalApiUrl: env.INTERNAL_API_URL.replace(/\/+$/, ""),
+
+  icecast: {
+    url: env.ICECAST_URL.replace(/\/+$/, ""),
+    // Fixed by infra/docker/icecast/'s config template; only the password is configurable.
+    adminUser: "admin",
+    adminPassword: env.ICECAST_ADMIN_PASSWORD,
+  },
 } as const;

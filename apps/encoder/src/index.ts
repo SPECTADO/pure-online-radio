@@ -5,8 +5,8 @@ import type { Logger } from "./util/logger.js";
 import { FifoWriter } from "./core/fifoWriter.js";
 import { Mixer } from "./core/mixer.js";
 import { SilenceSource } from "./sources/silenceSource.js";
-import { MasterEncoder } from "./process/masterEncoder.js";
-import { LowLatencyEncoder } from "./process/llHlsEncoder.js";
+import { OutputHost, createOutputPipeline } from "./process/outputHost.js";
+import { OutputReloader } from "./process/outputReloader.js";
 import { NatsClient } from "./nats/natsClient.js";
 import { startCommandRouter } from "./nats/commandRouter.js";
 import { StatusPublisher } from "./nats/statusPublisher.js";
@@ -22,48 +22,64 @@ import { LiveMicServer } from "./ws/liveMicServer.js";
 const BOOT_STREAM_SETTINGS_ATTEMPTS = 5;
 const BOOT_STREAM_SETTINGS_RETRY_DELAY_MS = 1000;
 
-/** Structural shape shared by MasterEncoder (standard, mpegts) and LowLatencyEncoder (real LL-HLS, ffmpeg+gpac). */
-interface Encoder {
-  start(): void;
-  stop(): void;
-  isHealthy(): boolean;
-}
-
 /**
- * Stream Settings (codec/bitrate/segment/low-latency) are read once here at
- * boot, not polled -- there is no live-reload path today, so a change only
- * takes effect the next time the encoder process restarts (see Settings ->
- * Stream Settings in the control panel). Retries a few times since the API
+ * Stream Settings (output mode/codec/bitrate/segment/low-latency) are read here at boot, not polled. A saved
+ * change is applied by "Apply and Restart" in the control panel (`radio.encoder.cmd.output.reload` -> OutputReloader,
+ * which re-reads them and swaps the output pipeline) or by the next encoder restart. Retries a few times since the API
  * may not be up yet (same startup race as any other cross-service
  * dependency in this stack), then falls back to the pipeline's original
  * hardcoded defaults so a stream still comes up even if the API never
  * answers.
  */
-async function fetchStreamSettingsAtBoot(apiClient: ApiClient, logger: Logger): Promise<StreamSettingsDTO> {
+async function fetchStreamSettingsAtBoot(
+  apiClient: ApiClient,
+  logger: Logger,
+): Promise<{ settings: StreamSettingsDTO; fromApi: boolean }> {
   for (let attempt = 1; attempt <= BOOT_STREAM_SETTINGS_ATTEMPTS; attempt++) {
     const settings = await apiClient.fetchStreamSettings();
-    if (settings) return settings;
+    if (settings) return { settings, fromApi: true };
     logger.warn({ attempt, of: BOOT_STREAM_SETTINGS_ATTEMPTS }, "could not fetch stream settings from API at boot; retrying");
     await new Promise((resolve) => setTimeout(resolve, BOOT_STREAM_SETTINGS_RETRY_DELAY_MS));
   }
   logger.error("could not fetch stream settings from API after retries; falling back to defaults");
-  return DEFAULT_STREAM_SETTINGS;
+  return { settings: DEFAULT_STREAM_SETTINGS, fromApi: false };
 }
 
 async function main(): Promise<void> {
   const config = loadConfig();
   logger.info({ nodeEnv: config.nodeEnv, hlsOutputDir: config.hlsOutputDir, fifoPath: config.pcmFifoPath }, "starting spectado encoder");
 
-  // --- the one thing that must genuinely work: FIFO -> mixer output -> HLS encode ---
+  // --- the one thing that must genuinely work: FIFO -> mixer output -> HLS or Icecast encode ---
   const apiClient = new ApiClient(config, logger);
-  const streamSettings = await fetchStreamSettingsAtBoot(apiClient, logger);
+  const { settings: streamSettings, fromApi } = await fetchStreamSettingsAtBoot(apiClient, logger);
   logger.info({ streamSettings }, "using stream settings");
-  const encoder: Encoder = streamSettings.lowLatencyEnabled
-    ? new LowLatencyEncoder(config, streamSettings, logger)
-    : new MasterEncoder(config, streamSettings, logger);
-  encoder.start();
+  // Output errors can happen before NATS is up (the pipeline starts first); they go to the log until the status
+  // publisher exists, then out as `status.error` too.
+  let unpublishedOutputError: string | null = null;
+  let publishOutputError = (message: string): void => {
+    // The pipeline reports each distinct reason once, so the latest one is replayed when the publisher exists.
+    unpublishedOutputError = message;
+    logger.warn({ message }, "output error (not published yet)");
+  };
+  // Also kept by the OutputHost (built right below) for the heartbeat's `outputError`.
+  let noteOutputError: (message: string) => void = () => {};
+  const reportOutputError = (message: string): void => {
+    noteOutputError(message);
+    publishOutputError(message);
+  };
+  const buildPipeline = (settings: StreamSettingsDTO) => createOutputPipeline(config, settings, logger, reportOutputError);
+  const { pipeline, refusal } = buildPipeline(streamSettings);
+  if (refusal) logger.error({ refusal }, "refusing the saved output mode");
+  // Held by HealthMonitor and shutdown, so the pipeline inside can be swapped ("Apply and Restart", OutputReloader).
+  const output = new OutputHost(pipeline, {
+    updatedAt: fromApi ? streamSettings.updatedAt : null,
+    settings: streamSettings,
+    refusal,
+  });
+  noteOutputError = (message) => output.noteError(message);
+  output.start();
 
-  const healthMonitor = new HealthMonitor(encoder);
+  const healthMonitor = new HealthMonitor(output);
 
   const fifoWriter = new FifoWriter(config.pcmFifoPath, logger);
   fifoWriter.open();
@@ -81,6 +97,9 @@ async function main(): Promise<void> {
   const getLiveState = () =>
     liveMicController ? liveMicController.snapshot() : { sessions: [], session: null, musicVolume: mixer.musicVolume };
   const statusPublisher = new StatusPublisher(natsClient, healthMonitor, mixer, logger, config.hlsOutputDir, getLiveState);
+  publishOutputError = (message) => statusPublisher.publishError("output", message);
+  if (unpublishedOutputError) statusPublisher.publishError("output", unpublishedOutputError);
+  if (refusal) statusPublisher.publishError("output", refusal, "critical", false);
   // --- realtime monitor: the resolved mix state for the control panel (status.monitor), re-sent on every
   // heartbeat tick, on every live-mic change and whenever the mixer's mic duck engages or releases ---
   const monitorState = new MonitorStateTracker({
@@ -110,7 +129,22 @@ async function main(): Promise<void> {
   const jingleController = new JingleController(mixer, statusPublisher, monitorState, logger);
   const relayController = new RelayController(mixer, queueController, statusPublisher, monitorState, logger);
 
-  startCommandRouter(natsClient, logger, { queueController, jingleController, relayController, liveMicController });
+  const outputReloader = new OutputReloader({
+    host: output,
+    fetchSettings: () => apiClient.fetchStreamSettings(),
+    build: buildPipeline,
+    reportRefusal: (message) => statusPublisher.publishError("output", message, "critical", false),
+    logger: logger.child({ component: "outputReloader" }),
+    onSettled: () => statusPublisher.publishHeartbeat(),
+  });
+
+  startCommandRouter(natsClient, logger, {
+    queueController,
+    jingleController,
+    relayController,
+    liveMicController,
+    outputReloader,
+  });
   queueController.start();
 
   await liveMicServer.start();
@@ -128,7 +162,7 @@ async function main(): Promise<void> {
     await liveMicServer.stop().catch((err: unknown) => logger.warn({ err }, "error stopping live-mic websocket server"));
     liveMicController?.shutdown();
     mixer.stop();
-    encoder.stop();
+    await output.stop();
     fifoWriter.close();
 
     try {

@@ -1,19 +1,37 @@
+import type { StreamOutputMode } from "@spectado/shared-types";
 import { useListenerStore } from "../lib/listenerStore";
 
-export const LISTENER_CHIP_TOOLTIP = "Listeners in the last minute (all HLS players)";
+/**
+ * What the number means, by the source that counted it (README "Listener counting"): the words after "Listeners" /
+ * "3 listeners". No source = a pre-0.6 api, which only counted HLS but did not say so.
+ */
+export function listenerChipDescription(source: StreamOutputMode | undefined): string {
+  if (source === "ICECAST") return "connected now (both stream qualities, all players)";
+  if (source === "HLS") return "in the last minute (all players)";
+  return "(all players)";
+}
+
+export function listenerChipTooltip(source: StreamOutputMode | undefined): string {
+  return `Listeners ${listenerChipDescription(source)}`;
+}
+
+export function listenerChipAriaLabel(listeners: number, source: StreamOutputMode | undefined): string {
+  return `${listeners} ${listeners === 1 ? "listener" : "listeners"} ${listenerChipDescription(source)}`;
+}
 
 /**
- * TopBar listener counter (v0.5.0, ADR-0020): a headphone icon and the live count from listenerStore. Hidden until
- * the first reading arrives. Includes the panel's own Stream monitor and every other HLS player (web player,
- * VLC, apps), see README "Listener counting" for what is and isn't counted.
+ * TopBar listener counter (v0.5.0 ADR-0020, v0.6.0 ADR-0023): a headphone icon and the live count from
+ * listenerStore. Hidden until the first reading arrives. Counted from the active output (HLS: distinct players in
+ * the last 60 s; Icecast: open connections on both mounts) and includes the panel's own Stream monitor and every
+ * other player (web player, VLC, apps), see README "Listener counting" for what is and isn't counted.
  */
 export function ListenerCountChip() {
   const count = useListenerStore((s) => s.count);
   if (!count) return null;
   return (
     <span
-      title={LISTENER_CHIP_TOOLTIP}
-      aria-label={`${count.listeners} ${count.listeners === 1 ? "listener" : "listeners"} in the last minute (all HLS players)`}
+      title={listenerChipTooltip(count.source)}
+      aria-label={listenerChipAriaLabel(count.listeners, count.source)}
       data-testid="listener-count"
       className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-slate-500"
     >

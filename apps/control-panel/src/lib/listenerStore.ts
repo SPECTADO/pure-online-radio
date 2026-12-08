@@ -4,8 +4,9 @@ import { apiClient } from "./apiClient";
 import { natsClient } from "./natsClient";
 
 /**
- * The TopBar listener count (v0.5.0 brief §2/§3, ADR-0020): distinct HLS clients that fetched a playlist in the last
- * minute. Loaded with `GET /status/listeners` on start and after a NATS reconnect, then followed live on the api's
+ * The TopBar listener count (v0.5.0 brief §2/§3, ADR-0020; v0.6.0 ADR-0023), from the active output's source:
+ * distinct HLS clients that fetched a playlist in the last minute, or open Icecast connections. Loaded with
+ * `GET /status/listeners` on start and after a NATS reconnect, then followed live on the api's
  * `radio.control.listeners` broadcast (every 10 s) -- the same pattern as presenceStore.
  */
 interface ListenerState {

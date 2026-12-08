@@ -1,5 +1,5 @@
 # Builds every image of the stack from source and publishes it to GitHub Packages (GHCR):
-#   ghcr.io/<owner>/<repo>/{api,encoder,webserver,nats,garage,garage-init}
+#   ghcr.io/<owner>/<repo>/{api,encoder,webserver,nats,icecast,garage,garage-init}
 #
 #   push to main      -> :edge and :sha-<short>
 #   tag vX.Y.Z        -> :X.Y.Z, :X.Y and :latest
@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [api, encoder, webserver, nats, garage, garage-init]
+        image: [api, encoder, webserver, nats, icecast, garage, garage-init]
         arch: [amd64, arm64]
         include:
           - arch: amd64
@@ -55,6 +55,9 @@ jobs:
           - image: nats
             context: infra/docker/nats
             file: infra/docker/nats/Dockerfile
+          - image: icecast
+            context: infra/docker/icecast
+            file: infra/docker/icecast/Dockerfile
           - image: garage
             context: infra/docker/garage
             file: infra/docker/garage/Dockerfile.server
@@ -126,7 +129,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [api, encoder, webserver, nats, garage, garage-init]
+        image: [api, encoder, webserver, nats, icecast, garage, garage-init]
     steps:
       - name: Image name
         id: name

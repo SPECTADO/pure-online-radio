@@ -9,6 +9,7 @@ import { FfmpegProcess } from "./ffmpegProcess.js";
 const INITIAL_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 8_000;
 const HEALTHY_UPTIME_MS = 10_000;
+const STOP_KILL_AFTER_MS = 3_000;
 
 const LOW_FIFO_NAME = "ll_low.fifo";
 const HIGH_FIFO_NAME = "ll_high.fifo";
@@ -136,7 +137,10 @@ export function buildGpacArgs(config: EncoderConfig, stream: StreamSettingsDTO, 
  * README section for the fuller writeup.
  */
 export class LowLatencyEncoder {
+  readonly outputMode = "HLS" as const;
   private ffmpeg: FfmpegProcess | null = null;
+  /** Settles when both processes of the current group have exited (already settled when none is running). */
+  private groupExited: Promise<void> = Promise.resolve();
   private gpac: FfmpegProcess | null = null;
   private stopped = true;
   private restartTimer: NodeJS.Timeout | null = null;
@@ -155,13 +159,20 @@ export class LowLatencyEncoder {
     this.spawnGroup();
   }
 
-  stop(): void {
+  /** Settles once ffmpeg (the master FIFO's reader) and gpac have both exited. */
+  stop(): Promise<void> {
     this.stopped = true;
     if (this.restartTimer) clearTimeout(this.restartTimer);
     if (this.healthyResetTimer) clearTimeout(this.healthyResetTimer);
     this.healthy = false;
-    this.ffmpeg?.kill("SIGTERM");
-    this.gpac?.kill("SIGTERM");
+    const { ffmpeg, gpac } = this;
+    ffmpeg?.kill("SIGTERM");
+    gpac?.kill("SIGTERM");
+    const escalation = setTimeout(() => {
+      ffmpeg?.kill("SIGKILL");
+      gpac?.kill("SIGKILL");
+    }, STOP_KILL_AFTER_MS);
+    return this.groupExited.finally(() => clearTimeout(escalation));
   }
 
   isHealthy(): boolean {
@@ -224,6 +235,16 @@ export class LowLatencyEncoder {
     const ffmpeg = new FfmpegProcess("ffmpeg", buildLlEncodeArgs(this.config, this.streamSettings, lowFifo, highFifo), this.logger);
     this.ffmpeg = ffmpeg;
     ffmpeg.on("stderr", (line: string) => this.logger.debug({ line }, "ffmpeg[ll-encode]"));
+
+    // An 'exit', or an 'error' without a pid (a failed spawn), is the end of each process.
+    const exitOf = (proc: FfmpegProcess) =>
+      new Promise<void>((resolve) => {
+        proc.once("exit", () => resolve());
+        proc.on("error", () => {
+          if (proc.pid === undefined) resolve();
+        });
+      });
+    this.groupExited = Promise.all([exitOf(gpac), exitOf(ffmpeg)]).then(() => undefined);
 
     let groupExited = false;
     const handleExit = (source: "ffmpeg" | "gpac") => (code: number | null, signal: NodeJS.Signals | null) => {
