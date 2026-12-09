@@ -11,6 +11,8 @@ import type { Logger } from "../util/logger.js";
 const RING_BUFFER_CAPACITY_FRAMES = 250;
 /** How long to wait for the first audio frame before treating the relay as failed-to-connect. */
 const CONNECT_TIMEOUT_MS = 10_000;
+/** The image's FFmpeg with a mandatory connect-time address guard. Never fall back to the unguarded binary. */
+const RELAY_FFMPEG = "/usr/local/bin/ffmpeg-relay";
 
 /** The only protocols a relay's ffmpeg may open: no file:, concat:, pipe:, ftp: ... (crypto is HLS's AES layer). */
 export const RELAY_PROTOCOL_WHITELIST = "http,https,tcp,tls,crypto";
@@ -131,7 +133,16 @@ export class RelaySource extends EventEmitter implements Source {
   private buildProcess(): FfmpegProcess {
     this.framer.reset();
 
-    const proc = new FfmpegProcess("ffmpeg", relayFfmpegArgs(this.directive.url), this.logger);
+    // A forward proxy would open the upstream connection outside the address guard.
+    const proc = new FfmpegProcess(RELAY_FFMPEG, relayFfmpegArgs(this.directive.url), this.logger, {
+      ...process.env,
+      http_proxy: "",
+      https_proxy: "",
+      all_proxy: "",
+      HTTP_PROXY: "",
+      HTTPS_PROXY: "",
+      ALL_PROXY: "",
+    });
 
     proc.on("stdout", (chunk: Buffer) => {
       if (this.destroyed) return;

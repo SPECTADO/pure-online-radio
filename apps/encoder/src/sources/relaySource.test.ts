@@ -2,16 +2,18 @@ import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { silentLogger } from "../__tests__/helpers.js";
 
-const spawned: string[][] = [];
+const spawned: { command: string; env: NodeJS.ProcessEnv }[] = [];
 vi.mock("../process/ffmpegProcess.js", () => ({
   FfmpegProcess: class extends EventEmitter {
     kill = vi.fn();
     constructor(
-      _command: string,
-      readonly args: string[],
+      command: string,
+      _args: string[],
+      _logger: unknown,
+      env: NodeJS.ProcessEnv,
     ) {
       super();
-      spawned.push(args);
+      spawned.push({ command, env });
     }
     start(): void {}
   },
@@ -45,10 +47,12 @@ describe("relay ffmpeg input", () => {
 });
 
 describe("RelaySource", () => {
-  it("starts ffmpeg for an http(s) URL", () => {
+  it("uses the guarded decoder and disables environment proxy routing", () => {
+    vi.stubEnv("http_proxy", "http://proxy.example/");
     const source = new RelaySource({ relayId: "r1", url: "http://a.example/live", onFailure: "retry" }, silentLogger());
-    expect(spawned).toHaveLength(1);
     source.destroy();
+    vi.unstubAllEnvs();
+    expect(spawned).toMatchObject([{ command: "/usr/local/bin/ffmpeg-relay", env: { http_proxy: "" } }]);
   });
 
   it.each(["retry", "fallbackToQueue"] as const)("never starts ffmpeg for a non-http URL and reports it failed (onFailure %s)", async (onFailure) => {

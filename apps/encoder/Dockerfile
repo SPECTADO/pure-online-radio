@@ -53,7 +53,7 @@ RUN git clone --depth 1 --branch ${GPAC_REF} https://github.com/gpac/gpac.git /g
 WORKDIR /gpac_public
 RUN ./configure --static-bin && make -j"$(nproc)" && make install
 
-FROM node:24.22.3-bookworm-slim AS base
+FROM node:24.22.3-bookworm-slim AS media-base
 # ffmpeg lives on this shared base (not just the final runtime stage) so the
 # docker-compose.override.yml dev service — which targets "builder" directly
 # for hot reload, skipping "runtime" entirely — can still actually spawn it.
@@ -61,6 +61,28 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=gpac-builder /usr/local/bin/gpac /usr/local/bin/gpac
+
+FROM media-base AS relay-guard-builder
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev patchelf \
+    && rm -rf /var/lib/apt/lists/*
+COPY apps/encoder/docker/relay-network-guard.c /tmp/relay-network-guard.c
+# Add a required ELF dependency rather than using LD_PRELOAD, which the loader
+# can ignore if the library is missing. Only relay decoders use this executable.
+RUN gcc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -shared /tmp/relay-network-guard.c \
+        -o /usr/local/lib/relay-network-guard.so -ldl \
+    && cp /usr/bin/ffmpeg /usr/local/bin/ffmpeg-relay \
+    && patchelf --add-needed /usr/local/lib/relay-network-guard.so /usr/local/bin/ffmpeg-relay
+
+FROM media-base AS base
+COPY --from=relay-guard-builder /usr/local/lib/relay-network-guard.so /usr/local/lib/
+COPY --from=relay-guard-builder /usr/local/bin/ffmpeg-relay /usr/local/bin/
+# Check the actual runtime binary's symbol binding. A loopback connect must fail
+# with our EACCES, even if the installed FFmpeg or dynamic loader changes.
+RUN if output="$(RELAY_ALLOW_PRIVATE_NETWORKS=false http_proxy= no_proxy= \
+        /usr/local/bin/ffmpeg-relay -nostdin -loglevel error -i http://127.0.0.1:1 -f null - 2>&1)"; then \
+        exit 1; \
+    fi; printf '%s\n' "$output" | grep -F 'Connection to tcp://127.0.0.1:1 failed: Permission denied'
 
 FROM base AS builder
 RUN corepack enable && corepack prepare pnpm@10.34.9 --activate

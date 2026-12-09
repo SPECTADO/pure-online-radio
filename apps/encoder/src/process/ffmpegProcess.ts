@@ -45,13 +45,14 @@ export class FfmpegProcess extends EventEmitter {
     private readonly command: string,
     private readonly args: string[],
     private readonly logger: Logger,
+    private readonly env?: NodeJS.ProcessEnv,
   ) {
     super();
   }
 
   start(): void {
     this.logger.info({ command: this.command, args: redactArgs(this.args) }, "spawning child process");
-    const child = spawn(this.command, this.args, { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(this.command, this.args, { stdio: ["pipe", "pipe", "pipe"], env: this.env });
     this.child = child;
 
     child.stdout.on("data", (chunk: Buffer) => {
