@@ -8,6 +8,7 @@ import {
   readBodyCapped,
   safeFetch,
 } from "../../lib/safeFetch.js";
+import { sniffImageType } from "../../lib/safeMedia.js";
 import { deleteObject, extensionFor, podcastImageKey, uploadObject } from "../../lib/storage.js";
 import {
   DEFAULT_REFRESH_INTERVAL_MINUTES,
@@ -252,9 +253,16 @@ export async function syncPodcastImage(
       return;
     }
     const body = await readBodyCapped(response, IMAGE_MAX_BYTES);
-    const key = podcastImageKey(podcast.id, extensionFor("", mimeType));
-    await uploadObject(key, body, mimeType);
-    await prisma.podcast.update({ where: { id: podcast.id }, data: { imageKey: key, imageMimeType: mimeType } });
+    // The publisher's Content-Type is a claim (image/svg+xml would run script when opened on the station's
+    // origin): the copy is kept only when its bytes are a raster image, under the detected type (lib/safeMedia.ts).
+    const imageType = sniffImageType(body);
+    if (!imageType) {
+      logger.warn({ podcastId: podcast.id, mimeType }, "podcast image is not a JPEG, PNG, WebP or GIF -- skipped");
+      return;
+    }
+    const key = podcastImageKey(podcast.id, extensionFor("", imageType));
+    await uploadObject(key, body, imageType);
+    await prisma.podcast.update({ where: { id: podcast.id }, data: { imageKey: key, imageMimeType: imageType } });
     if (podcast.imageKey && podcast.imageKey !== key) await deleteObject(podcast.imageKey).catch(() => undefined);
   } catch (err) {
     logger.warn({ err, podcastId: podcast.id }, "failed to copy podcast cover image");

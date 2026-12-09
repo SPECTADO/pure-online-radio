@@ -15,6 +15,18 @@ async function main() {
   // otherwise every `up` resets the password and logs the admin out again.
   const resetPassword = process.env.SEED_ADMIN_RESET_PASSWORD !== "false";
 
+  // "change-me" (the .env.example value, and the fallback above) is a published password. In production it is
+  // refused whenever this run would actually set it: for a new admin, or on a reset.
+  const isPlaceholder = /^change-?me/i.test(password.trim());
+  if (isPlaceholder && process.env.NODE_ENV === "production") {
+    const exists = (await prisma.user.findUnique({ where: { username }, select: { id: true } })) !== null;
+    if (!exists || resetPassword) {
+      throw new Error(
+        "Refusing to give the admin account the placeholder password from .env.example: set SEED_ADMIN_PASSWORD in .env",
+      );
+    }
+  }
+
   const passwordHash = await bcrypt.hash(password, 12);
 
   await prisma.user.upsert({

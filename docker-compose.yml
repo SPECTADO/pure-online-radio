@@ -28,7 +28,7 @@ services:
     image: postgres:16.16-alpine3.24
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env - see .env.example}
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
       - "pg_data:/var/lib/postgresql/data"
@@ -41,7 +41,7 @@ services:
 
   redis:
     image: redis:7.2.17-alpine3.22
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes"]
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env - see .env.example}", "--appendonly", "yes"]
     volumes:
       - "redis_data:/data"
     networks: [data]
@@ -95,9 +95,9 @@ services:
     volumes:
       - "./infra/docker/nats/nats-server.conf.template:/etc/nats/nats-server.conf.template:ro"
     environment:
-      API_NATS_PASSWORD: ${API_NATS_PASSWORD}
-      ENCODER_NATS_PASSWORD: ${ENCODER_NATS_PASSWORD}
-      CONTROL_PANEL_NATS_PASSWORD: ${CONTROL_PANEL_NATS_PASSWORD}
+      API_NATS_PASSWORD: ${API_NATS_PASSWORD:?set API_NATS_PASSWORD in .env - see .env.example}
+      ENCODER_NATS_PASSWORD: ${ENCODER_NATS_PASSWORD:?set ENCODER_NATS_PASSWORD in .env - see .env.example}
+      CONTROL_PANEL_NATS_PASSWORD: ${CONTROL_PANEL_NATS_PASSWORD:?set CONTROL_PANEL_NATS_PASSWORD in .env - see .env.example}
     # Also joins `edge`: webserver (edge-only) proxies /realtime directly to
     # nats:9222 for browser NATS-ws. Unlike postgres/redis/garage, NATS is
     # meant to be partially browser-reachable (with its own auth layer gating
@@ -164,15 +164,17 @@ services:
       MUSICBRAINZ_USER_AGENT: ${MUSICBRAINZ_USER_AGENT}
       NATS_URL: nats://nats:4222
       NATS_USER: api
-      API_NATS_PASSWORD: ${API_NATS_PASSWORD}
-      CONTROL_PANEL_NATS_PASSWORD: ${CONTROL_PANEL_NATS_PASSWORD}
-      JWT_SECRET: ${JWT_SECRET}
+      API_NATS_PASSWORD: ${API_NATS_PASSWORD:?set API_NATS_PASSWORD in .env - see .env.example}
+      CONTROL_PANEL_NATS_PASSWORD: ${CONTROL_PANEL_NATS_PASSWORD:?set CONTROL_PANEL_NATS_PASSWORD in .env - see .env.example}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env - see .env.example}
       JWT_ACCESS_TTL: ${JWT_ACCESS_TTL}
       JWT_REFRESH_TTL: ${JWT_REFRESH_TTL}
-      ENCODER_CALLBACK_TOKEN: ${ENCODER_CALLBACK_TOKEN}
+      ENCODER_CALLBACK_TOKEN: ${ENCODER_CALLBACK_TOKEN:?set ENCODER_CALLBACK_TOKEN in .env - see .env.example}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}
       COOKIE_SECURE: ${COOKIE_SECURE:-}
       PODCAST_ALLOW_PRIVATE_NETWORKS: ${PODCAST_ALLOW_PRIVATE_NETWORKS:-false}
+      RELAY_ALLOW_PRIVATE_NETWORKS: ${RELAY_ALLOW_PRIVATE_NETWORKS:-false}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       # The bundled Icecast, as the api reaches it over `edge`: /admin/stats feeds System Status, the listener
       # count while the Icecast output runs and the track-title push. Empty admin password = Icecast output not configured.
       ICECAST_URL: http://icecast:8000
@@ -181,7 +183,7 @@ services:
       # pnpm --filter @spectado/database db:seed` (per the README) picks up
       # the real .env values instead of the seed script's hardcoded defaults.
       SEED_ADMIN_USERNAME: ${SEED_ADMIN_USERNAME}
-      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?set SEED_ADMIN_PASSWORD in .env - see .env.example}
     depends_on:
       api-migrate:
         condition: service_completed_successfully
@@ -209,9 +211,9 @@ services:
     environment:
       NATS_URL: nats://nats:4222
       NATS_USER: encoder
-      NATS_PASSWORD: ${ENCODER_NATS_PASSWORD}
+      NATS_PASSWORD: ${ENCODER_NATS_PASSWORD:?set ENCODER_NATS_PASSWORD in .env - see .env.example}
       API_CALLBACK_URL: http://api:3000/internal
-      API_CALLBACK_TOKEN: ${ENCODER_CALLBACK_TOKEN}
+      API_CALLBACK_TOKEN: ${ENCODER_CALLBACK_TOKEN:?set ENCODER_CALLBACK_TOKEN in .env - see .env.example}
       HLS_OUTPUT_DIR: /data/hls
       # The Icecast output pushes both mounts to the bundled icecast:8000 with this. Empty = the encoder refuses
       # the Icecast output and reports an error (the HLS output is not affected).

@@ -208,6 +208,7 @@ elements); browsers without it can only monitor on the system default output.
 - [Deployment](#deployment)
 - [Podcasts](#podcasts)
 - [Users and permissions](#users-and-permissions)
+- [Security](#security)
 - [Listener counting](#listener-counting)
 - [Reporting](#reporting)
 - [Icecast output](#icecast-output)
@@ -313,8 +314,10 @@ particular is never reached by a browser or by the encoder directly — uploads/
 encoder only ever receives a short-lived presigned URL (or, for a podcast episode, a signed URL of the api's own
 stream proxy). The **api** makes outbound internet requests to podcast publishers (feeds, cover images, episode
 audio); every one goes through `apps/api/src/lib/safeFetch.ts`, which refuses private/loopback/link-local addresses
-on every redirect hop unless `PODCAST_ALLOW_PRIVATE_NETWORKS=true`. The encoder never opens a feed-supplied URL
-itself, so a third-party feed can't point it at `http://nats:8222/...` or a LAN host.
+on every redirect hop unless `PODCAST_ALLOW_PRIVATE_NETWORKS=true`, and checks the address again when the connection
+is opened (0.8.0), so a host cannot pass the check and then resolve to an internal address. The encoder never opens a
+feed-supplied URL itself, so a third-party feed can't point it at `http://nats:8222/...` or a LAN host. A relay URL
+is the one URL the encoder does open; see [Security](#security).
 
 ### Components
 
@@ -775,7 +778,8 @@ Seed an admin user and baseline data:
 docker compose exec api sh -c "pnpm --filter @spectado/database db:seed"
 ```
 
-Uses `SEED_ADMIN_USERNAME`/`SEED_ADMIN_PASSWORD` from `.env` (defaults to `admin` / `change-me`). Without
+Uses `SEED_ADMIN_USERNAME`/`SEED_ADMIN_PASSWORD` from `.env` (defaults to `admin` / `change-me`; with
+`NODE_ENV=production` the seed refuses `change-me`). Without
 `SEED_ADMIN_RESET_PASSWORD=false` it resets that admin (password, active, role ADMIN) and logs it out everywhere,
 so log in again afterwards. The dev `api-migrate` service only migrates; it never seeds.
 
@@ -965,7 +969,8 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 
 For running a checkout without the published images. `docker-compose.prod.yml` is never auto-merged — it adds
 `restart: unless-stopped` policies and `NODE_ENV=production` on top of the development base file. This path keeps the
-development layout: it needs the full `.env` from `.env.example` (rotate every `change-me`, generate the Garage keys),
+development layout: it needs the full `.env` from `.env.example` (replace every `change-me` — since 0.8.0 the api,
+the encoder and the seed refuse to run in production with them, see [Security](#security) — and generate the Garage keys),
 bind-mounts `apps/webserver/Caddyfile` and `infra/docker/garage/garage.toml`, and needs the seed step from
 [Getting started](#getting-started-local-development) run once by hand. The notes under "Things to know" apply here too.
 
@@ -1234,6 +1239,69 @@ Design and trade-offs: [ADR-0017](docs/adr/0017-presence-transport-http-heartbea
   over presence. A session whose user has no open panel tab is not shown as a
   chip (the sidebar's ON AIR box still shows it).
 - The panel loads `GET /presence` on start and after every NATS reconnect, and keeps the newest snapshot by `ts`.
+
+## Security
+
+What the stack does to keep a logged-in user, a remote content source or another website from getting further than
+they should. Added in 0.8.0 after a security review of the code; each item is covered by unit tests and was checked
+against the local development stack, not against a production install.
+
+- **Uploaded and fetched media is never trusted for its type** (`apps/api/src/lib/safeMedia.ts`). Cover art, the
+  station logo and podcast images are served from the station's own origin, so a file served as `text/html` or
+  `image/svg+xml` there would run script as whoever opens it. An image is stored only when its bytes are a JPEG, PNG,
+  WebP or GIF, under the detected type: the `coverArt` and `logo` uploads are refused otherwise (`400`), and a
+  picture embedded in an audio file's tags or a podcast's cover image that is anything else is left out. SVG is not
+  accepted. Every route that serves stored or proxied media sends an allowlisted `Content-Type` (else
+  `application/octet-stream`), `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none';
+  sandbox`; that also covers objects stored by an older version. The podcast preview proxy no longer passes on the
+  publisher's `Content-Type`.
+- **Outbound requests** (podcast feeds, images, episode audio) go through `apps/api/src/lib/safeFetch.ts`. Private,
+  loopback and link-local addresses are refused before each hop and again at connect time, on the addresses the
+  socket is about to use, which closes DNS rebinding.
+- **Relay URLs** must be `http://` or `https://`, and their host must not resolve to a private address
+  (`RELAY_ALLOW_PRIVATE_NETWORKS=true` allows a source on your own LAN; it is separate from the podcast switch). The
+  api checks when a relay is saved (`400` with the reason) and again right before it starts (a one-time relay is
+  marked FAILED, a recurring one skips that occurrence). The encoder limits the relay's ffmpeg to
+  `-protocol_whitelist http,https,tcp,tls,crypto` and never starts one for another scheme.
+  **Not covered:** ffmpeg resolves the host itself and follows the source's redirects, so a public URL that later
+  redirects to an internal address is still opened by the encoder (as an http(s) request whose response only reaches
+  the air if it decodes as audio). Give `relays.manage` only to people you trust with that.
+- **Library files on air**: the encoder's ffmpeg reads a song, jingle, ad or voice track as one http(s) object in
+  a plain audio container (`-protocol_whitelist`, `-max_redirects 0`, `-format_whitelist` in
+  `apps/encoder/src/sources/queueSource.ts`). An upload that is really an HLS or concat playlist with audio frames
+  behind it passes the upload check, but it is no longer followed to the URLs or files it names; such an item fails
+  to play and the queue moves on.
+- **CORS** (`apps/api/src/middleware/cors.ts`): `/api/public/*` is readable from any origin without credentials;
+  every other route sends no CORS headers unless the request's origin is listed in `CORS_ALLOWED_ORIGINS` (empty by
+  default). The panel and the player are same-origin and need nothing. Before 0.8.0 the api reflected any origin
+  with credentials, which let any other site on the same registrable domain or another port of the same host act as
+  the logged-in manager. A write (anything but GET/HEAD/OPTIONS) that the browser labels `Sec-Fetch-Site: same-site`
+  or `cross-site` is refused with `403` unless its origin is listed, because closing CORS alone does not stop a
+  form post or an upload sent from a sibling subdomain. Browsers do not send that header on a plain-http address
+  other than localhost, so there this second check does nothing.
+- **Live mic slots**: session ids are visible to every logged-in user, so a socket that names a real session but
+  never authenticates may not hold a connection slot against the presenter. Only open sockets count against the 32
+  slots, and a new connection evicts the oldest socket still waiting for its hello: first one from the same client
+  address (more than 2), then one of the same session (more than 3), then any when all slots are taken.
+  Authenticated sockets are never evicted. **Not covered:** a flood from several addresses that all name the
+  presenter's session can still push the presenter's socket out between its connect and its hello. That can break
+  a reconnect, not a session that is connected; closing it needs the token in the websocket handshake.
+- **Placeholder secrets are refused in production.** With `NODE_ENV=production` the api does not start while
+  `JWT_SECRET`, `ENCODER_CALLBACK_TOKEN`, `API_NATS_PASSWORD` or `CONTROL_PANEL_NATS_PASSWORD` still is a `change-me`
+  value from `.env.example`, or `JWT_SECRET` is shorter than 32 characters; the encoder refuses its two the same way,
+  and the seed refuses to give the admin the password `change-me`. In development the api only prints a warning.
+  `deploy/install.sh` always generated random values; this protects an install built from the repository.
+  `docker-compose.yml` now also fails with a clear message when one of these variables is missing.
+  Not checked: the Postgres, Redis, Garage and Icecast passwords, and an api started from `docker-compose.yml`
+  alone with `NODE_ENV=development` (it only warns).
+- **Dev only:** the Vite dev servers (published on the LAN on 5173/5174) answer `404` for `/api/internal*`, as Caddy
+  does (the path is checked after normalisation).
+
+Known and not changed in 0.8.0: every logged-in user can read and download the whole audio library (permissions
+gate writes, not reads); the NATS read credential handed to the panel is one shared static password, so a
+deactivated user who kept it can still read live status until `CONTROL_PANEL_NATS_PASSWORD` is rotated; logging out
+does not revoke the refresh token (changing the password or "log out everywhere" does); a `users.manage` manager
+can deactivate or remove keys from a non-admin user who holds keys the manager lacks.
 
 ## Listener counting
 
@@ -1683,6 +1751,7 @@ effect from `.env` unless you add them to the service's `environment:` in `docke
 | `API_NATS_PASSWORD` / `ENCODER_NATS_PASSWORD` / `CONTROL_PANEL_NATS_PASSWORD` | nats, api, encoder             | Per-role NATS credentials; permissions enforced server-side in `infra/docker/nats/nats-server.conf.template`                                                                               |
 | `ENCODER_CALLBACK_TOKEN`                                                      | api, encoder                   | Shared secret guarding `GET /internal/playback/next` (and HMAC key of the encoder's signed podcast stream URLs)                                                                            |
 | `PODCAST_ALLOW_PRIVATE_NETWORKS`                                              | api                            | `false` (default): every podcast fetch (feed, cover image, episode audio — on air and in previews) is refused when any hop resolves to a private/loopback/link-local address. `true` only if you subscribe to feeds hosted on your LAN — it also lets a feed reach the stack's internal services |
+| `RELAY_ALLOW_PRIVATE_NETWORKS`                                                | api                            | 0.8.0. `false` (default): a relay URL whose host resolves to a private/loopback/link-local address is refused when saved and when due. `true` if you relay a source on your LAN (a studio encoder, a test stream on the Docker host). Relay URLs must be http(s) either way. See [Security](#security) |
 | `INTERNAL_API_URL`                                                            | api                            | Optional (default `http://api:3000`): the api's base URL as the encoder reaches it, used in podcast stream URLs. Only change it if you rename the `api` service; not wired through compose |
 | `ICECAST_SOURCE_PASSWORD`                                                     | icecast, encoder               | Optional, 0.6.0 (`openssl rand -hex 24`; `install.sh` generates it, also on a re-run). **icecast:** the password a source must present (user `source`). **encoder:** pushes `/low` and `/high` with it while the Icecast output is on (never in the URL, masked in its logs). Empty = Icecast picks a random one on every start (so nothing can connect) and the encoder refuses the Icecast output and publishes a critical error; HLS is unaffected |
 | `ICECAST_ADMIN_PASSWORD`                                                      | icecast, api                   | Optional, 0.6.0 (`openssl rand -hex 24`; generated by `install.sh`). **icecast:** the admin login (user `admin`). **api:** polls `GET /admin/stats` with it every 10 s (listener count while Icecast runs, System Status) and sets track titles over `/admin/metadata`. Empty = Icecast picks a random one; the api never calls Icecast, System Status says "Not configured" and Stream Settings will not save the Icecast output enabled (409; the switch is disabled) |
@@ -1690,10 +1759,11 @@ effect from `.env` unless you add them to the service's `environment:` in `docke
 | `ICECAST_URL`                                                                 | api                            | Optional (default `http://icecast:8000`; compose sets it, there is no external-Icecast support): where the api reaches the bundled Icecast |
 | `ICECAST_HOST`, `ICECAST_PORT`                                                | encoder                        | Optional (defaults `icecast` and `8000`): where the encoder pushes the mounts. Read by the encoder but not wired through compose, so they have no effect from `.env` |
 | `PCM_HLS_FIFO_PATH`, `PCM_ICECAST_FIFO_PATH`, `HEALTH_FILE`                   | encoder                        | Optional (defaults `/run/encoder/pcm/hls.fifo`, `/run/encoder/pcm/icecast.fifo` and `/run/encoder/healthy`): the per-output PCM FIFOs (0.7.0; they replace the single `PCM_FIFO_PATH`) and the file the container healthcheck reads. Not wired through compose; the compose healthchecks assume the default `HEALTH_FILE` |
-| `JWT_SECRET`                                                                  | api                            | Signs the httpOnly access/refresh cookies issued on login                                                                                                                                  |
+| `JWT_SECRET`                                                                  | api                            | Signs the httpOnly access/refresh cookies issued on login. In production the api refuses the `.env.example` placeholder and anything under 32 characters (0.8.0)                                                                                                                                 |
 | `SEED_ADMIN_USERNAME`, `SEED_ADMIN_PASSWORD`, `SEED_ADMIN_RESET_PASSWORD`     | api-migrate (deploy), seed     | The seeded first admin. `SEED_ADMIN_RESET_PASSWORD=true` (deploy default `false`; unset = reset when you run the seed by hand) resets its password, re-activates it, restores ADMIN and logs it out everywhere — lockout recovery; set it back to `false` afterwards |
 | `PUBLIC_BASE_URL`                                                             | api                            | Public origin; drives the NATS-ws URL handed to the control panel, the absolute listener URLs (`GET /public/stream`, Stream Settings → Listener URLs) and (by its scheme) the auth cookies' `Secure` flag. The SPAs' `env-config.js` is same-origin (`/api`) and no longer uses it |
 | `COOKIE_SECURE`                                                               | api                            | Optional `true`/`false` override for the auth cookies' `Secure` flag (default: follows `PUBLIC_BASE_URL`'s scheme)                                                                          |
+| `CORS_ALLOWED_ORIGINS`                                                        | api                            | Optional, 0.8.0 (empty by default): other origins allowed to call the manager api with the login cookies, comma-separated exact origins (`https://tools.example.com`). `/api/public/*` is readable from any origin regardless. See [Security](#security) |
 | `WEBSERVER_HOST_PORT`                                                         | webserver                      | Host port Caddy binds to for HTTP (default `80`) — change if that port is already taken locally                                                                                             |
 | `WEBSERVER_HTTPS_PORT`                                                        | webserver                      | Host port Caddy binds to for HTTPS (default `443`) — only serves anything when `SITE_ADDRESS` is set, but is **always bound**, so it must be free (or changed, e.g. `8443`) locally too |
 | `SITE_ADDRESS`                                                                | webserver                      | Unset = plain HTTP on any hostname (local/LAN). A real public domain = automatic Let's Encrypt HTTPS for that domain. See Deployment                                                        |
@@ -1717,6 +1787,17 @@ audit-logged (`CommandAuditLog` in Postgres) server-side.
 ## Implementation status
 
 The project started as an infrastructure-first scaffold; every feature below has since been implemented. Current breakdown:
+
+**v0.8.0 (security fixes) — released on the owner's instruction (2026-12-09).** Seven findings of a security review
+of the code are fixed ([Security](#security), [CHANGELOG](CHANGELOG.md)): stored XSS through the type of an
+embedded cover picture, an uploaded image or a podcast image, and through the podcast preview proxy (both led to
+taking over an admin session); DNS rebinding around the private-network guard; relay URLs of any scheme and host;
+CORS that reflected any origin with credentials; live-mic connection slots that anyone knowing a session id could
+fill; and placeholder secrets accepted in production. An independent check of the fixes found more (a remote
+server could crash the api through the new fetch code, library files could be playlists that ffmpeg followed, the
+mic slots could still be filled), fixed in the same release. Covered by unit tests and checked against the local
+development stack (plain HTTP); not tried on a production install, and the panel was not clicked through by hand
+after the change. The second round of fixes was not checked independently again.
 
 **v0.4.0 (multi-user)** — users with per-user permissions, user management and audit, a permission-aware panel,
 presence and several presenters on the live mic — is released (2026-12-07): covered by automated tests (all five
@@ -2069,7 +2150,9 @@ switching in hls.js and Safari on a slow connection. LL-HLS and the Icecast push
   `relay.ended`) from a crash/drop (any other exit code, left to the supervisor's own backoff), and — per
   `RelayStartCommand.onFailure` (always `fallbackToQueue` today) — falls back to the queue and reports a real
   `ExternalStreamStatus.FAILED` if the relay never produces any audio within a 10s connect timeout, rather than
-  leaving dead air indefinitely.
+  leaving dead air indefinitely. Since 0.8.0 a relay URL must be http(s) and must not point at a private address
+  (checked when saved and again before the start), and the relay's ffmpeg is limited to the http(s) protocols
+  ([Security](#security)).
 - **Clock Wheels** (`ClockWheel`/`ClockWheelSlot`/`ClockWheelStep`) — the lowest-priority queue-fill tier: one
   required **Default** wheel (seeded, never deletable, no day/time window of its own) plus any number of
   manager-defined wheels, each with one or more weekday+time-range slots (midnight-wraparound slots handled, e.g. a
@@ -2919,6 +3002,28 @@ tokens minted before that are rejected. Log in again.
 **A weekly/interval rule or clock-wheel slot fires at the "wrong" hour.** Those times are UTC wall-clock (labeled
 "UTC" in the editors); a ONE_TIME date/time, by contrast, is entered in your browser's local time. There's no station
 timezone setting yet — enter UTC.
+
+**Saving a relay returns `400 this URL cannot be relayed: ...`** (0.8.0). A relay URL must start with `http://` or
+`https://` (not `rtmp://`, `icy://`, `srt://`, ...) and its host must not resolve to a private, loopback or
+link-local address. For a source on your own LAN, or a test stream on the Docker host (`host.docker.internal`), set
+`RELAY_ALLOW_PRIVATE_NETWORKS=true` for the api and recreate it (`docker compose up -d --no-deps api`). A relay
+saved before 0.8.0 with such a URL does not start when it is due: a one-time relay is marked FAILED (edit it to
+arm it again), a recurring one skips the occurrence.
+
+**Uploading cover art or a station logo returns `400 the image must be a JPEG, PNG, WebP or GIF file`** (0.8.0).
+The file's bytes are checked, not its name or declared type, and SVG is refused on purpose (an SVG served from the
+station's address can run script). Convert the image. A song whose embedded picture is something else is imported
+without a cover.
+
+**The api or the encoder exits at start with `Refusing to start with insecure secrets`** (0.8.0). `NODE_ENV` is
+`production` and `.env` still has a `change-me` value from `.env.example` (or a `JWT_SECRET` under 32 characters).
+Replace each named variable with a random value (`openssl rand -hex 32`) and recreate the service; changing
+`JWT_SECRET` logs everyone out, and the NATS passwords must be changed for `nats` at the same time (see "Rotated a
+password..." below). The seed says `Refusing to give the admin account the placeholder password` for the same reason.
+
+**Another website of yours can no longer call the api from the browser** (0.8.0). Only `/api/public/*` answers
+cross-origin requests now. For a tool on another origin that must act with the manager's login, list its origin in
+`CORS_ALLOWED_ORIGINS`.
 
 **Adding a podcast feed returns `422 feed URL points to a private/internal address`.** This is the SSRF guard
 (`apps/api/src/lib/safeFetch.ts`). It refuses any feed, cover image or episode URL that resolves to a private,

@@ -4,6 +4,7 @@ import { CreateExternalStreamRequestSchema, ExternalStreamSchema, type ExternalS
 import { triggerBookkeepingOnEdit, triggerFromPrisma, triggerToPrismaData } from "../../lib/scheduleTrigger.js";
 import { publishRelayStopCommand } from "../../nats/publishers.js";
 import { allow, authOnly } from "../../middleware/routeAccess.js";
+import { relayUrlProblem } from "./relayUrl.js";
 
 export const externalStreamsRoutes = Router();
 
@@ -44,6 +45,11 @@ externalStreamsRoutes.post("/", allow("relays.manage"), async (req, res) => {
   }
 
   const { name, url, endBehavior, endAt, durationMs, ...trigger } = parsed.data;
+  const urlProblem = await relayUrlProblem(url);
+  if (urlProblem) {
+    res.status(400).json({ error: `this URL cannot be relayed: ${urlProblem}` });
+    return;
+  }
 
   const stream = await prisma.externalStream.create({
     data: {
@@ -82,6 +88,11 @@ externalStreamsRoutes.patch("/:id", allow("relays.manage"), async (req, res) => 
   }
 
   const { name, url, endBehavior, endAt, durationMs, ...trigger } = parsed.data;
+  const urlProblem = await relayUrlProblem(url);
+  if (urlProblem) {
+    res.status(400).json({ error: `this URL cannot be relayed: ${urlProblem}` });
+    return;
+  }
 
   const stream = await prisma.externalStream.update({
     where: { id: existing.id },

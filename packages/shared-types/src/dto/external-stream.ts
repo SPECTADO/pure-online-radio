@@ -2,6 +2,16 @@ import { z } from "zod";
 import { ExternalStreamEndBehaviorSchema, ExternalStreamStatusSchema, ScheduleTriggerTypeSchema } from "./common.js";
 import { refineScheduleTrigger, ScheduleTriggerSchema } from "./schedule-trigger.js";
 
+/**
+ * A relay's source URL: http(s) only. The encoder hands it to ffmpeg, which would otherwise open file:, concat:,
+ * pipe: and every other protocol it knows from inside the encoder container. Credentials in the URL stay allowed
+ * (a password-protected Icecast mount). The api also refuses hosts on a private network (README "Relays").
+ */
+export const RelayUrlSchema = z
+  .string()
+  .url()
+  .refine((value) => /^https?:\/\//i.test(value), { message: "the relay URL must start with http:// or https://" });
+
 export const ExternalStreamSchema = ScheduleTriggerSchema.extend({
   id: z.string(),
   name: z.string(),
@@ -48,7 +58,7 @@ function refineEndBehavior(
 
 export const CreateExternalStreamRequestSchema = ScheduleTriggerSchema.extend({
   name: z.string().min(1),
-  url: z.string().url(),
+  url: RelayUrlSchema,
   endBehavior: ExternalStreamEndBehaviorSchema.default("NATURAL"),
   endAt: z.string().datetime().nullable().optional(),
   durationMs: z.number().int().positive().nullable().optional(),

@@ -8,10 +8,9 @@ import {
   type NowPlayingDTO,
 } from "@spectado/shared-types";
 import { publicRateLimit } from "../../middleware/rateLimit.js";
-import { getObjectStream } from "../../lib/storage.js";
 import { getNowPlaying } from "../nowPlaying/nowPlayingCache.js";
 import { ensureStationSettings, toStationSettingsDTO } from "../settings/stationSettings.js";
-import { pipeObjectToResponse } from "../../lib/streamAudioResponse.js";
+import { streamImageResponse } from "../../lib/streamAudioResponse.js";
 import { publicRoute, reviewedMiddleware } from "../../middleware/routeAccess.js";
 import { getPublicStream } from "./publicStream.js";
 
@@ -59,10 +58,7 @@ publicRoutes.get("/station/logo", publicRoute(), async (_req, res) => {
     return;
   }
 
-  const { body, contentType } = await getObjectStream(settings.logoKey);
-  res.setHeader("Content-Type", contentType);
-  res.setHeader("Cache-Control", "public, max-age=300");
-  await pipeObjectToResponse(body, res);
+  await streamImageResponse(res, settings.logoKey, "public, max-age=300");
 });
 
 // A song's cover art for listeners: now-playing points here (lib/publicCoverArt.ts) because the library's own
@@ -77,10 +73,7 @@ publicRoutes.get("/songs/:id/cover-art", publicRoute(), async (req, res) => {
     return;
   }
 
-  const { body, contentType } = await getObjectStream(song.coverArtKey);
-  res.setHeader("Content-Type", contentType);
-  res.setHeader("Cache-Control", "public, max-age=300");
-  await pipeObjectToResponse(body, res);
+  await streamImageResponse(res, song.coverArtKey, "public, max-age=300");
 });
 
 // The Garage copy of a podcast's cover image (podcastIngest.ts syncPodcastImage) -- public because the
@@ -88,15 +81,12 @@ publicRoutes.get("/songs/:id/cover-art", publicRoute(), async (req, res) => {
 publicRoutes.get("/podcasts/:id/image", publicRoute(), async (req, res) => {
   const podcast = await prisma.podcast.findUnique({
     where: { id: req.params.id },
-    select: { imageKey: true, imageMimeType: true },
+    select: { imageKey: true },
   });
   if (!podcast?.imageKey) {
     res.status(404).json({ error: "no podcast image" });
     return;
   }
 
-  const { body, contentType } = await getObjectStream(podcast.imageKey);
-  res.setHeader("Content-Type", podcast.imageMimeType ?? contentType);
-  res.setHeader("Cache-Control", "public, max-age=300");
-  await pipeObjectToResponse(body, res);
+  await streamImageResponse(res, podcast.imageKey, "public, max-age=300");
 });

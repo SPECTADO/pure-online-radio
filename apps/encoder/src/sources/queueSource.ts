@@ -33,6 +33,24 @@ const STALL_CHECK_INTERVAL_MS = 1000;
 export const PODCAST_FORMAT_WHITELIST = "mp3,aac,mov,ogg,wav,flac,matroska";
 
 /**
+ * Demuxers a library file (song, jingle, ad, voice track) may use: plain audio containers. What matters is what is
+ * NOT here: hls, concat, and every other format that makes ffmpeg open further URLs or files named inside the
+ * input. The api accepts any upload that parses as audio, and a playlist followed by real MP3 frames does.
+ */
+export const LIBRARY_FORMAT_WHITELIST =
+  "mp3,aac,mov,ogg,wav,flac,matroska,aiff,asf,ac3,eac3,w64,caf,ape,wv,tta,dsf,amr,au,oma,mpc,mpc8";
+
+/**
+ * Input options for a library file (`url` is a presigned Garage URL): placed before -i. The file's content comes
+ * from whoever may upload, so ffmpeg may read exactly that one http(s) object as a plain audio container: no other
+ * protocol, no redirect, no playlist that names more URLs (an internal service, or a live stream put on air as a
+ * "song" around the relay permission).
+ */
+export function libraryInputArgs(): string[] {
+  return ["-protocol_whitelist", "http,https,tcp,tls,crypto", "-max_redirects", "0", "-format_whitelist", LIBRARY_FORMAT_WHITELIST];
+}
+
+/**
  * Input options for a PODCAST (ADR-0010: the episode streamed from the publisher through the api's guarded
  * stream proxy, whose signed URL is `directive.url`): placed after -re and before -i. The protocol whitelist
  * keeps the input from reaching file:/pipe:/etc.; the reconnect flags ride out hiccups mid-episode (resuming
@@ -128,7 +146,7 @@ export class QueueSource extends EventEmitter implements Source {
         // 10-100x real-time), which floods the ring buffer and drops nearly
         // the whole track before the mixer's 20ms tick can consume it.
         "-re",
-        ...(directive.mediaKind === "PODCAST" ? remoteInputArgs(HTTP_USER_AGENT) : []),
+        ...(directive.mediaKind === "PODCAST" ? remoteInputArgs(HTTP_USER_AGENT) : libraryInputArgs()),
         // -ss BEFORE -i is an input seek (fast, keyframe-ish demuxer skip
         // rather than decode-and-discard) -- must precede -i to take effect
         // that way. Omitted entirely when there's nothing to skip, since a

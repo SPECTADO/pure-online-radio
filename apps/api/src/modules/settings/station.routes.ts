@@ -9,6 +9,7 @@ import {
 import { ensurePermission } from "../../middleware/auth.js";
 import { stationLogoUpload } from "../../middleware/upload.js";
 import { optionalStringField, parseJsonField } from "../../lib/multipartFields.js";
+import { sniffImageType, UNSUPPORTED_IMAGE_ERROR } from "../../lib/safeMedia.js";
 import { deleteObject, extensionFor, stationLogoKey, uploadObject } from "../../lib/storage.js";
 import { ensureStationSettings, toStationSettingsDTO } from "./stationSettings.js";
 import { allowAny, authOnly } from "../../middleware/routeAccess.js";
@@ -125,10 +126,16 @@ stationRoutes.patch("/", allowAny("settings.station", "rules.manage"), stationLo
   const oldLogoKey = existing.logoKey;
   let newLogoKey: string | null = null;
   if (logoFile) {
-    newLogoKey = stationLogoKey(extensionFor(logoFile.originalname, logoFile.mimetype));
-    await uploadObject(newLogoKey, logoFile.buffer, logoFile.mimetype);
+    // Stored under the type its bytes have, never the client's claim; the logo is served publicly (lib/safeMedia.ts).
+    const logoType = sniffImageType(logoFile.buffer);
+    if (!logoType) {
+      res.status(400).json({ error: UNSUPPORTED_IMAGE_ERROR });
+      return;
+    }
+    newLogoKey = stationLogoKey(extensionFor("", logoType));
+    await uploadObject(newLogoKey, logoFile.buffer, logoType);
     data.logoKey = newLogoKey;
-    data.logoMimeType = logoFile.mimetype;
+    data.logoMimeType = logoType;
   } else if (parsed.data.removeLogo) {
     data.logoKey = null;
     data.logoMimeType = null;

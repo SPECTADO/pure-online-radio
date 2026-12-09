@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PlaybackModeSchema } from "../dto/common.js";
+import { RelayUrlSchema } from "../dto/external-stream.js";
 import { NowPlayingSchema } from "../dto/now-playing.js";
 import { PresenceSnapshotSchema } from "../dto/presence.js";
 import { ListenerCountSchema } from "../dto/listeners.js";
@@ -84,7 +85,7 @@ export const RelayStartCommandSchema = z.object({
   commandId: z.string(),
   relayId: z.string(),
   name: z.string(),
-  url: z.string().url(),
+  url: RelayUrlSchema,
   startAt: z.string().datetime(),
   // null = no forced end -- run until the source itself stops (ExternalStreamEndBehavior.NATURAL).
   endAt: z.string().datetime().nullable(),

@@ -23,6 +23,7 @@ const env = vi.hoisted(() => {
     S3_ACCESS_KEY_ID: "GK000000000000000000000000",
     S3_SECRET_ACCESS_KEY: "0".repeat(64),
     API_NATS_PASSWORD: "x",
+    CONTROL_PANEL_NATS_PASSWORD: "x",
     JWT_SECRET: "route-matrix-test-secret",
     ENCODER_CALLBACK_TOKEN: "encoder-token",
   };

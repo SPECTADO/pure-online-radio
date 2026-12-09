@@ -28,7 +28,7 @@ vi.mock("../process/ffmpegProcess.js", () => ({
   },
 }));
 
-const { QueueSource, REMOTE_STALL_TIMEOUT_MS, remoteInputArgs } = await import("./queueSource.js");
+const { LIBRARY_FORMAT_WHITELIST, QueueSource, REMOTE_STALL_TIMEOUT_MS, remoteInputArgs } = await import("./queueSource.js");
 const { HTTP_USER_AGENT } = await import("../util/appVersion.js");
 
 function directive(mediaKind: TrackDirectiveDTO["mediaKind"], url = "https://cdn.example/ep.mp3"): TrackDirectiveDTO {
@@ -104,7 +104,7 @@ describe("QueueSource ffmpeg argv", () => {
     expect(args[args.indexOf("-format_whitelist") + 1]).not.toMatch(/hls/);
   });
 
-  it("SONG: argv unchanged (no remote options), -ss still before -i", () => {
+  it("SONG: only a plain audio container over http(s) (no playlist, no other protocol), -ss still before -i", () => {
     new QueueSource(directive("SONG", "http://garage:3900/b/f.mp3"), silentLogger(), 1_500).destroy();
     expect(holder.proc!.args).toEqual([
       "-nostdin",
@@ -112,6 +112,12 @@ describe("QueueSource ffmpeg argv", () => {
       "-loglevel",
       "warning",
       "-re",
+      "-protocol_whitelist",
+      "http,https,tcp,tls,crypto",
+      "-max_redirects",
+      "0",
+      "-format_whitelist",
+      LIBRARY_FORMAT_WHITELIST,
       "-ss",
       "1.500",
       "-i",
@@ -230,5 +236,13 @@ describe("QueueSource backpressure", () => {
     vi.advanceTimersByTime(REMOTE_STALL_TIMEOUT_MS * 2);
     expect(holder.proc!.kill).not.toHaveBeenCalled();
     src.destroy();
+  });
+
+  it("library formats: plain containers only, nothing that opens further URLs or files", () => {
+    const formats = LIBRARY_FORMAT_WHITELIST.split(",");
+    for (const wanted of ["mp3", "aac", "mov", "ogg", "wav", "flac", "matroska"]) expect(formats).toContain(wanted);
+    for (const refused of ["hls", "concat", "applehttp", "dash", "mpegts", "rtsp", "sdp", "image2", "lavfi"]) {
+      expect(formats).not.toContain(refused);
+    }
   });
 });

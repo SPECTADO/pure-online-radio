@@ -7,6 +7,82 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
+Security release: seven findings of a review of the code, fixed. Covered by unit tests and checked against the local
+development stack; not tried on a production install. README [Security](README.md#security) describes each measure.
+
+**Serious: stored XSS that led to taking over an admin account (the first two entries under Security).** A user who
+could only upload music, or the publisher of a subscribed podcast, could make the station serve a page with script
+from its own address; an administrator who opened one link gave that script their session, and with it users,
+settings, the broadcast, the live mic, reports and the library. No published install is known to be affected (0.7.x
+was not in production anywhere), so there is nothing to investigate after upgrading; upgrade before going public.
+
+**Upgrading from 0.7.x:**
+
+- Pull and recreate (`docker compose pull && docker compose up -d`). No migration, no new image, no required variable.
+- **Installs built from the repository** (`docker-compose.yml` + `docker-compose.prod.yml`): the api, the encoder and
+  the seed now refuse to run in production while `.env` still has a `change-me` value or a `JWT_SECRET` under 32
+  characters, and compose stops with a message when a secret is missing. Replace them first (`openssl rand -hex 32`).
+  Installs made with `install.sh` already have random values.
+- **Relays**: a relay whose URL is not `http(s)://` (so no `rtmp://`, `icy://`, `srt://`), or whose host is on a
+  private network, no longer starts: a one-time relay is marked FAILED when due, a recurring one skips the
+  occurrence. For a source on your own LAN set the new `RELAY_ALLOW_PRIVATE_NETWORKS=true`.
+- **Library files that are not a plain audio container** (an HLS or concat playlist uploaded as audio) no longer
+  play; the queue skips them. MP3, AAC, M4A/MP4, Ogg/Opus, WAV, FLAC, WebM/Matroska, AIFF, WMA, AC-3 were tried.
+- **Cross-origin use of the api**: only `/api/public/*` answers other origins now, and a write sent by a browser
+  from another origin is refused (`403`). A tool on another origin that needs the manager's login must be listed in
+  the new optional `CORS_ALLOWED_ORIGINS`.
+- **Images**: cover art, the station logo and podcast images must be JPEG, PNG, WebP or GIF. An SVG logo uploaded
+  before stays stored but is now served as a download, not shown; upload it again as PNG.
+
+### Security
+
+- **Stored XSS through the type of an image** (serious, see above). The type field of a picture embedded in an audio
+  file's tags, the declared type of an uploaded cover or logo and the `Content-Type` of a podcast's cover image were
+  stored and sent back as the response's `Content-Type`, on public routes of the station's own address. Images are
+  now accepted only when their bytes are a JPEG, PNG, WebP or GIF and are stored under the detected type; every
+  route that serves stored media sends an allowlisted type (else `application/octet-stream`), `nosniff` and a
+  `sandbox` Content-Security-Policy, which also covers objects stored earlier.
+- **Stored XSS through the podcast preview** (serious, see above). The preview proxy passed on whatever
+  `Content-Type` the publisher sent. It now sends a media type only, with the same headers.
+- **DNS rebinding around the private-network guard.** Podcast feeds, images and episode audio were checked against
+  private addresses by one lookup and fetched with another, so a host could answer differently the second time and
+  reach the stack's internal services. The check now also runs on the addresses the connection is opened to, and
+  covers the IPv6 ranges that carry an IPv4 address (NAT64, 6to4, Teredo).
+- **Relay URLs** accepted any scheme and any host, and the encoder's ffmpeg opened them as they were (`file:`,
+  internal services). They must be http(s) and must not resolve to a private address (checked when saved and before
+  the start); the relay's ffmpeg is limited to the http(s) protocols. Not covered: a public URL that redirects to an
+  internal address is still followed by ffmpeg.
+- **Library files could be playlists.** A file that starts as an HLS playlist and continues with real audio frames
+  was accepted as a song, and on air the encoder's ffmpeg fetched the URLs it named: requests to internal services,
+  or an outside live stream on air without the relay permission. Library files are now read as one http(s) object
+  in a plain audio container.
+- **CORS reflected any origin with credentials.** Another site on the same domain, or another port of the same
+  host, could read every response as the logged-in manager and, for example, start a live-mic session as them. No
+  CORS headers are sent any more except on `/api/public/*` (any origin, no credentials) and for origins listed in
+  `CORS_ALLOWED_ORIGINS`, and a write the browser labels as coming from another origin is refused.
+- **Live mic: anyone knowing a session id could lock presenters out** by opening sockets that never authenticate
+  until all 32 connection slots were taken (session ids are shown to every logged-in user). A new connection now
+  evicts the oldest socket still waiting for its hello, from the same address first. Not covered: a flood from
+  several addresses can still break a presenter's reconnect (not a connected session).
+- **Placeholder secrets were accepted.** An install built from the repository with the `.env.example` values ran
+  with a published `JWT_SECRET` (enough to sign an admin session), admin password and tokens. Refused in production
+  now, see Upgrading. In development the Vite dev servers no longer pass `/api/internal*` to the api.
+
+### Changed
+
+- `CONTROL_PANEL_NATS_PASSWORD` has no built-in default in the api any more; it is required like the other secrets
+  (every compose file already passes it).
+- Outbound podcast requests use Node's `http`/`https` directly instead of `fetch()` (needed for the connect-time
+  address check). Behaviour is meant to be the same: redirects, timeouts, compressed feeds, byte ranges.
+
+### Known issues
+
+- Not fixed in this release, listed in README [Security](README.md#security): every logged-in user can download the
+  whole library; the panel's NATS read credential is shared and static; logging out does not revoke the refresh
+  token; a `users.manage` manager can deactivate a non-admin user who holds keys the manager lacks.
+
 ## [0.7.1] - 2026-12-09
 
 Fixes for the four known issues of 0.7.0.
@@ -490,7 +566,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.6.0...v0.6.1

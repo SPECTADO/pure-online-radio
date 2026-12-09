@@ -38,6 +38,14 @@ export default defineConfig({
         // (see apps/webserver/Caddyfile), so the dev proxy
         // needs to do the same or every /api/* call 404s against the api.
         rewrite: (path) => path.replace(/^\/api/, ""),
+        // Caddy answers 404 for /api/internal* (the encoder-only routes are never public); this dev server is
+        // published on the LAN, so it must not be a way around that.
+        // (`false` from bypass = Vite answers 404 itself.) Tested on the path as the api will see it: dot
+        // segments, %2e, backslashes and "/apiinternal" all end up at /internal after the rewrite.
+        bypass: (req) => {
+          const path = new URL(req.url ?? "/", "http://x").pathname.replace(/^\/api/i, "");
+          return /^\/*internal(?:\/|$)/i.test(path) ? false : undefined;
+        },
       },
       "/realtime": {
         target: devApiProxyTarget,

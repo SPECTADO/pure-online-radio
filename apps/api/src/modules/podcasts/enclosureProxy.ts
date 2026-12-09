@@ -5,6 +5,7 @@ import type { Request, Response } from "express";
 import { config } from "../../config/env.js";
 import { logger } from "../../logger.js";
 import { safeFetch } from "../../lib/safeFetch.js";
+import { safeAudioContentType, setUntrustedMediaHeaders } from "../../lib/safeMedia.js";
 import { pipeObjectToResponse } from "../../lib/streamAudioResponse.js";
 import { AUDIO_PROXY_CONNECT_TIMEOUT_MS } from "./constants.js";
 
@@ -85,7 +86,11 @@ export async function proxyEpisodeAudio(
   }
 
   res.status(upstream.status);
-  res.setHeader("Content-Type", contentType || episode.mimeType);
+  // Never the publisher's Content-Type as it is: the preview is served from the station's origin, so text/html or
+  // a script type there would be stored XSS against whoever opens the link (lib/safeMedia.ts). ffmpeg probes the
+  // bytes and does not need the header.
+  res.setHeader("Content-Type", safeAudioContentType(contentType, episode.mimeType));
+  setUntrustedMediaHeaders(res);
   if (mode === "preview") {
     res.setHeader("Accept-Ranges", "bytes");
     res.setHeader("Cache-Control", "private, max-age=300");

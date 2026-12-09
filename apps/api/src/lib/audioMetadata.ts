@@ -1,5 +1,6 @@
 import type { Readable } from "node:stream";
 import { parseBuffer, parseStream, type ICommonTagsResult } from "music-metadata";
+import { sniffImageType } from "./safeMedia.js";
 
 /** Rights & credits for the airplay report (v0.5.0). Every field null when the tags don't carry it. */
 export interface RightsMetadata {
@@ -78,14 +79,25 @@ export async function extractAudioMetadata(
   mimeType: string,
 ): Promise<ExtractedAudioMetadata> {
   const parsed = await parseBuffer(buffer, mimeType, { duration: true });
-  const [picture] = parsed.common.picture ?? [];
+  // The picture frame's own type field (`picture.format`) is whatever the file says -- "text/html" included --
+  // and the cover is later served from the station's origin. Keep the first picture whose bytes are a raster
+  // image, under the detected type; a file with no such picture just has no cover (lib/safeMedia.ts).
+  let picture: ExtractedAudioMetadata["picture"] = null;
+  for (const candidate of parsed.common.picture ?? []) {
+    const data = Buffer.from(candidate.data);
+    const mimeType = sniffImageType(data);
+    if (mimeType) {
+      picture = { data, mimeType };
+      break;
+    }
+  }
 
   return {
     title: parsed.common.title?.trim() || null,
     artist: parsed.common.artist?.trim() || null,
     album: parsed.common.album?.trim() || null,
     durationMs: Math.round((parsed.format.duration ?? 0) * 1000),
-    picture: picture ? { data: Buffer.from(picture.data), mimeType: picture.format } : null,
+    picture,
     ...mapRightsMetadata(parsed.common),
   };
 }

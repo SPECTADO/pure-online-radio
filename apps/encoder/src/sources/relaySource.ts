@@ -12,6 +12,51 @@ const RING_BUFFER_CAPACITY_FRAMES = 250;
 /** How long to wait for the first audio frame before treating the relay as failed-to-connect. */
 const CONNECT_TIMEOUT_MS = 10_000;
 
+/** The only protocols a relay's ffmpeg may open: no file:, concat:, pipe:, ftp: ... (crypto is HLS's AES layer). */
+export const RELAY_PROTOCOL_WHITELIST = "http,https,tcp,tls,crypto";
+
+export function isHttpUrl(url: string): boolean {
+  try {
+    const protocol = new URL(url).protocol;
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * ffmpeg arguments for decoding the relay `url` (http(s) only, see RelaySource) to the mixer's PCM format.
+ * -protocol_whitelist also binds whatever the input leads to: a playlist's segment URLs, a redirect target.
+ */
+export function relayFfmpegArgs(url: string): string[] {
+  return [
+    "-nostdin",
+    "-hide_banner",
+    "-loglevel",
+    "warning",
+    "-re",
+    "-protocol_whitelist",
+    RELAY_PROTOCOL_WHITELIST,
+    // Deliberately no -reconnect_at_eof: that would make ffmpeg retry instead of cleanly exiting on a
+    // genuinely-finished on-demand file, which would break the natural-end ("ended") path below.
+    "-reconnect",
+    "1",
+    "-reconnect_streamed",
+    "1",
+    "-reconnect_delay_max",
+    "5",
+    "-i",
+    url,
+    "-f",
+    "f32le",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    "pipe:1",
+  ];
+}
+
 export interface RelayDirective {
   relayId: string;
   url: string;
@@ -57,6 +102,16 @@ export class RelaySource extends EventEmitter implements Source {
       () => this.buildProcess(),
       this.logger.child({ component: "relaySource", relayId: directive.relayId }),
     );
+    // The api only sends http(s) URLs (RelayUrlSchema, relayUrl.ts); this is the encoder's own line of defence,
+    // because ffmpeg would open any protocol it knows from inside this container. Never started, reported as failed
+    // whatever `onFailure` says: retrying cannot make such a URL acceptable.
+    if (!isHttpUrl(directive.url)) {
+      this.logger.error({ relayId: directive.relayId }, "relay refused: its URL is not http(s)");
+      setImmediate(() => {
+        if (!this.destroyed) this.emit("failed");
+      });
+      return;
+    }
     this.supervisor.start();
 
     if (directive.onFailure === "fallbackToQueue") {
@@ -73,31 +128,10 @@ export class RelaySource extends EventEmitter implements Source {
     }
   }
 
-  private isHttpUrl(): boolean {
-    try {
-      const protocol = new URL(this.directive.url).protocol;
-      return protocol === "http:" || protocol === "https:";
-    } catch {
-      return false;
-    }
-  }
-
   private buildProcess(): FfmpegProcess {
     this.framer.reset();
 
-    const args = ["-nostdin", "-hide_banner", "-loglevel", "warning", "-re"];
-    // -reconnect/-reconnect_streamed are http(s)-protocol-only AVOptions --
-    // ffmpeg hard-fails with "Option not found" against any other protocol
-    // (verified directly), so only add them when the url scheme supports it.
-    // Deliberately omitting -reconnect_at_eof: that would make ffmpeg retry
-    // instead of cleanly exiting on a genuinely-finished on-demand file,
-    // which would break the natural-end ("ended") path below.
-    if (this.isHttpUrl()) {
-      args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5");
-    }
-    args.push("-i", this.directive.url, "-f", "f32le", "-ar", "48000", "-ac", "2", "pipe:1");
-
-    const proc = new FfmpegProcess("ffmpeg", args, this.logger);
+    const proc = new FfmpegProcess("ffmpeg", relayFfmpegArgs(this.directive.url), this.logger);
 
     proc.on("stdout", (chunk: Buffer) => {
       if (this.destroyed) return;

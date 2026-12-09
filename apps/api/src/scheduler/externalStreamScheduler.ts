@@ -1,5 +1,6 @@
 import { prisma, type ExternalStream, type ExternalStreamStatus } from "@spectado/database";
 import { logger } from "../logger.js";
+import { relayUrlProblem } from "../modules/externalStreams/relayUrl.js";
 import { getNowPlaying } from "../modules/nowPlaying/nowPlayingCache.js";
 import { publishRelayStartCommand, publishRelayStopCommand } from "../nats/publishers.js";
 import { SCHEDULER_TICK_MS } from "./constants.js";
@@ -17,6 +18,19 @@ async function fireExternalStream(stream: ExternalStream, now: Date): Promise<vo
       : stream.endBehavior === "AFTER_DURATION" && stream.durationMs
         ? new Date(now.getTime() + stream.durationMs)
         : null;
+
+  // Checked again at start, not only when the relay was saved (modules/externalStreams/relayUrl.ts).
+  const urlProblem = await relayUrlProblem(stream.url);
+  if (urlProblem) {
+    // Like a relay that failed on air (nats/subscriber.ts): terminal only for a ONE_TIME relay. A recurring one
+    // skips this occurrence (lastTriggeredAt) and is tried again at the next -- the reason may be a DNS hiccup.
+    await prisma.externalStream.update({
+      where: { id: stream.id },
+      data: { status: stream.triggerType === "ONE_TIME" ? "FAILED" : "STOPPED", lastTriggeredAt: now },
+    });
+    logger.warn({ streamId: stream.id, reason: urlProblem }, "external stream not started: its URL may not be relayed");
+    return;
+  }
 
   await publishRelayStartCommand({ relayId: stream.id, name: stream.name, url: stream.url, startAt: now, endAt, userId: null });
 

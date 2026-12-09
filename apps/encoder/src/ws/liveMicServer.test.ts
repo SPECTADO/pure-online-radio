@@ -170,13 +170,19 @@ describe("LiveMicServer protocol", () => {
 
   it("refuses connections beyond the cap with 1013 (retryable), and rejects oversized messages", async () => {
     const { port } = await startServer(new SpyHandler());
-    const idle: Client[] = [];
-    for (let i = 0; i < 32; i++) idle.push(await connect(port, `/idle-${i}`));
+    // Every slot held by an AUTHENTICATED socket: only then is a newcomer refused.
+    const held: Client[] = [];
+    for (let i = 0; i < 32; i++) {
+      const c = await connect(port, `/held-${i}`);
+      hello(c);
+      await c.next("ready");
+      held.push(c);
+    }
     const extra = await connect(port, "/sess-1");
     const { code } = await extra.closed;
     expect(code).toBe(1013);
     expect(isTerminalLiveMicCloseCode(code)).toBe(false);
-    for (const c of idle) c.ws.terminate();
+    for (const c of held) c.ws.terminate();
 
     await sleep(50);
     const big = await connect(port, "/sess-2");
@@ -187,6 +193,74 @@ describe("LiveMicServer protocol", () => {
     await sleep(50);
     big.ws.send(new Uint8Array(LIVE_MIC_MAX_MESSAGE_BYTES + 1));
     expect((await big.closed).code).toBe(1009); // ws maxPayload: "message too big"
+  });
+
+  it("lets the presenter in through a flood of sockets that name the real session but never say hello", async () => {
+    const handler = new SpyHandler();
+    handler.known = new Set(["sess-1", "sess-2"]);
+    const { port } = await startServer(handler);
+    // Session ids are visible to every logged-in user: 40 sockets on the presenter's own session, all silent.
+    const flood: Client[] = [];
+    for (let i = 0; i < 40; i++) flood.push(await connect(port, "/sess-1"));
+    await sleep(50);
+    // Only the newest few still hold a slot; the older ones were evicted to make room.
+    expect(flood.filter((c) => c.ws.readyState === WebSocket.OPEN).length).toBeLessThanOrEqual(3);
+
+    const presenter = await connect(port, "/sess-1");
+    hello(presenter);
+    await presenter.next("ready");
+    // Authenticated: further silent sockets no longer touch it.
+    for (let i = 0; i < 10; i++) flood.push(await connect(port, "/sess-1"));
+    await sleep(50);
+    expect(presenter.ws.readyState).toBe(WebSocket.OPEN);
+
+    // Nor can silent sockets spread over the known sessions fill all 32 slots against another presenter.
+    for (let i = 0; i < 40; i++) flood.push(await connect(port, i % 2 ? "/sess-1" : "/sess-2"));
+    const second = await connect(port, "/sess-2");
+    hello(second);
+    await second.next("ready");
+    for (const c of flood) c.ws.terminate();
+  });
+
+  it("does not count sockets it is already closing: a wave of bad first messages cannot fill the slots", async () => {
+    const handler = new SpyHandler();
+    handler.known = new Set(["sess-1"]);
+    const { port } = await startServer(handler);
+    // Each sends a non-hello (the server answers with a close frame) and never completes the close handshake.
+    const wave: import("node:net").Socket[] = [];
+    const net = await import("node:net");
+    for (let i = 0; i < 40; i++) {
+      const socket = net.connect(port, "127.0.0.1");
+      wave.push(socket);
+      socket.on("error", () => undefined);
+      socket.write(
+        `GET /sess-1 HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n` +
+          `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nX-Forwarded-For: 203.0.113.${i}\r\n\r\n`,
+      );
+      // A masked text frame "x": not a hello.
+      socket.write(Buffer.from([0x81, 0x81, 0, 0, 0, 0, 0x78]));
+    }
+    await sleep(150);
+    const presenter = await connect(port, "/sess-1");
+    hello(presenter);
+    await presenter.next("ready");
+    for (const socket of wave) socket.destroy();
+  });
+
+  it("evicts a client's own waiting sockets first, so one address cannot push the presenter out before its hello", async () => {
+    const handler = new SpyHandler();
+    handler.known = new Set(["sess-1"]);
+    const { port } = await startServer(handler);
+    const presenter = await connect(port, "/sess-1", { headers: { "X-Forwarded-For": "198.51.100.7" } });
+    // The presenter is connected but has not said hello yet; one other address floods the same session.
+    const flood: Client[] = [];
+    for (let i = 0; i < 30; i++) flood.push(await connect(port, "/sess-1", { headers: { "X-Forwarded-For": "203.0.113.9" } }));
+    await sleep(50);
+    expect(presenter.ws.readyState).toBe(WebSocket.OPEN);
+    hello(presenter);
+    await presenter.next("ready");
+    expect(flood.filter((c) => c.ws.readyState === WebSocket.OPEN).length).toBeLessThanOrEqual(2);
+    for (const c of flood) c.ws.terminate();
   });
 
   it("closes sockets for unknown sessions with 4001 at once, without taking a slot from the real presenter", async () => {
