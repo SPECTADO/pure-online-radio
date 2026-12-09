@@ -31,6 +31,12 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
   deadline (login + refresh lifetime + access lifetime), every token of the login expires by it, and the revocation
   is kept until it. A session id from 0.8.1 has no deadline, so its revocation is kept without expiry. No new login
   is needed. (PR #3)
+- **A relay can no longer reach the internal network through a redirect or a new DNS answer (SSRF).** The api
+  checked a relay URL when saved and when due, but ffmpeg resolved the host again and followed redirects itself.
+  A relay now runs a separate binary, `ffmpeg-relay` (the image's ffmpeg with `relay-network-guard.so` added as a
+  required library), which refuses every TCP connection to a private, loopback or link-local address, the same
+  ranges as `safeFetch`, including redirects, reconnects and HLS segments. Proxy variables are cleared for it.
+  (PR #4)
 
 ## [0.8.1] - 2026-12-09
 

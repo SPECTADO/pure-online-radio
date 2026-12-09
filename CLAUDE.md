@@ -59,7 +59,9 @@ came out of it, keep them:
   `sniffImageType` (`lib/safeMedia.ts`: JPEG/PNG/WebP/GIF by bytes, never SVG), under the detected type.
 - Every outbound request to a URL that a user or a remote source supplied goes through `lib/safeFetch.ts` (address
   check before each hop and at connect time). A URL handed to the encoder's ffmpeg must be http(s), checked by the
-  api (`modules/externalStreams/relayUrl.ts`), and ffmpeg gets a `-protocol_whitelist`.
+  api (`modules/externalStreams/relayUrl.ts`), and ffmpeg gets a `-protocol_whitelist`. A relay is decoded only by
+  `/usr/local/bin/ffmpeg-relay` (connect-time address guard `apps/encoder/docker/relay-network-guard.c`, ranges
+  kept in sync with `safeFetch.ts`), never by plain `ffmpeg`; the encoder needs `RELAY_ALLOW_PRIVATE_NETWORKS` too.
 - CORS is closed (`middleware/cors.ts`): only `/public/*` is cross-origin readable. Do not bring back `origin: true`.
 - A new secret gets a `${VAR:?}` guard in both compose files and a placeholder check (`config/secretCheck.ts`); no
   built-in default value.
