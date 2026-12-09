@@ -13,6 +13,7 @@ const start = {
   sessionId: "s",
   token: "secret-token",
   expiresAt: new Date(),
+  sessionVersion: 0,
   userId: "u1",
   userName: "alice",
   musicVolume: 0.3,

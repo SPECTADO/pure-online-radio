@@ -124,6 +124,8 @@ export async function publishLiveStartCommand(params: {
   token: string;
   expiresAt: Date;
   userId: string | null;
+  /** The issuing user's sessionVersion (null without a user). */
+  sessionVersion: number | null;
   userName: string;
   musicVolume: number;
   /** Another session to end to make room under the cap (already authorized by the route). */
@@ -135,6 +137,7 @@ export async function publishLiveStartCommand(params: {
     token: params.token,
     expiresAt: params.expiresAt.toISOString(),
     userId: params.userId,
+    sessionVersion: params.sessionVersion,
     userName: params.userName,
     musicVolume: params.musicVolume,
     replaceSessionId: params.replaceSessionId ?? null,

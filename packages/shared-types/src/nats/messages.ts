@@ -58,6 +58,10 @@ export const LiveStartCommandSchema = z.object({
   token: z.string(),
   expiresAt: z.string().datetime(),
   userId: z.string().nullable(),
+  // The user's sessionVersion when the api issued this session. The api stops a session whose user's version has
+  // moved on since (log out everywhere, a password change or reset), see users/liveMicRevocation.ts. Absent from
+  // an older api: unknown, never compared.
+  sessionVersion: z.number().int().nonnegative().nullable().optional(),
   userName: z.string(),
   // Station music level under the mic (linear 0..1), applied for this session.
   musicVolume: z.number().min(0).max(1),
@@ -120,6 +124,8 @@ export const HEARTBEAT_STALE_MS = 15_000;
 export const LiveSessionInfoSchema = z.object({
   sessionId: z.string(),
   userId: z.string().nullable(),
+  /** The issuing sessionVersion from the LiveStartCommand (absent = unknown, e.g. an older encoder). */
+  sessionVersion: z.number().int().nonnegative().nullable().optional(),
   userName: z.string(),
   startedAt: z.string().datetime(),
   expiresAt: z.string().datetime(),

@@ -37,6 +37,13 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
   required library), which refuses every TCP connection to a private, loopback or link-local address, the same
   ranges as `safeFetch`, including redirects, reconnects and HLS segments. Proxy variables are cleared for it.
   (PR #4)
+- **A revoked presenter cannot stay on air after a lost stop (CWE-613).** Revoking a user's sessions stopped their
+  live-mic session only through what the api held in memory, and a later check looked only at "active" and
+  `live.broadcast`, so a stop lost to NATS or an api restart left a session of a logged-out user broadcasting. A
+  session now carries the `sessionVersion` that authorized it (`live.start` command and the encoder's `live.state`,
+  an optional field, so mixed versions keep working), and the api checks every reported session against the
+  database every 15 s, sending the stop again until the encoder drops the session. The api and the encoder images
+  both change; the version check starts once both run the new code.
 
 ## [0.8.1] - 2026-12-09
 

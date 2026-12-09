@@ -167,6 +167,7 @@ liveMicRoutes.post("/session", allow("live.broadcast"), async (req, res, next) =
           token,
           expiresAt,
           userId,
+          sessionVersion: req.user?.sessionVersion ?? null,
           userName: req.user?.displayName || req.user?.username || "unknown",
           musicVolume,
           replaceSessionId: replace?.sessionId ?? null,
