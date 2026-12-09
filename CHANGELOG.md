@@ -7,7 +7,17 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
-**Upgrading:** one migration, applied on start: a stored queue planning horizon above 24 hours is lowered to 24 hours.
+## [0.8.2] - 2026-12-09
+
+Fixes from a further security review: two denial-of-service paths, bcrypt's password limit, logout revocation after
+a JWT lifetime change, SSRF through a relay's redirects, and a revoked presenter left on air. Covered by unit tests,
+and the relay guard was checked by hand in the encoder image on a Docker network; not tried on a production install.
+
+**Upgrading:** pull and recreate. One migration, applied on start: a stored queue planning horizon above 24 hours is
+lowered to 24 hours. No new secret. A relay from your own LAN now also needs `RELAY_ALLOW_PRIVATE_NETWORKS=true` on
+the **encoder** (both compose files pass it through from `.env`); without it such a relay fails to connect. Logins
+stay valid; a login made before the upgrade has no signed deadline, so its logout is kept on the revocation list
+without expiry.
 
 ### Security
 
@@ -653,7 +663,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.7.0...v0.7.1

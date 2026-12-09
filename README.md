@@ -1319,7 +1319,7 @@ Fixed in 0.8.1, the low-severity findings of the same review:
   New revocations of older session ids without a signed deadline are kept without expiration, because the expiry
   of their outstanding tokens is unknown. If Redis cannot be reached, the check lets the request through and a
   logout only clears the cookies; both log a warning. Refresh tokens from before 0.8.1 have no session id and are
-  refused. (The signed deadline came after 0.8.1; 0.8.1 kept the revocation for `JWT_REFRESH_TTL` from the logout.)
+  refused. (The signed deadline is from 0.8.2; 0.8.1 kept the revocation for `JWT_REFRESH_TTL` from the logout.)
 - **The realtime websocket needs a live session.** The NATS credential is still one static, subscribe-only password
   shared by all panel users, but Caddy now asks the api (`forward_auth` to `GET /realtime/authorize`) before it
   lets a websocket through to NATS: no active user on a current, not logged-out session, no connection. A
@@ -1330,7 +1330,7 @@ Fixed in 0.8.1, the low-severity findings of the same review:
 - **Revoking sessions takes the user off air.** "Log out everywhere" (own or by a user manager), a password change
   and an admin's password reset or role change now also stop that user's live-mic session; the mic websocket has
   its own token, which stayed valid for up to 6 hours. A start that was under way at that moment is stopped as
-  soon as the encoder confirms it. After 0.8.1 those stops are also backed by a durable check: a live session
+  soon as the encoder confirms it. Since 0.8.2 those stops are also backed by a durable check: a live session
   carries the `sessionVersion` that authorized it (in `live.start` and in the encoder's `live.state`), and every
   15 s the api compares each reported session with its owner in the database and stops it again, until the
   encoder drops it, when the owner is gone, inactive, without `live.broadcast` or on another session version
