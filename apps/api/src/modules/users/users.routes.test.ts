@@ -497,6 +497,40 @@ describe("own account", () => {
     ).toBe(400);
   });
 
+  it("preserves login for a legacy long password but refuses an equivalent replacement", async () => {
+    const prefix = "é".repeat(36); // Exactly 72 UTF-8 bytes.
+    const currentPassword = `${prefix}-legacy`;
+    const originalHash = bcrypt.hashSync(currentPassword, 4);
+    find("presenter").passwordHash = originalHash;
+    const login = (password: string) => call("POST", "/auth/login", null, { username: "presenter", password });
+    const change = (newPassword: string) => call("POST", "/auth/change-password", "presenter", {
+      currentPassword,
+      newPassword,
+    });
+
+    expect((await login(currentPassword)).status).toBe(200);
+    expect((await change(`${prefix}x`)).status).toBe(400);
+    const equivalent = await change(prefix);
+    expect(equivalent.status).toBe(400);
+    expect(equivalent.body.error).toBe("the new password must differ from the current one");
+    expect(equivalent.setCookie).toEqual([]);
+    expect(find("presenter").passwordHash).toBe(originalHash);
+    expect(find("presenter").sessionVersion).toBe(0);
+
+    const replacement = `${"é".repeat(35)}ab`;
+    expect((await change(replacement)).status).toBe(200);
+    expect((await login(currentPassword)).status).toBe(401);
+    expect((await login(replacement)).status).toBe(200);
+  });
+
+  it("rejects passwords over 72 UTF-8 bytes on user creation and admin reset", async () => {
+    const password = "é".repeat(37);
+    expect((await call("POST", "/users", "admin", { username: "new-user", password })).status).toBe(400);
+    expect((await call("PATCH", "/users/presenter", "admin", { password })).status).toBe(400);
+    expect(db.users).toHaveLength(4);
+    expect(find("presenter").passwordHash).toBe(PASSWORD_HASH);
+  });
+
   it("logout revokes that login only: its tokens stop working, another login of the same user keeps working", async () => {
     const login = async () => {
       const r = await call("POST", "/auth/login", null, { username: "presenter", password: "old-password" });
