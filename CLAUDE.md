@@ -81,6 +81,17 @@ checks against the local dev stack only, so do not write "verified by hand"). Ru
 - Every logged-in user may read and download the audio library (owner's decision, 2026-12-09); source audio must
   never be reachable without a login.
 
+v0.8.2 (a further security review and three CodeRabbit PRs; CHANGELOG) is released on the owner's instruction
+(2026-12-09; unit tests, the relay guard checked by hand in the encoder image only, so do not write "verified by
+hand"). Rules from it:
+- `queuePlanningHorizonMinutes` is at most `MAX_QUEUE_PLANNING_HORIZON_MINUTES` (24 h), enforced in the schema and
+  again in the fill engine; the engine keeps at most `MAX_PENDING_CLOCK_WHEEL_ITEMS` clock-wheel items pending.
+- A multipart route that reads array fields refuses bracketed field names (`fieldNestingDepth: 0`, `middleware/upload.ts`).
+- New passwords are at most `PASSWORD_MAX_BYTES` (72, bcrypt's limit) UTF-8 bytes; the panel checks it too.
+- A login's `sid` carries a signed deadline that bounds every token of that login; a revocation lasts until it.
+- A live-mic session carries the issuing `sessionVersion`; `sweepLiveSessions` (`users/liveMicRevocation.ts`)
+  re-checks every reported session every 15 s. Keep both when touching the live-mic start or the users module.
+
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)
 whenever the status of a feature changes.

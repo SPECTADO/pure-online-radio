@@ -1102,7 +1102,8 @@ spec `docs/briefs/v0.4.0-multi-user.md`.
   (so does taking `live.broadcast` away). The stop is best effort until the multi-mic phase (P5) adds the api-side
   `sessionId → userId` map: it uses the api's mirror of the encoder state, and every session the mirror newly learns
   of (a start still being confirmed, or what is on air right after an api restart) is re-checked against the
-  database and stopped if its user is inactive or lacks `live.broadcast`
+  database and stopped if its user is inactive or lacks `live.broadcast`, and every reported session is checked
+  again every 15 s, including its issuing session version
   (`apps/api/src/modules/users/liveMicRevocation.ts`). Rules (`apps/api/src/modules/users/userPolicy.ts`, amendment 1):
   - only an ADMIN may create or edit an ADMIN, change anyone's role, or grant `users.manage`;
   - anyone else may grant only keys it holds itself, and may reset the password of, reactivate, remove keys from,
@@ -1318,7 +1319,7 @@ Fixed in 0.8.1, the low-severity findings of the same review:
   New revocations of older session ids without a signed deadline are kept without expiration, because the expiry
   of their outstanding tokens is unknown. If Redis cannot be reached, the check lets the request through and a
   logout only clears the cookies; both log a warning. Refresh tokens from before 0.8.1 have no session id and are
-  refused. (The signed deadline came after 0.8.1; 0.8.1 kept the revocation for `JWT_REFRESH_TTL` from the logout.)
+  refused. (The signed deadline is from 0.8.2; 0.8.1 kept the revocation for `JWT_REFRESH_TTL` from the logout.)
 - **The realtime websocket needs a live session.** The NATS credential is still one static, subscribe-only password
   shared by all panel users, but Caddy now asks the api (`forward_auth` to `GET /realtime/authorize`) before it
   lets a websocket through to NATS: no active user on a current, not logged-out session, no connection. A
@@ -1329,7 +1330,12 @@ Fixed in 0.8.1, the low-severity findings of the same review:
 - **Revoking sessions takes the user off air.** "Log out everywhere" (own or by a user manager), a password change
   and an admin's password reset or role change now also stop that user's live-mic session; the mic websocket has
   its own token, which stayed valid for up to 6 hours. A start that was under way at that moment is stopped as
-  soon as the encoder confirms it.
+  soon as the encoder confirms it. Since 0.8.2 those stops are also backed by a durable check: a live session
+  carries the `sessionVersion` that authorized it (in `live.start` and in the encoder's `live.state`), and every
+  15 s the api compares each reported session with its owner in the database and stops it again, until the
+  encoder drops it, when the owner is gone, inactive, without `live.broadcast` or on another session version
+  (`sweepLiveSessions` in `apps/api/src/modules/users/liveMicRevocation.ts`). A lost stop or an api restart no
+  longer leaves a revoked presenter on air.
 - **A user manager cannot weaken someone holding more.** A non-admin with `users.manage` may remove keys from,
   deactivate or log out only a user whose every key it could grant itself, the same rule as for a password reset.
 - **Icecast listeners cannot starve the encoder.** `ICECAST_MAX_LISTENERS` is now a listener limit per mount, and
@@ -2333,6 +2339,8 @@ switching in hls.js and Safari on a slow connection. LL-HLS and the Icecast push
     `live.start` replaces their own session, and at the cap a start is refused (command ack `ok:false`, "the live
     mic session limit is reached") unless it names a `replaceSessionId`, which ends that presenter with
     `ending "taken over"` — see [Several presenters on the live mic](#several-presenters-on-the-live-mic).
+    `live.start` carries the issuing user's `sessionVersion` and the encoder reports it back on each session in
+    `live.state` (optional on both, for mixed versions); the api stops a session whose owner has moved on.
   - *API* (`apps/api/src/modules/liveMic/`): mirrors the encoder's snapshot (adopted from the next heartbeat after an
     api restart; reads as "no sessions" once the encoder has been silent for 15 s). `GET /live-mic/state` →
     `{sessions[], session (deprecated), musicVolume}`; `POST /live-mic/session {replaceSessionId?}` → **201**

@@ -111,6 +111,7 @@ describe("LiveMicController", () => {
     const info = {
       sessionId: "sess-1",
       userId: "u1",
+      sessionVersion: null,
       userName: "Alice",
       startedAt: new Date(T0).toISOString(),
       expiresAt: new Date(T0 + 6 * 3600_000).toISOString(),
@@ -123,6 +124,11 @@ describe("LiveMicController", () => {
     expect(mixer.sources.size).toBe(1);
     // Mounted but silent: nothing for the mixer to duck on.
     expect([...mixer.sources][0]!.getFrame()).toBeNull();
+  });
+
+  it("reports the issuing sessionVersion back in the snapshot, so the api can stop a revoked session", async () => {
+    await controller.handleLiveStart(startCommand({ sessionVersion: 3 }));
+    expect(controller.snapshot().sessions[0]!.sessionVersion).toBe(3);
   });
 
   it("checks the token on hello and never logs it", async () => {

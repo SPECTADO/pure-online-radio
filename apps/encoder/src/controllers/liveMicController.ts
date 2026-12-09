@@ -75,6 +75,8 @@ interface Session {
   sessionId: string;
   tokenDigest: Buffer;
   userId: string | null;
+  /** The issuing user's sessionVersion, reported back so the api can stop a session revoked since. */
+  sessionVersion: number | null;
   userName: string;
   startedAt: string;
   expiresAt: string;
@@ -184,6 +186,7 @@ export class LiveMicController implements LiveMicSessionHandler {
     const sessions: LiveSessionInfo[] = [...this.sessions.values()].map((s) => ({
       sessionId: s.sessionId,
       userId: s.userId,
+      sessionVersion: s.sessionVersion,
       userName: s.userName,
       startedAt: s.startedAt,
       expiresAt: s.expiresAt,
@@ -282,6 +285,7 @@ export class LiveMicController implements LiveMicSessionHandler {
       sessionId: command.sessionId,
       tokenDigest: digest(command.token),
       userId: command.userId,
+      sessionVersion: command.sessionVersion ?? null,
       userName: command.userName,
       startedAt: new Date(this.now()).toISOString(),
       expiresAt: new Date(expiresAtMs).toISOString(),

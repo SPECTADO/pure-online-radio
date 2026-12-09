@@ -7,7 +7,17 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
-**Upgrading:** one migration, applied on start: a stored queue planning horizon above 24 hours is lowered to 24 hours.
+## [0.8.2] - 2026-12-09
+
+Fixes from a further security review: two denial-of-service paths, bcrypt's password limit, logout revocation after
+a JWT lifetime change, SSRF through a relay's redirects, and a revoked presenter left on air. Covered by unit tests,
+and the relay guard was checked by hand in the encoder image on a Docker network; not tried on a production install.
+
+**Upgrading:** pull and recreate. One migration, applied on start: a stored queue planning horizon above 24 hours is
+lowered to 24 hours. No new secret. A relay from your own LAN now also needs `RELAY_ALLOW_PRIVATE_NETWORKS=true` on
+the **encoder** (both compose files pass it through from `.env`); without it such a relay fails to connect. Logins
+stay valid; a login made before the upgrade has no signed deadline, so its logout is kept on the revocation list
+without expiry.
 
 ### Security
 
@@ -37,6 +47,13 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
   required library), which refuses every TCP connection to a private, loopback or link-local address, the same
   ranges as `safeFetch`, including redirects, reconnects and HLS segments. Proxy variables are cleared for it.
   (PR #4)
+- **A revoked presenter cannot stay on air after a lost stop (CWE-613).** Revoking a user's sessions stopped their
+  live-mic session only through what the api held in memory, and a later check looked only at "active" and
+  `live.broadcast`, so a stop lost to NATS or an api restart left a session of a logged-out user broadcasting. A
+  session now carries the `sessionVersion` that authorized it (`live.start` command and the encoder's `live.state`,
+  an optional field, so mixed versions keep working), and the api checks every reported session against the
+  database every 15 s, sending the stop again until the encoder drops the session. The api and the encoder images
+  both change; the version check starts once both run the new code.
 
 ## [0.8.1] - 2026-12-09
 
@@ -646,7 +663,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.7.0...v0.7.1
