@@ -3,7 +3,7 @@ import jwt from "jsonwebtoken";
 import { prisma } from "@spectado/database";
 import { AuthUserSchema, effectivePermissions, type AuthUserDTO, type Role } from "@spectado/shared-types";
 import { config } from "../../config/env.js";
-import { isSessionRevoked, newSessionId } from "./sessionRevocation.js";
+import { isSessionRevoked, newSessionId, sessionExpiresAt } from "./sessionRevocation.js";
 
 export class InvalidCredentialsError extends Error {}
 
@@ -124,19 +124,26 @@ export async function loadRequestUser(claims: TokenClaims): Promise<RequestUser 
  * user logs in once after the upgrade. */
 export type TokenType = "access" | "refresh";
 
+export function newLoginSessionId(): string {
+  // A refresh just before the refresh token expires can issue one last access token.
+  const refreshSeconds = Math.max(0, Math.floor(ttlToMs(config.jwt.refreshTtl) / 1000));
+  const accessSeconds = Math.max(0, Math.floor(ttlToMs(config.jwt.accessTtl) / 1000));
+  return newSessionId(Math.floor(Date.now() / 1000) + refreshSeconds + accessSeconds);
+}
+
 function signToken(user: { id: string; sessionVersion: number }, typ: TokenType, ttl: string, sid: string): string {
   const claims: TokenClaims & { typ: TokenType } = { id: user.id, sv: user.sessionVersion, sid, typ };
-  // expiresIn as a number of seconds sidesteps @types/jsonwebtoken's `StringValue`
-  // template-literal type, which a plain `string` from env can't satisfy statically.
-  return jwt.sign(claims, config.jwt.secret, { expiresIn: Math.floor(ttlToMs(ttl) / 1000) });
+  const iat = Math.floor(Date.now() / 1000);
+  const exp = Math.min(iat + Math.floor(ttlToMs(ttl) / 1000), sessionExpiresAt(sid) ?? Infinity);
+  return jwt.sign({ ...claims, iat, exp }, config.jwt.secret);
 }
 
 /** `sid`: the login's session id -- a new one at login (the default), the token's own on a refresh. */
-export function signAccessToken(user: { id: string; sessionVersion: number }, sid: string = newSessionId()): string {
+export function signAccessToken(user: { id: string; sessionVersion: number }, sid: string = newLoginSessionId()): string {
   return signToken(user, "access", config.jwt.accessTtl, sid);
 }
 
-export function signRefreshToken(user: { id: string; sessionVersion: number }, sid: string = newSessionId()): string {
+export function signRefreshToken(user: { id: string; sessionVersion: number }, sid: string = newLoginSessionId()): string {
   return signToken(user, "refresh", config.jwt.refreshTtl, sid);
 }
 

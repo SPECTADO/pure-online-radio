@@ -9,6 +9,7 @@ import {
   authenticate,
   changePassword,
   loadRequestUser,
+  newLoginSessionId,
   revokeAllSessions,
   signAccessToken,
   signRefreshToken,
@@ -17,7 +18,7 @@ import {
   verifyRefreshToken,
   verifyToken,
 } from "./auth.service.js";
-import { newSessionId, revokeSession } from "./sessionRevocation.js";
+import { revokeSession } from "./sessionRevocation.js";
 import { authOnly, publicRoute } from "../../middleware/routeAccess.js";
 import { stopLiveSessionsOf } from "../liveMic/stopLiveSessions.js";
 import { dropUserPresence } from "../presence/presenceStore.js";
@@ -66,7 +67,7 @@ authRoutes.post("/login", publicRoute(), loginIpRateLimit, loginRateLimit, async
 
 /** A new login: both tokens carry the same new session id, which "Log out" later revokes (sessionRevocation.ts). */
 function issueSessionCookies(res: Response, user: { id: string; sessionVersion: number }): void {
-  const sid = newSessionId();
+  const sid = newLoginSessionId();
   res.cookie("access_token", signAccessToken(user, sid), { ...cookieBase, maxAge: ttlToMs(config.jwt.accessTtl) });
   res.cookie("refresh_token", signRefreshToken(user, sid), { ...cookieBase, maxAge: ttlToMs(config.jwt.refreshTtl) });
 }
@@ -170,7 +171,7 @@ authRoutes.post("/logout", publicRoute(), async (req, res) => {
   }
   if (sid) {
     try {
-      await revokeSession(sid, ttlToMs(config.jwt.refreshTtl) / 1000);
+      await revokeSession(sid);
     } catch (err) {
       // The browser is logged out either way; a copy of the tokens stays valid until they expire.
       logger.warn({ err }, "[auth] could not put the login on the revocation list; only the cookies were cleared");
