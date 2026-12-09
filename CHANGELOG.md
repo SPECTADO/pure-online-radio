@@ -16,6 +16,10 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
   of years, and re-read the growing pending queue each time. It is now at most 1440 minutes (24 hours) in request
   validation, the panel field and the scheduler itself, and the scheduler also stops at 1000 pending clock-wheel items
   whatever the horizon.
+- **Song and jingle uploads refuse bracketed field names (CWE-400).** A multipart field such as `tags[999999999]`
+  made multer build a huge sparse array, which the api then walked when it read the field. The song and jingle
+  create and edit routes now answer 400 to any field name with `[...]` (multer's `fieldNestingDepth: 0`); the panel
+  sends only flat names. Ads and voice tracks read no array fields and are unchanged. (PR #1)
 
 ## [0.8.1] - 2026-12-09
 
