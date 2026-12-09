@@ -2,9 +2,16 @@
 #   ghcr.io/<owner>/<repo>/{api,encoder,webserver,nats,icecast,garage,garage-init}
 #
 #   push to main      -> :edge and :sha-<short>
-#   tag vX.Y.Z        -> :X.Y.Z, :X.Y and :latest
+#   tag vX.Y.Z        -> nothing is built: the images main already built for that same commit
+#                        (:sha-<short>) also get :X.Y.Z, :X.Y and :latest (same digest), then a GitHub
+#                        Release is created with the CHANGELOG section and links to every image.
+#                        The tagged commit must be on main; the tag run waits (up to 60 min) for the
+#                        main run of that commit to publish its images.
 #   pull request      -> build only (nothing pushed) -- catches broken production stages, which the
 #                        dev stack never builds
+#   manual run        -> with `tag` (e.g. v0.8.2): redo the release step above for an existing tag (after a
+#                        failed tag run, or for a tag pushed before this workflow made releases);
+#                        without it: build and publish the branch it runs on, as for a push.
 #
 # Multi-arch (linux/amd64 + linux/arm64) without emulation: each platform builds on its native runner
 # and pushes by digest; the `publish` job then joins the two digests under the final tags.
@@ -17,17 +24,28 @@ on:
     tags: ["v*.*.*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release an existing tag (vX.Y.Z): retag its main images and create its GitHub Release"
+        required: false
+        default: ""
 
 concurrency:
-  group: docker-${{ github.ref }}
+  group: docker-${{ github.ref }}-${{ inputs.tag }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
+env:
+  # Non-empty for a release run: a pushed vX.Y.Z tag, or the `tag` input of a manual run.
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || (github.ref_type == 'tag' && github.ref_name || '') }}
+
 jobs:
   build:
     name: build ${{ matrix.image }} (${{ matrix.arch }})
+    # A release run builds nothing (release-images below).
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.tag) && github.ref_type != 'tag' }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -153,13 +171,12 @@ jobs:
         id: meta
         with:
           images: ${{ steps.name.outputs.image }}
-          # `latest` follows the newest vX.Y.Z tag (metadata-action's default for semver tags).
+          # No version tags here: a tag run retags these images instead of rebuilding (release-images below).
+          flavor: latest=false
           tags: |
             type=edge,branch=main
             type=ref,event=branch,enable=${{ github.ref != 'refs/heads/main' }}
             type=sha,enable=${{ github.ref == 'refs/heads/main' }}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
 
       - name: Create multi-arch manifest
         working-directory: ${{ runner.temp }}/digests
@@ -173,3 +190,160 @@ jobs:
 
       - name: Inspect
         run: docker buildx imagetools inspect "${{ steps.name.outputs.image }}:${{ steps.meta.outputs.version }}"
+
+  # --- release: a pushed vX.Y.Z tag, or a manual run with `tag` ---
+
+  release-resolve:
+    name: resolve release
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.tag) || github.ref_type == 'tag' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.r.outputs.tag }}
+      version: ${{ steps.r.outputs.version }}
+      majorminor: ${{ steps.r.outputs.majorminor }}
+      sha: ${{ steps.r.outputs.sha }}
+      latest: ${{ steps.r.outputs.latest }}
+      prerelease: ${{ steps.r.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: r
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          if ! [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::not a release tag: $tag (expected vX.Y.Z)"; exit 1
+          fi
+          major="${BASH_REMATCH[1]}"; minor="${BASH_REMATCH[2]}"; pre="${BASH_REMATCH[4]}"
+          git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "::error::tag $tag does not exist"; exit 1; }
+          commit="$(git rev-parse "refs/tags/$tag^{commit}")"
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::$tag points at $commit, which is not on main: only images main built can be released"; exit 1
+          fi
+          prerelease=false; [[ -n "$pre" ]] && prerelease=true
+          # `latest` only for the newest stable version tag (re-releasing an older tag leaves it alone).
+          newest="$(git tag -l 'v*.*.*' | grep -v -e '-' | sort -V | tail -n1)"
+          latest=false; [[ "$prerelease" == false && "$tag" == "$newest" ]] && latest=true
+          {
+            echo "tag=$tag"
+            echo "version=${tag#v}"
+            echo "majorminor=$major.$minor"
+            echo "sha=sha-${commit:0:7}"
+            echo "latest=$latest"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+  release-images:
+    name: release ${{ matrix.image }}
+    needs: release-resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [api, encoder, webserver, nats, icecast, garage, garage-init]
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Retag the image main built for the tagged commit
+        env:
+          IMAGE_NAME: ${{ matrix.image }}
+          SHA_TAG: ${{ needs.release-resolve.outputs.sha }}
+          VERSION: ${{ needs.release-resolve.outputs.version }}
+          MAJORMINOR: ${{ needs.release-resolve.outputs.majorminor }}
+          LATEST: ${{ needs.release-resolve.outputs.latest }}
+          PRERELEASE: ${{ needs.release-resolve.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/$IMAGE_NAME"
+          # main and the tag are usually pushed together: the main run of this commit may still be building.
+          for i in $(seq 1 120); do
+            if docker buildx imagetools inspect "$image:$SHA_TAG" >/dev/null 2>&1; then break; fi
+            if [[ $i == 120 ]]; then
+              echo "::error::$image:$SHA_TAG never appeared: did the main run of this commit fail?"; exit 1
+            fi
+            echo "waiting for $image:$SHA_TAG ($i/120)"; sleep 30
+          done
+          tags=(-t "$image:$VERSION")
+          if [[ "$PRERELEASE" == false ]]; then tags+=(-t "$image:$MAJORMINOR"); fi
+          if [[ "$LATEST" == true ]]; then tags+=(-t "$image:latest"); fi
+          # Copies the existing manifest list under more names: same digest, nothing rebuilt.
+          docker buildx imagetools create "${tags[@]}" "$image:$SHA_TAG"
+          docker buildx imagetools inspect "$image:$VERSION"
+
+  github-release:
+    name: GitHub Release
+    needs: [release-resolve, release-images]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.release-resolve.outputs.tag }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-resolve.outputs.tag }}
+          VERSION: ${{ needs.release-resolve.outputs.version }}
+          SHA_TAG: ${{ needs.release-resolve.outputs.sha }}
+          LATEST: ${{ needs.release-resolve.outputs.latest }}
+          PRERELEASE: ${{ needs.release-resolve.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          repo_lc="${GITHUB_REPOSITORY,,}"
+          changelog="$RUNNER_TEMP/changelog.md"
+          notes="$RUNNER_TEMP/notes.md"
+          # This version's CHANGELOG section, without its heading.
+          awk -v v="$VERSION" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > "$changelog"
+          if [[ ! -s "$changelog" ]]; then echo "_No CHANGELOG section for $VERSION._" > "$changelog"; fi
+          {
+            cat "$changelog"
+            echo
+            echo "## Images"
+            echo
+            echo "Multi-arch (linux/amd64, linux/arm64). These are the images \`main\` built for this commit (\`$SHA_TAG\`), tagged \`$VERSION\`; nothing was rebuilt."
+            echo
+            echo "| Image | Pull | Digest |"
+            echo "| --- | --- | --- |"
+            for name in api encoder webserver nats icecast garage garage-init; do
+              image="ghcr.io/$repo_lc/$name"
+              digest="$(docker buildx imagetools inspect "$image:$VERSION" --format '{{.Manifest.Digest}}')"
+              package_url="https://github.com/$GITHUB_REPOSITORY/pkgs/container/${GITHUB_REPOSITORY#*/}%2F$name"
+              echo "| [\`$name\`]($package_url) | \`docker pull $image:$VERSION\` | \`$digest\` |"
+            done
+            echo
+            echo "Deploy it with \`IMAGE_TAG=$VERSION\` in the deployment's \`.env\` (README, Deployment)."
+          } > "$notes"
+          flags=(--title "$TAG" --notes-file "$notes")
+          if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+          if [[ "$LATEST" == true ]]; then flags+=(--latest); else flags+=(--latest=false); fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" "${flags[@]}"
+          else
+            gh release create "$TAG" --verify-tag "${flags[@]}"
+          fi

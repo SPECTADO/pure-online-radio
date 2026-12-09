@@ -7,6 +7,14 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+### Changed
+
+- **A release tag no longer rebuilds the images.** Pushing `vX.Y.Z` used to build every image a second time, so
+  `:0.8.2` was a different image (another digest) from the `:sha-…`/`:edge` that `main` built from the same commit.
+  The tag run now waits for `main`'s images of the tagged commit and gives them `X.Y.Z`, `X.Y` and `latest`, then
+  creates a GitHub Release with the CHANGELOG section and a table of every image (package link, pull command,
+  digest). The tag must be on `main`. A manual run with `tag` redoes this for an existing tag.
+
 ## [0.8.2] - 2026-12-09
 
 Fixes from a further security review: two denial-of-service paths, bcrypt's password limit, logout revocation after

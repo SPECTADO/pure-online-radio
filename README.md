@@ -949,14 +949,21 @@ Optional: `ICECAST_MAX_LISTENERS` (default `1000`). Going back is the same three
 | `garage`      | `infra/docker/garage/Dockerfile.server` | upstream `dxflrs/garage` + this stack's `garage.toml`                 |
 | `garage-init` | `infra/docker/garage/Dockerfile`        | one-shot storage bootstrap                                            |
 
-| Trigger            | Tags                                   |
-| ------------------ | -------------------------------------- |
-| push to `main`     | `edge`, `sha-<short sha>`              |
-| tag `vX.Y.Z`       | `X.Y.Z`, `X.Y`, `latest`               |
-| pull request       | build only, nothing pushed             |
+| Trigger            | Tags                                                                                     |
+| ------------------ | ---------------------------------------------------------------------------------------- |
+| push to `main`     | `edge`, `sha-<short sha>` (built)                                                        |
+| tag `vX.Y.Z`       | `X.Y.Z`, `X.Y`, `latest` on the images `main` built for that commit (retagged, not built) |
+| pull request       | build only, nothing pushed                                                               |
 
-Cutting a release: `git tag v0.1.0 && git push origin v0.1.0`. **`latest` does not exist until the first `v*` tag is
-pushed** — until then deploy with `IMAGE_TAG=edge`. After the very first workflow run, check each package's visibility
+Cutting a release: tag a commit **on `main`** and push the tag (`git tag -a v0.1.0 -m v0.1.0 && git push origin
+v0.1.0`). The tag run builds nothing: it waits (up to 60 minutes) for `main`'s run of that commit, gives its
+`sha-<short sha>` images the version tags, so `:0.1.0` has the same digest as that commit's `:sha-…` (and `:edge`
+until the next push), and creates a **GitHub Release** with the CHANGELOG section of that version and a table of
+every image (package link, pull command, digest). `latest` moves only for the newest stable version; a tag with a
+suffix (`v1.0.0-rc.1`) gets only its own tag and a pre-release. A tag on a commit that is not on `main` fails. To
+redo a release (a failed tag run, or a tag pushed before releases were automated), run the workflow by hand
+(Actions → Docker images → Run workflow) with `tag` set to e.g. `v0.8.2`. **`latest` does not exist until the first
+`v*` tag is pushed** — until then deploy with `IMAGE_TAG=edge`. After the very first workflow run, check each package's visibility
 on GitHub (organization → Packages → package → Package settings → Change visibility → Public); a package that stays
 private cannot be pulled anonymously. Forks publish under their own `ghcr.io/<owner>/<repo>/…` — point a deployment at
 them with `IMAGE_REGISTRY`.
@@ -3190,8 +3197,10 @@ stop after a moment) or `ffprobe URL` to check a mount.
 ## Releases
 
 Changes are listed per version in [CHANGELOG.md](CHANGELOG.md). Each release bumps `version` in every
-`package.json`, adds a CHANGELOG entry, and is tagged `vX.Y.Z` on `main`. Pushing the tag publishes the GHCR images
-under that version (for example `:0.2.0`), alongside `:edge` from `main`.
+`package.json`, adds a CHANGELOG entry, and is tagged `vX.Y.Z` on `main`. Pushing the tag gives the GHCR images
+`main` built for that commit the version tag (for example `:0.2.0`, the same image as that commit's `:sha-…`) and
+creates a GitHub Release with the CHANGELOG section and links to the images — see
+[Image publishing](#image-publishing-github-packages).
 
 ## License
 
