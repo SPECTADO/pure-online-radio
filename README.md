@@ -1313,19 +1313,14 @@ against the local development stack, not against a production install.
 
 Fixed in 0.8.1, the low-severity findings of the same review:
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:df30a2280cefbaddcdc73e0231a36376f71ba488bc21025b479c25eb98e179ae -->
-
 - **Log out revokes the login.** Every login has a session id in its tokens; **Log out** puts it on a revocation
   list in Redis through the latest possible expiry of any token for that login. The deadline is set at login and
   also bounds access tokens issued on refresh, so a change to either JWT lifetime cannot shorten revocation.
   Every authenticated request, refresh and new realtime connection checks the list; other logins are unaffected.
   New revocations of older session ids without a signed deadline are kept without expiration, because the expiry
   of their outstanding tokens is unknown. If Redis cannot be reached, the check lets the request through and a
-  logout only clears the cookies; both log a warning. Refresh tokens from before 0.8.1 have no session id and are refused.
-
-<!-- /coderabbit-ai-generated:v1 -->
+  logout only clears the cookies; both log a warning. Refresh tokens from before 0.8.1 have no session id and are
+  refused. (The signed deadline came after 0.8.1; 0.8.1 kept the revocation for `JWT_REFRESH_TTL` from the logout.)
 - **The realtime websocket needs a live session.** The NATS credential is still one static, subscribe-only password
   shared by all panel users, but Caddy now asks the api (`forward_auth` to `GET /realtime/authorize`) before it
   lets a websocket through to NATS: no active user on a current, not logged-out session, no connection. A

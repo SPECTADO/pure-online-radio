@@ -25,6 +25,12 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
   password. Creating a user, resetting a password and changing your own now refuse more than 72 UTF-8 bytes (72 plain
   letters or digits, fewer with accents); the panel says so before sending. Changing your password to one that
   matches the current hash is refused with 400. Existing longer passwords still log in. (PR #2)
+- **A logout stays revoked until every token of that login has expired, whatever the JWT lifetimes are set to.**
+  The revocation used to last `JWT_REFRESH_TTL` counted from the logout; after a change of `JWT_ACCESS_TTL` or
+  `JWT_REFRESH_TTL` a token of a logged-out login could outlive it. A login's session id now carries a signed
+  deadline (login + refresh lifetime + access lifetime), every token of the login expires by it, and the revocation
+  is kept until it. A session id from 0.8.1 has no deadline, so its revocation is kept without expiry. No new login
+  is needed. (PR #3)
 
 ## [0.8.1] - 2026-12-09
 
