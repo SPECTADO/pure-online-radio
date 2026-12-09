@@ -1,9 +1,10 @@
 import { Prisma, prisma, type MediaKind, type SelectionStrategy } from "@spectado/database";
+import { MAX_QUEUE_PLANNING_HORIZON_MINUTES } from "@spectado/shared-types";
 import { logger } from "../logger.js";
 import { isSlotActiveAt } from "../lib/clockWheelSlot.js";
 import { resolvePodcastEpisode } from "../lib/podcastEpisodeSelection.js";
 import { ensureStationSettings } from "../modules/settings/stationSettings.js";
-import { MAX_CLOCK_WHEEL_FILL_ITEMS_PER_TICK } from "./constants.js";
+import { MAX_CLOCK_WHEEL_FILL_ITEMS_PER_TICK, MAX_PENDING_CLOCK_WHEEL_ITEMS } from "./constants.js";
 
 const wheelInclude = { slots: true, steps: true } satisfies Prisma.ClockWheelInclude;
 type WheelWithRelations = Prisma.ClockWheelGetPayload<{ include: typeof wheelInclude }>;
@@ -319,7 +320,9 @@ const timelineItemInclude = {
  * internal/playback/next's claimNextQueueItem (due schedule items, then manual queue,
  * then already-planned clock-wheel items), summing durationMs from `now` to find how much
  * is already covered and where a newly-generated item's estimated start time should begin. */
-async function computeQueuedAhead(now: Date): Promise<{ coveredMs: number; cursor: Date; lastPosition: number }> {
+async function computeQueuedAhead(
+  now: Date,
+): Promise<{ coveredMs: number; cursor: Date; lastPosition: number; pendingWheelItems: number }> {
   const [due, manual, wheelItems] = await Promise.all([
     prisma.scheduledItem.findMany({
       where: { status: "PENDING", clockWheelStepId: null, scheduledFor: { not: null } },
@@ -345,7 +348,7 @@ async function computeQueuedAhead(now: Date): Promise<{ coveredMs: number; curso
     coveredMs += media?.durationMs ?? 0;
     lastPosition = Math.max(lastPosition, item.position);
   }
-  return { coveredMs, cursor: new Date(now.getTime() + coveredMs), lastPosition };
+  return { coveredMs, cursor: new Date(now.getTime() + coveredMs), lastPosition, pendingWheelItems: wheelItems.length };
 }
 
 /** The scheduler tick entry point: keeps the queue filled from clock-wheel rotation at
@@ -354,7 +357,8 @@ async function computeQueuedAhead(now: Date): Promise<{ coveredMs: number; curso
  * item's claimability on its estimated `scheduledFor` -- see claimNextQueueItem. */
 export async function evaluateClockWheelFill(now: Date): Promise<void> {
   const settings = await ensureStationSettings();
-  const horizonMs = settings.queuePlanningHorizonMinutes * 60_000;
+  // Clamped again here, not only in request validation: the stored value is what the tick reads.
+  const horizonMs = Math.min(settings.queuePlanningHorizonMinutes, MAX_QUEUE_PLANNING_HORIZON_MINUTES) * 60_000;
 
   const timeline = await computeQueuedAhead(now);
   let coveredMs = timeline.coveredMs;
@@ -367,7 +371,12 @@ export async function evaluateClockWheelFill(now: Date): Promise<void> {
 
   let iterations = 0;
   let consecutiveMisses = 0;
+  let pendingWheelItems = timeline.pendingWheelItems;
   while (coveredMs < horizonMs) {
+    if (pendingWheelItems >= MAX_PENDING_CLOCK_WHEEL_ITEMS) {
+      logger.warn({ horizonMs, coveredMs, pendingWheelItems }, "clock-wheel fill hit its pending-queue cap -- not planning further ahead");
+      return;
+    }
     if (iterations >= MAX_CLOCK_WHEEL_FILL_ITEMS_PER_TICK) {
       logger.warn({ horizonMs, coveredMs }, "clock-wheel fill hit its per-tick safety cap -- continuing next tick");
       return;
@@ -434,6 +443,7 @@ export async function evaluateClockWheelFill(now: Date): Promise<void> {
       }),
     ]);
 
+    pendingWheelItems += 1;
     coveredMs += picked.durationMs;
     cursor = new Date(cursor.getTime() + picked.durationMs);
   }
