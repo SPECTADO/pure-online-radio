@@ -10,21 +10,22 @@ describe("session revocation list", () => {
     let now = 1_000;
     const store = createMemoryRevocationStore(() => now);
     expect(await store.isRevoked("a")).toBe(false);
-    await store.revoke("a", 60);
+    await store.revoke("a", 61);
     expect(await store.isRevoked("a")).toBe(true);
     expect(await store.isRevoked("b")).toBe(false);
-    now += 61_000;
+    now += 60_000;
     expect(await store.isRevoked("a")).toBe(false);
   });
 
-  it("redis store: one key per session with the token's remaining lifetime", async () => {
-    const keys = new Map<string, number>();
+  it("uses an absolute Redis expiry for bounded sessions and no expiry for legacy sessions", async () => {
+    const keys = new Map<string, ["EXAT"?, number?]>();
     const store = createRedisRevocationStore({
-      set: async (key, _value, _mode, seconds) => void keys.set(key, seconds),
+      set: async (key, _value, ...expiry: ["EXAT"?, number?]) => void keys.set(key, expiry),
       exists: async (key) => (keys.has(key) ? 1 : 0),
     });
-    await store.revoke("abc", 604800.4);
-    expect([...keys]).toEqual([["auth:revoked-session:abc", 604801]]);
+    await store.revoke("abc", 1_800_000_000);
+    await store.revoke("legacy");
+    expect([...keys]).toEqual([["auth:revoked-session:abc", ["EXAT", 1_800_000_000]], ["auth:revoked-session:legacy", []]]);
     expect(await store.isRevoked("abc")).toBe(true);
     expect(await store.isRevoked("other")).toBe(false);
   });
@@ -39,13 +40,13 @@ describe("session revocation list", () => {
     expect(await isSessionRevoked("abc")).toBe(false);
     const memory = createMemoryRevocationStore();
     setSessionRevocationStore(memory);
-    await revokeSession("abc", 10);
+    await revokeSession("abc");
     expect(await isSessionRevoked("abc")).toBe(true);
   });
 
   it("session ids are random and url-safe", () => {
-    const a = newSessionId();
-    expect(a).toMatch(/^[A-Za-z0-9_-]{22}$/);
-    expect(newSessionId()).not.toBe(a);
+    const a = newSessionId(1_800_000_000);
+    expect(a).toMatch(/^[A-Za-z0-9_-]{22}\.1800000000$/);
+    expect(newSessionId(1_800_000_000)).not.toBe(a);
   });
 });
