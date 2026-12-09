@@ -206,6 +206,21 @@ liveMicRoutes.post("/session", allow("live.broadcast"), async (req, res, next) =
         return;
       }
 
+      // The caller's sessions may have been revoked while this start was under way (log out everywhere, a
+      // password change or reset). The stop sent then found nothing: the encoder ignores a stop for a session it
+      // has not started yet. Now that the session exists, check once more and take it off air again.
+      if (userId !== null && req.user) {
+        const fresh = await prisma.user.findUnique({ where: { id: userId }, select: { isActive: true, sessionVersion: true } });
+        if (!fresh || !fresh.isActive || fresh.sessionVersion !== req.user.sessionVersion) {
+          logger.warn({ sessionId, userId }, "[live-mic] the user's sessions were revoked during the start; stopping it");
+          await publishLiveStopCommand({ sessionId, userId: null }).catch((err) =>
+            logger.warn({ err, sessionId }, "[live-mic] stop after a revoked start failed"),
+          );
+          res.status(401).json({ error: "session revoked or user no longer active" });
+          return;
+        }
+      }
+
       const session: LiveMicSessionDTO = {
         sessionId,
         wsPath: `/live-mic/${sessionId}`,

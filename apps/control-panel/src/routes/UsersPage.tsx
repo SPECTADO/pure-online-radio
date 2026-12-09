@@ -6,7 +6,7 @@ import { useAuthStore } from "../lib/authStore";
 import { formatDateTime } from "../lib/format";
 import { showToast } from "../lib/toastStore";
 import { useTimeFormat } from "../lib/useTimeFormat";
-import { matchingTemplate } from "../lib/userPermissions";
+import { canTakeOverUser, matchingTemplate } from "../lib/userPermissions";
 import { rowActionButton, rowActionButtonDanger } from "../lib/buttonStyles";
 import { Modal } from "../components/Modal";
 import { USERS_KEY, UserModal } from "../components/UserModal";
@@ -94,6 +94,10 @@ export function UsersPage() {
                 const isSelf = user.id === actor?.id;
                 // Only an admin may edit an admin (the api enforces it; this just avoids a dead button).
                 const locked = user.role === "ADMIN" && !actorIsAdmin;
+                // A non-admin may log out or (de)activate only a user whose every key it could grant itself
+                // (api: userPolicy.ts, 0.8.1).
+                const outOfReach = !locked && !!actor && !canTakeOverUser(actor, user);
+                const outOfReachTitle = "This user holds permissions you could not grant yourself";
                 const template = matchingTemplate(user.role, user.permissions);
                 return (
                   <tr key={user.id} className={user.isActive ? "" : "bg-slate-50 text-slate-400"}>
@@ -138,8 +142,8 @@ export function UsersPage() {
                             <button
                               type="button"
                               onClick={() => setPendingLogout(user)}
-                              disabled={locked || !user.isActive}
-                              title={locked ? "Only an admin can log out an admin" : undefined}
+                              disabled={locked || outOfReach || !user.isActive}
+                              title={locked ? "Only an admin can log out an admin" : outOfReach ? outOfReachTitle : undefined}
                               className={rowActionButton}
                             >
                               Log out everywhere
@@ -147,8 +151,8 @@ export function UsersPage() {
                             <button
                               type="button"
                               onClick={() => activeMutation.mutate(user)}
-                              disabled={locked || activeMutation.isPending}
-                              title={locked ? "Only an admin can deactivate an admin" : undefined}
+                              disabled={locked || outOfReach || activeMutation.isPending}
+                              title={locked ? "Only an admin can deactivate an admin" : outOfReach ? outOfReachTitle : undefined}
                               className={user.isActive ? rowActionButtonDanger : rowActionButton}
                             >
                               {user.isActive ? "Deactivate" : "Activate"}

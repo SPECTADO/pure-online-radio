@@ -135,7 +135,15 @@ http://127.0.0.1:9991 {
 	}
 
 	# --- NATS websocket (realtime status for the control panel, subscribe-only credential) ---
+	# `forward_auth` (0.8.1): the NATS credential is one static password shared by every panel user, so on its
+	# own it kept working for a deactivated or logged-out user. Before a websocket reaches NATS the api is asked
+	# whether the browser's session cookies still belong to an active, logged-in user (GET /realtime/authorize:
+	# 2xx lets it through, its 401 is returned to the client). The cookies ride on the handshake because the
+	# panel is same-origin. Only new connections are checked; an open websocket lives until it drops.
 	handle /realtime/* {
+		forward_auth api:3000 {
+			uri /realtime/authorize
+		}
 		uri strip_prefix /realtime
 		reverse_proxy nats:9222
 	}

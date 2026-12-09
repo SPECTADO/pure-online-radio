@@ -55,10 +55,10 @@ export function canChangeRole(actor: Pick<AuthUserDTO, "role">): boolean {
 }
 
 /**
- * Whether `actor` may reset `target`'s password or reactivate them: an ADMIN always; anyone else only
- * when every key the target holds is one the actor could grant itself (so never a peer holding
- * `users.manage`) -- otherwise the actor could log in as a more privileged account. Mirrors the api's
- * userPolicy.ts.
+ * Whether `actor` may reset `target`'s password, reactivate or deactivate them, remove keys from them or log
+ * them out everywhere: an ADMIN always; anyone else only when every key the target holds is one the actor could
+ * grant itself (so never a peer holding `users.manage`) -- otherwise the actor could log in as, or switch off,
+ * a more privileged account. Mirrors the api's userPolicy.ts.
  */
 export function canTakeOverUser(
   actor: Pick<AuthUserDTO, "role" | "permissions">,

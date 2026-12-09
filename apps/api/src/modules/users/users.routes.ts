@@ -13,9 +13,8 @@ import { logger } from "../../logger.js";
 import { auditRequest } from "../../lib/audit.js";
 import { inSerializableTransaction } from "../../lib/serializable.js";
 import { allow } from "../../middleware/routeAccess.js";
-import { liveSessionIdsOf } from "../liveMic/liveMicSessionState.js";
+import { stopLiveSessionsOf } from "../liveMic/stopLiveSessions.js";
 import { dropUserPresence, publishPresenceIfChanged } from "../presence/presenceStore.js";
-import { publishLiveStopCommand } from "../../nats/publishers.js";
 import {
   changeRevokesSessions,
   checkCreateUser,
@@ -128,22 +127,6 @@ function auditDenied(
 
 function isUniqueViolation(err: unknown): boolean {
   return !!err && typeof err === "object" && (err as { code?: unknown }).code === "P2002";
-}
-
-/**
- * Stops every live-mic session of `userId` (deactivation, or `live.broadcast` taken away): the ones the encoder
- * reports and the ones this api issued that may still be starting (the issuance map, brief amendment 6). Best
- * effort: a failure is logged, the user change itself already committed. A start still in flight that the
- * encoder only reports later is caught by liveMicRevocation.ts.
- */
-export async function stopLiveSessionsOf(userId: string, actorId: string | null): Promise<void> {
-  for (const sessionId of liveSessionIdsOf(userId)) {
-    try {
-      await publishLiveStopCommand({ sessionId, userId: actorId });
-    } catch (err) {
-      logger.warn({ err, userId, sessionId }, "[users] could not stop the live-mic session of a revoked user");
-    }
-  }
 }
 
 usersRoutes.get("/", allow("users.manage"), async (_req, res, next) => {
@@ -271,7 +254,9 @@ usersRoutes.patch("/:id", allow("users.manage"), async (req, res, next) => {
     // hold live.broadcast, so only a deactivation or a MANAGER without the key counts.
     const canBroadcast =
       after.isActive && (after.role === "ADMIN" || normalizePermissions(after.permissions).includes("live.broadcast"));
-    if (!canBroadcast) await stopLiveSessionsOf(after.id, actor.id);
+    // So does anything that revokes the user's sessions (a password reset, a role change): the mic websocket's
+    // own token is not reached by the session version (0.8.1).
+    if (!canBroadcast || after.sessionVersion !== before.sessionVersion) await stopLiveSessionsOf(after.id, actor.id);
 
     // Presence (amendment 12): a deactivated user, or one whose sessions were all revoked, leaves the online
     // list at once; any other change (name, role, permissions) shows up in the snapshot now, not at the next sweep.
@@ -304,13 +289,14 @@ usersRoutes.post("/:id/logout-everywhere", allow("users.manage"), async (req, re
       res.status(404).json({ error: "user not found" });
       return;
     }
-    const violation = checkRevokeSessions(actor, row);
+    const violation = checkRevokeSessions(actor, toTarget(row));
     if (violation) {
       await auditDenied(req, res, "user.logoutEverywhereDenied", violation, id, { username: row.username });
       sendViolation(res, violation);
       return;
     }
     await prisma.user.update({ where: { id }, data: { sessionVersion: { increment: 1 } } });
+    await stopLiveSessionsOf(id, actor.id);
     await dropUserPresence(id);
     await auditRequest(req, res, {
       action: "user.logoutEverywhere",

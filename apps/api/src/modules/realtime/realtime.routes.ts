@@ -1,7 +1,8 @@
 import { Router } from "express";
 import { NATS_WILDCARDS, NatsCredentialsSchema, type NatsCredentialsDTO } from "@spectado/shared-types";
 import { config } from "../../config/env.js";
-import { authOnly } from "../../middleware/routeAccess.js";
+import { authOnly, publicRoute } from "../../middleware/routeAccess.js";
+import { loadRequestUser, verifyRefreshToken, verifyToken } from "../auth/auth.service.js";
 
 export const realtimeRoutes = Router();
 
@@ -17,8 +18,11 @@ export const realtimeRoutes = Router();
  * without rotating a secret shared by everyone.
  *
  * Known limitation (ADR-0014): permissions gate only the HTTP writes. Every logged-in user may read the
- * whole status/control stream, and a deactivated user who kept this credential can still READ it until
- * CONTROL_PANEL_NATS_PASSWORD is rotated. Nothing can be published with it.
+ * whole status/control stream. Nothing can be published with this credential.
+ *
+ * Since 0.8.1 the credential alone no longer opens the stream from outside: Caddy asks GET /realtime/authorize
+ * (below) before it proxies a websocket to NATS, so a deactivated or logged-out user who kept the password cannot
+ * connect any more. A websocket that is already open stays open until it drops.
  */
 realtimeRoutes.get("/nats-credentials", authOnly(), (_req, res) => {
   // Trailing slash is required: the Caddy `/realtime/*` matcher (see
@@ -40,4 +44,32 @@ realtimeRoutes.get("/nats-credentials", authOnly(), (_req, res) => {
   };
 
   res.json(NatsCredentialsSchema.parse(credentials));
+});
+
+/**
+ * Caddy's `forward_auth` for `/realtime/*` (apps/webserver/Caddyfile): 204 lets the websocket through to NATS, 401
+ * refuses it. The browser sends its cookies with the websocket handshake (same origin), so this is the same
+ * question every api request answers: an active user, on the current session version, whose login was not logged
+ * out. The refresh token counts too: the panel reconnects on its own after a network drop, possibly long after
+ * the 15-minute access token ran out, and a websocket handshake cannot go through the panel's refresh-and-retry.
+ * Public route: it does its own check and must not answer with the generic 401 handling of a missing access token.
+ */
+realtimeRoutes.get("/authorize", publicRoute(), async (req, res) => {
+  for (const [cookie, typ] of [
+    ["access_token", "access"],
+    ["refresh_token", "refresh"],
+  ] as const) {
+    const token = req.cookies?.[cookie] as string | undefined;
+    if (!token) continue;
+    try {
+      const claims = typ === "refresh" ? verifyRefreshToken(token) : verifyToken(token, typ);
+      if (await loadRequestUser(claims)) {
+        res.status(204).end();
+        return;
+      }
+    } catch {
+      // expired or invalid: try the other cookie
+    }
+  }
+  res.status(401).json({ error: "not logged in" });
 });

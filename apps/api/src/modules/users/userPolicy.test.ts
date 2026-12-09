@@ -33,10 +33,27 @@ describe("checkUpdateUser", () => {
     expect(checkUpdateUser(manager, target(), { role: "ADMIN" })?.status).toBe(403);
     expect(checkUpdateUser(manager, target(), { role: "MANAGER" })).toBeNull(); // unchanged role is fine
   });
-  it("adding is granting, removing is not", () => {
+  it("adding is granting", () => {
     const t = target({ permissions: ["queue.manage", "audit.view"] });
-    expect(checkUpdateUser(manager, t, { permissions: ["audit.view"] })).toBeNull();
-    expect(checkUpdateUser(manager, t, { permissions: ["audit.view", "rules.manage"] })?.keys).toEqual(["rules.manage"]);
+    expect(checkUpdateUser(admin, t, { permissions: ["audit.view"] })).toBeNull();
+    expect(checkUpdateUser(manager, t, { permissions: ["queue.manage", "audit.view", "rules.manage"] })?.keys).toEqual(["rules.manage"]);
+  });
+  it("a non-ADMIN removes keys from, or deactivates, only users whose every current key it could grant", () => {
+    const weaker = target({ permissions: ["queue.manage", "live.broadcast"] });
+    const stronger = target({ permissions: ["queue.manage", "audit.view"] });
+    const peer = target({ permissions: ["users.manage", "queue.manage"] });
+    expect(checkUpdateUser(manager, weaker, { permissions: ["queue.manage"] })).toBeNull();
+    expect(checkUpdateUser(manager, weaker, { isActive: false })).toBeNull();
+    expect(checkUpdateUser(manager, stronger, { permissions: ["audit.view"] })).toMatchObject({ status: 403, keys: ["audit.view"] });
+    expect(checkUpdateUser(manager, stronger, { permissions: [] })).toMatchObject({ status: 403, keys: ["audit.view"] });
+    expect(checkUpdateUser(manager, stronger, { isActive: false })).toMatchObject({ status: 403, keys: ["audit.view"] });
+    expect(checkUpdateUser(manager, peer, { isActive: false })).toMatchObject({ status: 403, keys: ["users.manage"] });
+    expect(checkUpdateUser(manager, peer, { permissions: ["queue.manage"] })?.status).toBe(403);
+    // Not a removal or a deactivation: the same keys again, a name, an already inactive user.
+    expect(checkUpdateUser(manager, stronger, { permissions: ["queue.manage", "audit.view"] })).toBeNull();
+    expect(checkUpdateUser(manager, stronger, { displayName: "x" })).toBeNull();
+    expect(checkUpdateUser(manager, target({ ...stronger, isActive: false }), { isActive: false })).toBeNull();
+    expect(checkUpdateUser(admin, stronger, { permissions: [], isActive: false })).toBeNull();
   });
   it("a non-ADMIN resets passwords / reactivates only users whose every key it could grant", () => {
     const peer = target({ permissions: ["users.manage", "queue.manage"] });
@@ -47,8 +64,8 @@ describe("checkUpdateUser", () => {
       keys: ["settings.stream"],
     });
     expect(checkUpdateUser(manager, target(), { password: "whatever1" })).toBeNull();
-    // Removing the key in the same request makes it fine: the check is on the keys after the change.
-    expect(checkUpdateUser(manager, stronger, { password: "whatever1", permissions: ["queue.manage"] })).toBeNull();
+    // Removing the key in the same request no longer gets around it: the keys cannot be removed either.
+    expect(checkUpdateUser(manager, stronger, { password: "whatever1", permissions: ["queue.manage"] })?.status).toBe(403);
     expect(checkUpdateUser(manager, target({ ...stronger, isActive: false }), { isActive: true })?.status).toBe(403);
     expect(checkUpdateUser(manager, target({ isActive: false }), { isActive: true })).toBeNull();
     expect(checkUpdateUser(manager, stronger, { isActive: true })).toBeNull(); // already active: not a reactivation
@@ -68,8 +85,14 @@ describe("checkUpdateUser", () => {
 
 describe("helpers", () => {
   it("revoking an ADMIN's sessions needs an ADMIN", () => {
-    expect(checkRevokeSessions(manager, { role: "ADMIN" })?.status).toBe(403);
-    expect(checkRevokeSessions(admin, { role: "ADMIN" })).toBeNull();
+    expect(checkRevokeSessions(manager, { id: "t", role: "ADMIN", permissions: [] })?.status).toBe(403);
+    expect(checkRevokeSessions(admin, { id: "t", role: "ADMIN", permissions: [] })).toBeNull();
+  });
+  it("a non-ADMIN logs out only users whose every key it could grant", () => {
+    expect(checkRevokeSessions(manager, { id: "t", role: "MANAGER", permissions: ["queue.manage"] })).toBeNull();
+    expect(checkRevokeSessions(manager, { id: "t", role: "MANAGER", permissions: ["users.manage"] })).toMatchObject({ status: 403, keys: ["users.manage"] });
+    expect(checkRevokeSessions(manager, { id: "t", role: "MANAGER", permissions: ["settings.stream"] })?.status).toBe(403);
+    expect(checkRevokeSessions(admin, { id: "t", role: "MANAGER", permissions: ["users.manage"] })).toBeNull();
   });
   it("password, deactivation and role changes revoke sessions; permissions and names do not", () => {
     expect(changeRevokesSessions(target(), { password: "x" })).toBe(true);

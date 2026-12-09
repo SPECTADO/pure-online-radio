@@ -2,6 +2,7 @@ import { Router, type CookieOptions, type Response } from "express";
 import { ChangePasswordRequestSchema, LoginRequestSchema } from "@spectado/shared-types";
 import { AUDIT_TEXT_MAX, auditRequest } from "../../lib/audit.js";
 import { config } from "../../config/env.js";
+import { logger } from "../../logger.js";
 import { changePasswordRateLimit, loginIpRateLimit, loginRateLimit } from "../../middleware/rateLimit.js";
 import {
   InvalidCredentialsError,
@@ -14,8 +15,11 @@ import {
   toAuthUserDTO,
   ttlToMs,
   verifyRefreshToken,
+  verifyToken,
 } from "./auth.service.js";
+import { newSessionId, revokeSession } from "./sessionRevocation.js";
 import { authOnly, publicRoute } from "../../middleware/routeAccess.js";
+import { stopLiveSessionsOf } from "../liveMic/stopLiveSessions.js";
 import { dropUserPresence } from "../presence/presenceStore.js";
 
 export const authRoutes = Router();
@@ -60,9 +64,11 @@ authRoutes.post("/login", publicRoute(), loginIpRateLimit, loginRateLimit, async
   }
 });
 
+/** A new login: both tokens carry the same new session id, which "Log out" later revokes (sessionRevocation.ts). */
 function issueSessionCookies(res: Response, user: { id: string; sessionVersion: number }): void {
-  res.cookie("access_token", signAccessToken(user), { ...cookieBase, maxAge: ttlToMs(config.jwt.accessTtl) });
-  res.cookie("refresh_token", signRefreshToken(user), { ...cookieBase, maxAge: ttlToMs(config.jwt.refreshTtl) });
+  const sid = newSessionId();
+  res.cookie("access_token", signAccessToken(user, sid), { ...cookieBase, maxAge: ttlToMs(config.jwt.accessTtl) });
+  res.cookie("refresh_token", signRefreshToken(user, sid), { ...cookieBase, maxAge: ttlToMs(config.jwt.refreshTtl) });
 }
 
 /**
@@ -82,6 +88,9 @@ authRoutes.post("/change-password", authOnly(), changePasswordRateLimit, async (
   }
   try {
     const user = await changePassword(req.user!.id, parsed.data.currentPassword, parsed.data.newPassword);
+    // Every other session of this user ends, and so does a live-mic session: its own token is not reached by the
+    // session version, and a password is changed exactly when someone else may hold what this user held.
+    await stopLiveSessionsOf(user.id, user.id);
     issueSessionCookies(res, user);
     await auditRequest(req, res, { action: "auth.changePassword", targetType: "user", targetId: user.id });
     res.json(toAuthUserDTO(user));
@@ -100,6 +109,8 @@ authRoutes.post("/change-password", authOnly(), changePasswordRateLimit, async (
 authRoutes.post("/logout-everywhere", authOnly(), async (req, res, next) => {
   try {
     await revokeAllSessions(req.user!.id);
+    // "Everywhere" includes the air: a live-mic session has its own token, which the session version does not reach.
+    await stopLiveSessionsOf(req.user!.id, req.user!.id);
     await dropUserPresence(req.user!.id);
     await auditRequest(req, res, { action: "auth.logoutEverywhere", targetType: "user", targetId: req.user!.id });
     res.clearCookie("access_token", cookieBase);
@@ -132,12 +143,39 @@ authRoutes.post("/refresh", publicRoute(), async (req, res) => {
     res.status(401).json({ error: "session revoked or user no longer active" });
     return;
   }
-  const accessToken = signAccessToken(user);
+  // The same login continues: keep its session id, so logging out later revokes this access token too.
+  const accessToken = signAccessToken(user, claims.sid);
   res.cookie("access_token", accessToken, { ...cookieBase, maxAge: ttlToMs(config.jwt.accessTtl) });
   res.json(toAuthUserDTO(user));
 });
 
-authRoutes.post("/logout", publicRoute(), (_req, res) => {
+/**
+ * Logs this browser out and revokes this login on the server: a copy of its tokens stops working at once, not when
+ * the refresh token expires. Public (an expired access token must still be able to log out); a token that does not
+ * verify, or one from before 0.8.1 without a session id, just has its cookies cleared.
+ */
+authRoutes.post("/logout", publicRoute(), async (req, res) => {
+  let sid: string | undefined;
+  for (const [cookie, typ] of [
+    ["refresh_token", "refresh"],
+    ["access_token", "access"],
+  ] as const) {
+    const token = req.cookies?.[cookie] as string | undefined;
+    if (!token || sid) continue;
+    try {
+      sid = verifyToken(token, typ).sid;
+    } catch {
+      // expired or not ours: nothing to revoke with this one
+    }
+  }
+  if (sid) {
+    try {
+      await revokeSession(sid, ttlToMs(config.jwt.refreshTtl) / 1000);
+    } catch (err) {
+      // The browser is logged out either way; a copy of the tokens stays valid until they expire.
+      logger.warn({ err }, "[auth] could not put the login on the revocation list; only the cookies were cleared");
+    }
+  }
   res.clearCookie("access_token", cookieBase);
   res.clearCookie("refresh_token", cookieBase);
   res.status(204).end();

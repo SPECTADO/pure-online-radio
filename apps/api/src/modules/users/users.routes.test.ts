@@ -134,6 +134,7 @@ vi.mock("@spectado/database", () => {
 const { mountRoutes } = await import("../../middleware/routeAccess.js");
 const { usersRoutes } = await import("./users.routes.js");
 const { authRoutes } = await import("../auth/auth.routes.js");
+const { realtimeRoutes } = await import("../realtime/realtime.routes.js");
 const { MANAGER_BACKFILL_PERMISSIONS } = await import("@spectado/shared-types");
 
 const app = express();
@@ -141,6 +142,7 @@ app.use(cookieParser());
 app.use(express.json());
 mountRoutes(app, "/users", usersRoutes);
 mountRoutes(app, "/auth", authRoutes);
+mountRoutes(app, "/realtime", realtimeRoutes);
 app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   res.status(500).json({ error: err.message });
 });
@@ -290,7 +292,7 @@ describe("PATCH /users/:id: lockout invariants", () => {
     expect((await call("PATCH", "/users/mgr", "mgr", { displayName: "Manager" })).status).toBe(200);
   });
 
-  it("a non-ADMIN may not edit an ADMIN, change roles, or grant keys it lacks; it may remove keys", async () => {
+  it("a non-ADMIN may not edit an ADMIN, change roles, or grant keys it lacks, or take keys from someone holding more", async () => {
     expect((await call("PATCH", "/users/admin", "mgr", { displayName: "x" })).status).toBe(403);
     expect((await call("PATCH", "/users/presenter", "mgr", { role: "ADMIN" })).status).toBe(403);
     const grant = await call("PATCH", "/users/presenter", "mgr", { permissions: ["live.broadcast", "settings.stream"] });
@@ -298,9 +300,15 @@ describe("PATCH /users/:id: lockout invariants", () => {
     expect(grant.body.keys).toEqual(["settings.stream"]);
     // presenter already holding a key the actor lacks keeps it: not a grant.
     find("presenter").permissions = ["live.broadcast", "audit.view"];
-    const keep = await call("PATCH", "/users/presenter", "mgr", { permissions: ["audit.view", "queue.manage"] });
+    const keep = await call("PATCH", "/users/presenter", "mgr", { permissions: ["live.broadcast", "audit.view", "queue.manage"] });
     expect(keep.status).toBe(200);
-    expect(keep.body.permissions).toEqual(["queue.manage", "audit.view"]);
+    expect(keep.body.permissions).toEqual(["queue.manage", "live.broadcast", "audit.view"]);
+    // ...but mgr may not take a key away from, or deactivate, someone who holds a key mgr lacks (0.8.1).
+    const strip = await call("PATCH", "/users/presenter", "mgr", { permissions: ["audit.view"] });
+    expect(strip.status).toBe(403);
+    expect(strip.body.keys).toEqual(["audit.view"]);
+    expect((await call("PATCH", "/users/presenter", "mgr", { isActive: false })).status).toBe(403);
+    expect(find("presenter").isActive).toBe(true);
   });
 
   it("a non-ADMIN may not reset the password of (or reactivate) a user holding keys it lacks", async () => {
@@ -422,10 +430,30 @@ describe("PATCH /users/:id: revocation", () => {
 
   it("POST /users/:id/logout-everywhere bumps the version; a non-ADMIN cannot do it to an ADMIN", async () => {
     presence.drop.mockClear();
+    liveSession.current = { sessionId: "s9", userId: "presenter", state: "live" };
     expect((await call("POST", "/users/presenter/logout-everywhere", "mgr")).status).toBe(204);
     expect(find("presenter").sessionVersion).toBe(1);
     expect(presence.drop).toHaveBeenCalledWith("presenter");
+    // The mic's own token is not reached by the session version: the session is stopped (0.8.1).
+    expect(publishStop).toHaveBeenCalledWith({ sessionId: "s9", userId: "mgr" });
     expect((await call("POST", "/users/admin/logout-everywhere", "mgr")).status).toBe(403);
+  });
+
+  it("a non-ADMIN cannot log out a user holding keys it lacks, or a peer user manager", async () => {
+    find("presenter").permissions = ["live.broadcast", "audit.view"];
+    const refused = await call("POST", "/users/presenter/logout-everywhere", "mgr");
+    expect(refused.status).toBe(403);
+    expect(refused.body.keys).toEqual(["audit.view"]);
+    expect(find("presenter").sessionVersion).toBe(0);
+    db.users.push(row("peer", { permissions: ["users.manage"] }));
+    expect((await call("POST", "/users/peer/logout-everywhere", "mgr")).status).toBe(403);
+    expect((await call("POST", "/users/peer/logout-everywhere", "admin")).status).toBe(204);
+  });
+
+  it("an admin's password reset takes the user's live-mic session off air", async () => {
+    liveSession.current = { sessionId: "s7", userId: "presenter", state: "live" };
+    expect((await call("PATCH", "/users/presenter", "admin", { password: "a-new-password" })).status).toBe(200);
+    expect(publishStop).toHaveBeenCalledWith({ sessionId: "s7", userId: "admin" });
   });
 });
 
@@ -469,9 +497,76 @@ describe("own account", () => {
     ).toBe(400);
   });
 
+  it("logout revokes that login only: its tokens stop working, another login of the same user keeps working", async () => {
+    const login = async () => {
+      const r = await call("POST", "/auth/login", null, { username: "presenter", password: "old-password" });
+      return r.setCookie.map((c) => c.split(";")[0]).join("; ");
+    };
+    const first = await login();
+    const second = await login();
+    const me = (cookie: string) => fetch(`${base}/auth/me`, { headers: { cookie } });
+    const refresh = (cookie: string) => fetch(`${base}/auth/refresh`, { method: "POST", headers: { cookie } });
+    const authorize = (cookie: string) => fetch(`${base}/realtime/authorize`, { headers: { cookie } });
+    expect((await me(first)).status).toBe(200);
+    expect((await authorize(first)).status).toBe(204);
+    // A refresh keeps the login's session id, so the access token it hands out dies with the login too.
+    const refreshed = await refresh(first);
+    expect(refreshed.status).toBe(200);
+    const refreshedAccess = refreshed.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+
+    const out = await fetch(`${base}/auth/logout`, { method: "POST", headers: { cookie: first } });
+    expect(out.status).toBe(204);
+    expect((await me(first)).status).toBe(401);
+    expect((await me(refreshedAccess)).status).toBe(401);
+    expect((await refresh(first)).status).toBe(401);
+    expect((await authorize(first)).status).toBe(401);
+    // The other browser is untouched, and so is the user's session version.
+    expect((await me(second)).status).toBe(200);
+    expect((await authorize(second)).status).toBe(204);
+    expect(find("presenter").sessionVersion).toBe(0);
+  });
+
+  it("logout without cookies, or with garbage, still answers 204", async () => {
+    expect((await call("POST", "/auth/logout", null)).status).toBe(204);
+    const r = await fetch(`${base}/auth/logout`, { method: "POST", headers: { cookie: "refresh_token=garbage; access_token=x.y.z" } });
+    expect(r.status).toBe(204);
+  });
+
+  it("GET /realtime/authorize: 204 for a live session (access or refresh cookie), 401 otherwise", async () => {
+    const authorize = (cookie?: string) => fetch(`${base}/realtime/authorize`, { headers: cookie ? { cookie } : {} });
+    expect((await authorize()).status).toBe(401);
+    expect((await authorize("access_token=garbage")).status).toBe(401);
+    expect((await authorize(cookieFor("presenter"))).status).toBe(204);
+    // Only the refresh token left (the access token ran out while the tab was reconnecting).
+    const refreshOnly = `refresh_token=${jwt.sign({ id: "presenter", sv: 0, sid: "login-x", typ: "refresh" }, "users-test-secret", { expiresIn: 60 })}`;
+    // A refresh token from before 0.8.1 (no session id) could never be revoked by a logout: refused everywhere.
+    const oldRefresh = `refresh_token=${jwt.sign({ id: "presenter", sv: 0, typ: "refresh" }, "users-test-secret", { expiresIn: 60 })}`;
+    expect((await authorize(oldRefresh)).status).toBe(401);
+    expect((await fetch(`${base}/auth/refresh`, { method: "POST", headers: { cookie: oldRefresh } })).status).toBe(401);
+    expect((await authorize(refreshOnly)).status).toBe(204);
+    // A refresh token is not an access token and the other way round.
+    expect((await authorize(refreshOnly.replace("refresh_token=", "access_token="))).status).toBe(401);
+    // Deactivated, or logged out everywhere: the shared NATS password alone no longer opens the stream.
+    find("presenter").isActive = false;
+    expect((await authorize(cookieFor("presenter"))).status).toBe(401);
+    find("presenter").isActive = true;
+    find("presenter").sessionVersion = 3;
+    expect((await authorize(cookieFor("presenter", 0))).status).toBe(401);
+    expect((await authorize(refreshOnly)).status).toBe(401);
+  });
+
+  it("changing the own password takes the own live-mic session off air", async () => {
+    liveSession.current = { sessionId: "s5", userId: "presenter", state: "live" };
+    const r = await call("POST", "/auth/change-password", "presenter", { currentPassword: "old-password", newPassword: "a-new-password-1" });
+    expect(r.status).toBe(200);
+    expect(publishStop).toHaveBeenCalledWith({ sessionId: "s5", userId: "presenter" });
+  });
+
   it("logout-everywhere bumps sv and clears cookies", async () => {
     presence.drop.mockClear();
+    liveSession.current = { sessionId: "s6", userId: "presenter", state: "live" };
     const r = await call("POST", "/auth/logout-everywhere", "presenter");
+    expect(publishStop).toHaveBeenCalledWith({ sessionId: "s6", userId: "presenter" });
     expect(r.status).toBe(204);
     expect(find("presenter").sessionVersion).toBe(1);
     expect(presence.drop).toHaveBeenCalledWith("presenter");

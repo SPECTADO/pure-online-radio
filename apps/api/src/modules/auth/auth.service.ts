@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import { prisma } from "@spectado/database";
 import { AuthUserSchema, effectivePermissions, type AuthUserDTO, type Role } from "@spectado/shared-types";
 import { config } from "../../config/env.js";
+import { isSessionRevoked, newSessionId } from "./sessionRevocation.js";
 
 export class InvalidCredentialsError extends Error {}
 
@@ -21,6 +22,8 @@ export interface RequestUser extends AuthUserDTO {
 export interface TokenClaims {
   id: string;
   sv: number;
+  /** The login this token belongs to (0.8.1, sessionRevocation.ts). Absent in tokens issued before 0.8.1. */
+  sid?: string;
 }
 
 const AUTHZ_USER_SELECT = {
@@ -110,6 +113,8 @@ export async function loadRequestUser(claims: TokenClaims): Promise<RequestUser 
   if (!user || !user.isActive || user.sessionVersion !== claims.sv) {
     return null;
   }
+  // This one login was logged out (sessionRevocation.ts).
+  if (claims.sid && (await isSessionRevoked(claims.sid))) return null;
   return toRequestUser(user);
 }
 
@@ -119,19 +124,20 @@ export async function loadRequestUser(claims: TokenClaims): Promise<RequestUser 
  * user logs in once after the upgrade. */
 export type TokenType = "access" | "refresh";
 
-function signToken(user: { id: string; sessionVersion: number }, typ: TokenType, ttl: string): string {
-  const claims: TokenClaims & { typ: TokenType } = { id: user.id, sv: user.sessionVersion, typ };
+function signToken(user: { id: string; sessionVersion: number }, typ: TokenType, ttl: string, sid: string): string {
+  const claims: TokenClaims & { typ: TokenType } = { id: user.id, sv: user.sessionVersion, sid, typ };
   // expiresIn as a number of seconds sidesteps @types/jsonwebtoken's `StringValue`
   // template-literal type, which a plain `string` from env can't satisfy statically.
   return jwt.sign(claims, config.jwt.secret, { expiresIn: Math.floor(ttlToMs(ttl) / 1000) });
 }
 
-export function signAccessToken(user: { id: string; sessionVersion: number }): string {
-  return signToken(user, "access", config.jwt.accessTtl);
+/** `sid`: the login's session id -- a new one at login (the default), the token's own on a refresh. */
+export function signAccessToken(user: { id: string; sessionVersion: number }, sid: string = newSessionId()): string {
+  return signToken(user, "access", config.jwt.accessTtl, sid);
 }
 
-export function signRefreshToken(user: { id: string; sessionVersion: number }): string {
-  return signToken(user, "refresh", config.jwt.refreshTtl);
+export function signRefreshToken(user: { id: string; sessionVersion: number }, sid: string = newSessionId()): string {
+  return signToken(user, "refresh", config.jwt.refreshTtl, sid);
 }
 
 /** Verifies a token's signature/expiry, its `typ` and the presence of `id`/`sv`; throws on any mismatch. */
@@ -140,15 +146,21 @@ export function verifyToken(token: string, typ: TokenType): TokenClaims {
   if (typeof decoded !== "object" || decoded.typ !== typ) {
     throw new Error(`not a${typ === "access" ? "n" : ""} ${typ} token`);
   }
-  const { id, sv } = decoded as { id?: unknown; sv?: unknown };
+  const { id, sv, sid } = decoded as { id?: unknown; sv?: unknown; sid?: unknown };
   if (typeof id !== "string" || typeof sv !== "number" || !Number.isInteger(sv)) {
     throw new Error("token is missing its id/sv claims");
   }
-  return { id, sv };
+  return typeof sid === "string" && sid ? { id, sv, sid } : { id, sv };
 }
 
-export function verifyRefreshToken(token: string): TokenClaims {
-  return verifyToken(token, "refresh");
+/**
+ * A refresh token from before 0.8.1 has no session id, so logging out could never revoke it; it is refused, which
+ * costs every user one new login after the upgrade (when their 15-minute access token runs out).
+ */
+export function verifyRefreshToken(token: string): TokenClaims & { sid: string } {
+  const claims = verifyToken(token, "refresh");
+  if (!claims.sid) throw new Error("refresh token without a session id");
+  return { ...claims, sid: claims.sid };
 }
 
 /** Converts a jsonwebtoken-style TTL string ("15m", "7d", ...) to milliseconds for cookie maxAge. */

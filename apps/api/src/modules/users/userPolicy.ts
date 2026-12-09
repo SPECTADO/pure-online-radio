@@ -6,11 +6,14 @@ import { canGrantPermission, effectivePermissions, type Permission, type Role } 
  * one rule that needs the whole table (at least one active ADMIN remains).
  *
  *  - Only an ADMIN may create or edit an ADMIN user, change anyone's role, or grant `users.manage`.
- *  - Anyone else (a MANAGER with `users.manage`) may grant only keys it holds itself. Removing is not
- *    granting, so it may remove any key from a non-ADMIN user.
+ *  - Anyone else (a MANAGER with `users.manage`) may grant only keys it holds itself.
  *  - A non-ADMIN may reset the password of, or reactivate, only a user whose every key (after the
  *    change) it could grant itself: otherwise it could log in as a more privileged account (a peer
  *    with `users.manage`, or someone holding keys the actor lacks) and so escalate.
+ *  - A non-ADMIN may take something away from another user -- remove keys, deactivate, log out everywhere --
+ *    only when it could grant every key that user holds NOW (0.8.1). Before, it could strip, switch off or
+ *    log out a peer user manager or anyone holding keys it lacks (and take a presenter off air that way),
+ *    and stripping the keys first made the password reset above pass.
  *  - Nobody may deactivate themselves, drop their own ADMIN role or remove their own `users.manage`
  *    (lockout protection), or reset their own password here (that is /auth/change-password, which asks
  *    for the current password).
@@ -83,6 +86,22 @@ export function checkUpdateUser(actor: PolicyActor, target: PolicyTarget, change
     }
   }
   if (!self && actor.role !== "ADMIN") {
+    const heldNow = effectivePermissions(target.role, target.permissions);
+    const after = new Set(change.permissions ?? target.permissions);
+    const removesKeys = change.permissions !== undefined && target.permissions.some((key) => !after.has(key));
+    const deactivates = change.isActive === false && target.isActive;
+    if (removesKeys || deactivates) {
+      const refused = ungrantable(actor, heldNow);
+      if (refused.length > 0) {
+        return {
+          status: 403,
+          error: deactivates
+            ? "you can only deactivate a user whose permissions you could grant yourself"
+            : "you can only remove permissions from a user whose permissions you could grant yourself",
+          keys: refused,
+        };
+      }
+    }
     const reactivates = change.isActive === true && !target.isActive;
     if (change.password !== undefined || reactivates) {
       const refused = ungrantable(actor, effectivePermissions(nextRole, change.permissions ?? target.permissions));
@@ -119,10 +138,20 @@ export function checkUpdateUser(actor: PolicyActor, target: PolicyTarget, change
   return null;
 }
 
-/** Revoking sessions of someone else: an ADMIN's only by an ADMIN. */
-export function checkRevokeSessions(actor: PolicyActor, target: Pick<PolicyTarget, "role">): PolicyViolation | null {
+/** Revoking sessions of someone else: an ADMIN's only by an ADMIN, and by a non-ADMIN only those of a user whose
+ * every key it could grant itself (it also ends that user's live-mic session). */
+export function checkRevokeSessions(
+  actor: PolicyActor,
+  target: Pick<PolicyTarget, "id" | "role" | "permissions">,
+): PolicyViolation | null {
   if (target.role === "ADMIN" && actor.role !== "ADMIN") {
     return { status: 403, error: "only an admin can log out an admin user" };
+  }
+  if (actor.role !== "ADMIN" && actor.id !== target.id) {
+    const refused = ungrantable(actor, effectivePermissions(target.role, target.permissions));
+    if (refused.length > 0) {
+      return { status: 403, error: "you can only log out a user whose permissions you could grant yourself", keys: refused };
+    }
   }
   return null;
 }

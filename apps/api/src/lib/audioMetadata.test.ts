@@ -78,3 +78,15 @@ describe("extractAudioMetadata: the embedded picture", () => {
     expect(meta.picture?.data.equals(PNG)).toBe(true);
   });
 });
+
+describe("extractAudioMetadata: a file the parser cannot read", () => {
+  it.each([
+    ["a playlist sent as audio/mpegurl", "#EXTM3U\nhttp://example.com/a.ts\n", "audio/mpegurl"],
+    ["text sent as audio/mpeg", "just some text, not audio at all", "audio/mpeg"],
+    ["an empty file", "", "audio/flac"],
+  ])("%s has no duration instead of throwing", async (_name, body, mimeType) => {
+    const meta = await extractAudioMetadata(Buffer.from(body), mimeType);
+    expect(meta.durationMs).toBe(0);
+    expect(meta.picture).toBeNull();
+  });
+});
