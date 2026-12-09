@@ -1,7 +1,9 @@
 import { type FormEvent, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  PASSWORD_MAX_BYTES,
   PASSWORD_MIN_LENGTH,
+  passwordByteLength,
   PERMISSION_GROUPS,
   PERMISSION_TEMPLATES,
   normalizePermissions,
@@ -77,6 +79,10 @@ export function UserModal({ user, onClose }: { user?: UserDTO; onClose: () => vo
     setError(null);
     if ((!user || password) && password.length < PASSWORD_MIN_LENGTH) {
       setError(`The password needs at least ${PASSWORD_MIN_LENGTH} characters.`);
+      return;
+    }
+    if (password && passwordByteLength(password) > PASSWORD_MAX_BYTES) {
+      setError(`The password is too long: at most ${PASSWORD_MAX_BYTES} bytes (${PASSWORD_MAX_BYTES} plain letters or digits, fewer with accents).`);
       return;
     }
     const base = {

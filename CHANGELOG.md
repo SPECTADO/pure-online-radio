@@ -20,6 +20,11 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
   made multer build a huge sparse array, which the api then walked when it read the field. The song and jingle
   create and edit routes now answer 400 to any field name with `[...]` (multer's `fieldNestingDepth: 0`); the panel
   sends only flat names. Ads and voice tracks read no array fields and are unchanged. (PR #1)
+- **New passwords are at most 72 bytes, and a "new" password must really be new.** bcrypt uses only the first 72
+  bytes, so a longer password gave a false sense of strength and two different long passwords could be the same
+  password. Creating a user, resetting a password and changing your own now refuse more than 72 UTF-8 bytes (72 plain
+  letters or digits, fewer with accents); the panel says so before sending. Changing your password to one that
+  matches the current hash is refused with 400. Existing longer passwords still log in. (PR #2)
 
 ## [0.8.1] - 2026-12-09
 

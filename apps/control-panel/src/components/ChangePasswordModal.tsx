@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { PASSWORD_MIN_LENGTH, type AuthUserDTO } from "@spectado/shared-types";
+import { PASSWORD_MAX_BYTES, PASSWORD_MIN_LENGTH, passwordByteLength, type AuthUserDTO } from "@spectado/shared-types";
 import { apiClient, ApiError } from "../lib/apiClient";
 import { useAuthStore } from "../lib/authStore";
 import { showToast } from "../lib/toastStore";
@@ -35,6 +35,10 @@ export function ChangePasswordModal({ onClose }: { onClose: () => void }) {
     setError(null);
     if (newPassword.length < PASSWORD_MIN_LENGTH) {
       setError(`The new password needs at least ${PASSWORD_MIN_LENGTH} characters.`);
+      return;
+    }
+    if (passwordByteLength(newPassword) > PASSWORD_MAX_BYTES) {
+      setError(`The password is too long: at most ${PASSWORD_MAX_BYTES} bytes (${PASSWORD_MAX_BYTES} plain letters or digits, fewer with accents).`);
       return;
     }
     if (newPassword !== confirm) {

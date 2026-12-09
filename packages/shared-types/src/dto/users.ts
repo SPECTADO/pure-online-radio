@@ -13,7 +13,11 @@ import { RoleSchema } from "./common.js";
 export const USERNAME_PATTERN = /^[A-Za-z0-9._-]{3,64}$/;
 export const PASSWORD_MIN_LENGTH = 8;
 export const PASSWORD_MAX_LENGTH = 200;
-const BCRYPT_MAX_PASSWORD_BYTES = 72;
+/** bcrypt hashes only the first 72 bytes of a password, so a longer new password is refused (UTF-8 bytes, not characters). */
+export const PASSWORD_MAX_BYTES = 72;
+export function passwordByteLength(password: string): number {
+  return new TextEncoder().encode(password).length;
+}
 
 export const UsernameSchema = z
   .string()
@@ -22,8 +26,8 @@ export const PasswordSchema = z
   .string()
   .min(PASSWORD_MIN_LENGTH, `at least ${PASSWORD_MIN_LENGTH} characters`)
   .max(PASSWORD_MAX_LENGTH)
-  .refine((password) => new TextEncoder().encode(password).length <= BCRYPT_MAX_PASSWORD_BYTES, {
-    message: `at most ${BCRYPT_MAX_PASSWORD_BYTES} UTF-8 bytes`,
+  .refine((password) => passwordByteLength(password) <= PASSWORD_MAX_BYTES, {
+    message: `at most ${PASSWORD_MAX_BYTES} UTF-8 bytes`,
   });
 const DisplayNameSchema = z
   .string()
