@@ -7,6 +7,16 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+**Upgrading:** one migration, applied on start: a stored queue planning horizon above 24 hours is lowered to 24 hours.
+
+### Security
+
+- **The queue planning horizon is capped (CWE-400).** `queuePlanningHorizonMinutes` accepted any positive number, so
+  one settings change by a user with `rules.manage` made the scheduler create queue items every tick toward a horizon
+  of years, and re-read the growing pending queue each time. It is now at most 1440 minutes (24 hours) in request
+  validation, the panel field and the scheduler itself, and the scheduler also stops at 1000 pending clock-wheel items
+  whatever the horizon.
+
 ## [0.8.1] - 2026-12-09
 
 The low-severity findings of the 0.8.0 review. Covered by unit tests and checked against the local development

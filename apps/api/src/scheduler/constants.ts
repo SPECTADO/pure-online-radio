@@ -17,6 +17,12 @@ export const UPCOMING_TRIGGER_WINDOW_MS = 60 * 60 * 1000;
  * continues on the next tick, 15s later. */
 export const MAX_CLOCK_WHEEL_FILL_ITEMS_PER_TICK = 200;
 
+/** Hard stop on how many clock-wheel items may be PENDING at once, across ticks. The per-tick cap above resets every
+ * tick; this one does not, so successive ticks cannot grow the queue (and the pending-queue reads each tick makes)
+ * without bound. A 24-hour horizon (MAX_QUEUE_PLANNING_HORIZON_MINUTES) of ordinary tracks and jingles stays well
+ * under it. */
+export const MAX_PENDING_CLOCK_WHEEL_ITEMS = 1000;
+
 /** At most this many due podcasts are refreshed per scheduler tick (sequentially, oldest attempt first)
  * -- see podcastRefreshScheduler.ts. The rest are picked up on the following ticks. */
 export const PODCAST_REFRESH_MAX_PER_TICK = 3;

@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { isValidTimeZone } from "../lib/timeZone.js";
 
+/** The longest queue planning horizon (24 hours). The clock-wheel fill engine plans this far ahead at most, and a
+ * request asking for more is refused -- a bigger horizon only grows the pending queue the scheduler re-reads every
+ * tick (security review, CWE-400). */
+export const MAX_QUEUE_PLANNING_HORIZON_MINUTES = 24 * 60;
+
 export const StationLinkPlatformSchema = z.enum([
   "WEBSITE",
   "FACEBOOK",
@@ -58,7 +63,7 @@ export const UpdateStationSettingsRequestSchema = z.object({
   removeLogo: z.boolean().optional(),
   timeFormat: TimeFormatSchema.default("12h"),
   timeZone: TimeZoneSchema.default("UTC"),
-  queuePlanningHorizonMinutes: z.coerce.number().int().positive().default(240),
+  queuePlanningHorizonMinutes: z.coerce.number().int().positive().max(MAX_QUEUE_PLANNING_HORIZON_MINUTES).default(240),
   defaultMixInDurationMs: z.coerce.number().int().nonnegative().default(5000),
   defaultMixOutDurationMs: z.coerce.number().int().nonnegative().default(5000),
 });

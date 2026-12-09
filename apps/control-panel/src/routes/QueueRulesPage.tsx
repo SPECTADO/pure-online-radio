@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { SeparationRulesDTO, StationSettingsDTO } from "@spectado/shared-types";
+import { MAX_QUEUE_PLANNING_HORIZON_MINUTES, type SeparationRulesDTO, type StationSettingsDTO } from "@spectado/shared-types";
 import { apiClient, ApiError } from "../lib/apiClient";
 import { showToast } from "../lib/toastStore";
 import { ComingSoon } from "../components/ComingSoon";
@@ -78,13 +78,14 @@ function QueuePlanningSection() {
               <input
                 type="number"
                 min={1}
+                max={MAX_QUEUE_PLANNING_HORIZON_MINUTES}
                 value={horizonMinutes}
                 onChange={(e) => setHorizonMinutes(Number(e.target.value))}
                 className={`max-w-xs ${inputClass}`}
               />
             </label>
             <p className="mt-1 text-xs text-slate-400">
-              How far ahead the clock wheel keeps the queue filled -- e.g. 240 = 4 hours.
+              How far ahead the clock wheel keeps the queue filled -- e.g. 240 = 4 hours; at most {MAX_QUEUE_PLANNING_HORIZON_MINUTES} (24 hours).
             </p>
 
             <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-4">

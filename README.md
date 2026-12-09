@@ -1289,6 +1289,10 @@ against the local development stack, not against a production install.
   Authenticated sockets are never evicted. **Not covered:** a flood from several addresses that all name the
   presenter's session can still push the presenter's socket out between its connect and its hello. That can break
   a reconnect, not a session that is connected; closing it needs the token in the websocket handshake.
+- **Queue planning is bounded**: `queuePlanningHorizonMinutes` is at most 1440 (24 hours,
+  `MAX_QUEUE_PLANNING_HORIZON_MINUTES` in `packages/shared-types/src/dto/station.ts`), checked by the request
+  schema and again by the clock-wheel fill engine on the stored value, and the engine never keeps more than
+  `MAX_PENDING_CLOCK_WHEEL_ITEMS` (1000) clock-wheel items pending, however many ticks run.
 - **Placeholder secrets are refused in production.** With `NODE_ENV=production` the api does not start while
   `JWT_SECRET`, `ENCODER_CALLBACK_TOKEN`, `API_NATS_PASSWORD` or `CONTROL_PANEL_NATS_PASSWORD` still is a `change-me`
   value from `.env.example`, or `JWT_SECRET` is shorter than 32 characters; the encoder refuses its two the same way,
@@ -2198,7 +2202,8 @@ switching in hls.js and Safari on a slow connection. LL-HLS and the Icecast push
   dispatch table so more strategies can be added later). Full CRUD (`apps/api/src/modules/clockWheels/`) rejects
   overlapping slots between active, non-default wheels so at most one ever matches a given moment. Every 15s
   scheduler tick (`apps/api/src/scheduler/clockWheelEngine.ts`) keeps the queue filled
-  `queuePlanningHorizonMinutes` ahead (Settings → Station Settings, default 4h): it picks the wheel active at each
+  `queuePlanningHorizonMinutes` ahead (Settings → Station Settings, default 4h, at most 24h; the tick also stops at
+  1000 pending clock-wheel items, `MAX_PENDING_CLOCK_WHEEL_ITEMS`): it picks the wheel active at each
   estimated future moment, cycles that wheel's steps via a persisted `rotationCursor`, and selects concrete media
   respecting the **Separation Rules** (Settings → Separation Rules: artist/album/song minimums, checked against
   both real playback history and whatever the engine has already planned later in the same fill pass — not just
