@@ -65,14 +65,34 @@ const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
  * known session never count: they are closed with 4001 at once, so an anonymous flood (the endpoint is public
  * behind Caddy, and every connection arrives from Caddy's address) cannot fill the slots and lock the presenter
  * out.
+ *
+ * Session ids are not secret (every logged-in user sees them in the live status), so sockets that name a real
+ * session but never authenticate must not be able to hold slots either. Only sockets that are open count against
+ * the cap (one the server is already closing is gone within CLOSE_GRACE_MS whatever its peer does), and a newcomer
+ * evicts the oldest socket still waiting for its hello: first of its own client address above
+ * MAX_UNAUTHENTICATED_PER_CLIENT, then of its session above MAX_UNAUTHENTICATED_PER_SESSION, then of anyone when
+ * all MAX_CONNECTIONS slots are taken. Only when every slot is held by an authenticated socket is a newcomer
+ * refused.
+ *
+ * What this does and does not give: one address can no longer lock a presenter out, because its own waiting
+ * sockets are evicted before anyone else's. A flood from several addresses that all name the presenter's session
+ * can still push the presenter's socket out in the moment between its connect and its hello; an authenticated
+ * socket is never evicted, so that can break a reconnect but not a session that is on air. Closing that gap needs
+ * the token checked in the websocket handshake itself (a protocol change).
  */
 const MAX_CONNECTIONS = 32;
+/** Sockets of one session that may wait for their hello at once (a reconnecting client has one, briefly two). */
+const MAX_UNAUTHENTICATED_PER_SESSION = 3;
+/** Sockets of one client address that may wait for their hello at once, over all sessions. */
+const MAX_UNAUTHENTICATED_PER_CLIENT = 2;
 const CLOSE_TRY_AGAIN_LATER = 1013;
 
 interface Connection {
   socket: WebSocket;
   sessionId: string;
   remoteAddress: string | undefined;
+  /** Who is connecting, for the per-client cap: the address Caddy saw (X-Forwarded-For), else the peer address. */
+  clientKey: string;
   authed: boolean;
   /** Container format announced in the hello. */
   format: LiveMicFormat | null;
@@ -156,7 +176,9 @@ export class LiveMicServer {
     if (this.wss) return Promise.resolve();
     const wss = new WebSocketServer({ port: this.options.port, maxPayload: MAX_PAYLOAD_BYTES });
     this.wss = wss;
-    wss.on("connection", (socket, request) => this.onConnection(socket, request.url, request.socket.remoteAddress));
+    wss.on("connection", (socket, request) =>
+      this.onConnection(socket, request.url, request.socket.remoteAddress, request.headers["x-forwarded-for"]),
+    );
     wss.on("error", (err) => this.logger.error({ err }, "live-mic websocket server error"));
 
     this.pingTimer = setInterval(() => this.pingAll(), this.pingIntervalMs);
@@ -227,12 +249,22 @@ export class LiveMicServer {
     this.logger.warn({ sessionId, reason, code }, "live-mic websocket closed by server");
   }
 
-  private onConnection(socket: WebSocket, url: string | undefined, remoteAddress: string | undefined): void {
+  private onConnection(
+    socket: WebSocket,
+    url: string | undefined,
+    remoteAddress: string | undefined,
+    forwardedFor?: string | string[],
+  ): void {
     const sessionId = parseSessionId(url);
+    // The last X-Forwarded-For entry is the one the proxy in front (Caddy, a Vite dev proxy) appended itself; the
+    // encoder's port is not published except on loopback in development, so nobody else can set it.
+    const forwarded = (Array.isArray(forwardedFor) ? forwardedFor.join(",") : (forwardedFor ?? "")).split(",").pop()?.trim();
+    const clientKey = forwarded || remoteAddress || "unknown";
     const conn: Connection = {
       socket,
       sessionId: sessionId ?? "",
       remoteAddress,
+      clientKey,
       authed: false,
       format: null,
       gotFirstChunk: false,
@@ -248,8 +280,16 @@ export class LiveMicServer {
       this.rejectUntracked(socket, LIVE_MIC_CLOSE_CODES.unauthorized, "unauthorized");
       return;
     }
-    if (this.connections.size >= MAX_CONNECTIONS) {
-      this.logger.warn({ remoteAddress, open: this.connections.size }, "live-mic websocket rejected: too many connections");
+    const waitingForClient = this.waiting().filter((c) => c.clientKey === clientKey);
+    if (waitingForClient.length >= MAX_UNAUTHENTICATED_PER_CLIENT) this.evictWaiting(waitingForClient[0]!);
+    const waitingForSession = this.waiting().filter((c) => c.sessionId === sessionId);
+    if (waitingForSession.length >= MAX_UNAUTHENTICATED_PER_SESSION) this.evictWaiting(waitingForSession[0]!);
+    if (this.openCount() >= MAX_CONNECTIONS) {
+      const oldestWaiting = this.waiting()[0];
+      if (oldestWaiting) this.evictWaiting(oldestWaiting);
+    }
+    if (this.openCount() >= MAX_CONNECTIONS) {
+      this.logger.warn({ remoteAddress, open: this.openCount() }, "live-mic websocket rejected: too many connections");
       this.rejectUntracked(socket, CLOSE_TRY_AGAIN_LATER, "too many connections");
       return;
     }
@@ -400,6 +440,27 @@ export class LiveMicServer {
     this.logger.warn({ sessionId: conn.sessionId, reason }, "live-mic websocket dropped");
     conn.socket.terminate();
     if (isSessionSocket) this.handler?.dropped(conn.sessionId, reason);
+  }
+
+  /** Sockets holding a slot: the ones the server has not already decided to close. */
+  private openCount(): number {
+    let open = 0;
+    for (const conn of this.connections) if (!conn.closing) open++;
+    return open;
+  }
+
+  /** Open sockets that have not authenticated yet, oldest first (a Set iterates in insertion order). */
+  private waiting(): Connection[] {
+    return [...this.connections].filter((c) => !c.authed && !c.closing);
+  }
+
+  /** Frees the slot of a socket that is still waiting for its hello, at once (no close handshake to wait for). */
+  private evictWaiting(conn: Connection): void {
+    conn.closing = true;
+    this.clearHelloTimer(conn);
+    this.connections.delete(conn);
+    this.logger.warn({ sessionId: conn.sessionId, remoteAddress: conn.remoteAddress }, "live-mic websocket evicted: it never sent a hello and its slot was needed");
+    conn.socket.terminate();
   }
 
   /** Closes a socket that never became a tracked connection (it holds no slot). */

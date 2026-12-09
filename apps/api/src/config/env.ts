@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { parseAllowedOrigins } from "../middleware/cors.js";
+import { weakSecretProblems } from "./secretCheck.js";
 
 /**
  * Zod-validated process.env -> typed config object. Fails fast (with a clear,
@@ -37,8 +39,8 @@ const EnvSchema = z.object({
 
   // v1 shared, static, subscribe-only credential handed to every authenticated
   // manager -- see modules/realtime/realtime.routes.ts for the full rationale.
-  // Falls back to a dev-only default if the operator hasn't set it yet.
-  CONTROL_PANEL_NATS_PASSWORD: z.string().default("change-me"),
+  // Required like the other secrets (no built-in default: a default is a published password).
+  CONTROL_PANEL_NATS_PASSWORD: z.string().min(1, "CONTROL_PANEL_NATS_PASSWORD is required"),
 
   JWT_SECRET: z.string().min(1, "JWT_SECRET is required"),
   JWT_ACCESS_TTL: z.string().default("15m"),
@@ -52,11 +54,30 @@ const EnvSchema = z.object({
   // (see `cookieSecure` below). Empty = unset.
   COOKIE_SECURE: z.preprocess((v) => (v === "" ? undefined : v), z.stringbool().optional()),
 
+  // Other origins that may call the non-public api with the manager's cookies (middleware/cors.ts): exact
+  // origins, comma-separated. Empty (the default) = none; the panel and the player are same-origin and need none.
+  CORS_ALLOWED_ORIGINS: z.string().optional().transform((value, ctx) => {
+    try {
+      return parseAllowedOrigins(value);
+    } catch (err) {
+      ctx.addIssue({ code: "custom", message: (err as Error).message });
+      return z.NEVER;
+    }
+  }),
+
   // Podcast feeds / cover images / the episode audio proxy are fetched by the api, which sits on the
   // internal `data` network (Postgres/Redis/Garage/NATS) -- so by default every URL that resolves to a
   // private/loopback/link-local address is refused (lib/safeFetch.ts). "true" allows feeds hosted on
   // the LAN. Not z.coerce.boolean() (see S3_FORCE_PATH_STYLE).
   PODCAST_ALLOW_PRIVATE_NETWORKS: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
+  ),
+
+  // The same for relay URLs, which the ENCODER opens (modules/externalStreams/relayUrl.ts): "true" allows a
+  // relay source on the LAN. A switch of its own, so relaying a studio encoder on the LAN does not also let every
+  // podcast feed reach the internal network.
+  RELAY_ALLOW_PRIVATE_NETWORKS: z.preprocess(
     (v) => (v === "" ? undefined : v),
     z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
   ),
@@ -82,6 +103,20 @@ function loadEnv() {
     console.error(`Invalid environment configuration:\n${issues}`);
     process.exit(1);
   }
+  // The values .env.example ships are public (config/secretCheck.ts): never start a production api with them.
+  const weak = weakSecretProblems(parsed.data);
+  if (weak.length > 0) {
+    const list = weak.map((line) => `  - ${line}`).join("\n");
+    if (parsed.data.NODE_ENV === "production") {
+      // eslint-disable-next-line no-console
+      console.error(`Refusing to start with insecure secrets (set random values in .env):\n${list}`);
+      process.exit(1);
+    }
+    if (parsed.data.NODE_ENV !== "test") {
+      // eslint-disable-next-line no-console
+      console.warn(`WARNING: insecure secrets -- fine for local development only, refused in production:\n${list}`);
+    }
+  }
   return parsed.data;
 }
 
@@ -92,6 +127,7 @@ export const config = {
   isProduction: env.NODE_ENV === "production",
   port: env.PORT,
   publicBaseUrl: env.PUBLIC_BASE_URL,
+  corsAllowedOrigins: env.CORS_ALLOWED_ORIGINS,
   // Whether the site is actually served over TLS, not NODE_ENV: a Secure cookie over plain HTTP
   // (a LAN deploy) isn't stored at all by some browsers, and an HTTPS deploy left on
   // NODE_ENV=development must still get Secure cookies.
@@ -137,6 +173,7 @@ export const config = {
   encoderCallbackToken: env.ENCODER_CALLBACK_TOKEN,
 
   podcastAllowPrivateNetworks: env.PODCAST_ALLOW_PRIVATE_NETWORKS,
+  relayAllowPrivateNetworks: env.RELAY_ALLOW_PRIVATE_NETWORKS,
   internalApiUrl: env.INTERNAL_API_URL.replace(/\/+$/, ""),
 
   icecast: {

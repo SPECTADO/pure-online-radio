@@ -64,6 +64,25 @@ describe("proxyEpisodeAudio (encoder mode)", () => {
     expect(await res.text()).toBe("abc");
   });
 
+  it("never passes on a publisher Content-Type a browser would render or run", async () => {
+    for (const [claimed, served] of [
+      ["text/html; charset=utf-8", "audio/mpeg"], // falls back to the episode's own type
+      ["text/javascript", "audio/mpeg"],
+      ["image/svg+xml", "audio/mpeg"],
+      ["audio/x-m4a", "audio/x-m4a"],
+    ] as const) {
+      const publisher = await listen((_req, res) => {
+        res.writeHead(200, { "Content-Type": claimed });
+        res.end("<script>alert(1)</script>");
+      });
+      const res = await fetch(await proxyFor(`${publisher}/ep.mp3`));
+      expect(res.headers.get("content-type")).toBe(served);
+      expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(res.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+      await res.arrayBuffer();
+    }
+  });
+
   it("does not advertise ranges the publisher doesn't support", async () => {
     const publisher = await listen((_req, res) => {
       res.writeHead(200, { "Content-Type": "audio/mpeg" });

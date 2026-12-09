@@ -2,6 +2,7 @@ import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { Request, Response } from "express";
 import { logger } from "../logger.js";
+import { safeAudioContentType, safeImageContentType, setUntrustedMediaHeaders } from "./safeMedia.js";
 import { getObjectStream } from "./storage.js";
 
 /** Streams an S3 object body into the response. Never `body.pipe(res)`: pipe() attaches no
@@ -48,7 +49,9 @@ export async function streamAudioResponse(
   const { body, contentType, contentLength, contentRange, statusCode } = await getObjectStream(fileKey, range);
 
   res.status(statusCode);
-  res.setHeader("Content-Type", contentType || fallbackMimeType);
+  // Never the stored type as it is: it was the uploader's claim (lib/safeMedia.ts).
+  res.setHeader("Content-Type", safeAudioContentType(contentType, fallbackMimeType));
+  setUntrustedMediaHeaders(res);
   res.setHeader("Accept-Ranges", "bytes");
   if (contentLength !== undefined) res.setHeader("Content-Length", String(contentLength));
   if (contentRange) res.setHeader("Content-Range", contentRange);
@@ -62,5 +65,19 @@ export async function streamAudioResponse(
       `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(downloadFilename)}`,
     );
   }
+  await pipeObjectToResponse(body, res);
+}
+
+/**
+ * Shared by every route that serves a stored image (cover art, station logo, podcast image). The stored
+ * Content-Type is only used when it is one of the raster types in lib/safeMedia.ts; anything else (an object
+ * stored before uploads were checked, e.g. text/html or image/svg+xml from a crafted tag) goes out as
+ * application/octet-stream, which a browser neither renders nor runs.
+ */
+export async function streamImageResponse(res: Response, key: string, cacheControl: string): Promise<void> {
+  const { body, contentType } = await getObjectStream(key);
+  res.setHeader("Content-Type", safeImageContentType(contentType));
+  setUntrustedMediaHeaders(res);
+  res.setHeader("Cache-Control", cacheControl);
   await pipeObjectToResponse(body, res);
 }

@@ -1,10 +1,11 @@
 import { prisma } from "@spectado/database";
 import cookieParser from "cookie-parser";
-import cors from "cors";
 import express, { type Express } from "express";
 import helmet from "helmet";
 import { pinoHttp } from "pino-http";
+import { config } from "./config/env.js";
 import { logger } from "./logger.js";
+import { corsMiddleware, crossSiteWriteGuard } from "./middleware/cors.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { mountRoutes, publicRoute, reviewedMiddleware } from "./middleware/routeAccess.js";
 import { auditRoutes } from "./modules/audit/audit.routes.js";
@@ -48,9 +49,10 @@ export function createApp(): Express {
   // other `use` layer as an unguarded endpoint (brief amendment 9).
 
   app.use(reviewedMiddleware(helmet()));
-  // Same-origin via the Caddy proxy in front of api/control-panel/player, so a
-  // permissive reflect-origin CORS config is fine for v1.
-  app.use(reviewedMiddleware(cors({ origin: true, credentials: true })));
+  // Same-origin via the Caddy proxy in front of api/control-panel/player: no cross-origin access except the
+  // public read-only routes and the origins the operator lists (middleware/cors.ts).
+  app.use(reviewedMiddleware(corsMiddleware(config.corsAllowedOrigins)));
+  app.use(reviewedMiddleware(crossSiteWriteGuard(config.corsAllowedOrigins)));
   app.use(reviewedMiddleware(cookieParser()));
   app.use(reviewedMiddleware(express.json()));
   app.use(reviewedMiddleware(pinoHttp({ logger })));

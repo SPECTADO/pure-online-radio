@@ -6,6 +6,7 @@ import { JingleGainEnvelope } from "../core/gainEnvelope.js";
 import { bufferToFloat32Frame, PcmFramer } from "../core/pcmFraming.js";
 import { RingBuffer } from "../core/ringBuffer.js";
 import { FfmpegProcess } from "../process/ffmpegProcess.js";
+import { libraryInputArgs } from "./queueSource.js";
 import type { Logger } from "../util/logger.js";
 
 /** Upper bound on buffered frames (~5s); shallow at steady state because ffmpeg runs with `-re`. */
@@ -40,6 +41,8 @@ export class JingleSource extends EventEmitter implements Source {
         "warning",
         // Read/decode at native (real-time) rate -- see queueSource.ts for why.
         "-re",
+        // A jingle is an uploaded library file like any other (queueSource.ts libraryInputArgs).
+        ...libraryInputArgs(),
         "-i",
         command.url,
         "-f",

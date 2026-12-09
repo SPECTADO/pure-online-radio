@@ -21,12 +21,12 @@ import { parseJsonArrayField, optionalStringField, optionalNumberField } from ".
 import {
   deleteObject,
   extensionFor,
-  getObjectStream,
   songAudioKey,
   songCoverArtKey,
   uploadObject,
 } from "../../lib/storage.js";
-import { pipeObjectToResponse, streamAudioResponse } from "../../lib/streamAudioResponse.js";
+import { sniffImageType, UNSUPPORTED_IMAGE_ERROR } from "../../lib/safeMedia.js";
+import { streamAudioResponse, streamImageResponse } from "../../lib/streamAudioResponse.js";
 import { deletePendingRotationItems, findBlockingMediaReference } from "../../lib/mediaReferences.js";
 import { ensureAllCategoryId } from "./allCategory.js";
 import {
@@ -205,10 +205,7 @@ songsRoutes.get("/:id/cover-art", authOnly(), async (req, res) => {
     return;
   }
 
-  const { body, contentType } = await getObjectStream(song.coverArtKey);
-  res.setHeader("Content-Type", contentType);
-  res.setHeader("Cache-Control", "private, max-age=300");
-  await pipeObjectToResponse(body, res);
+  await streamImageResponse(res, song.coverArtKey, "private, max-age=300");
 });
 
 // For control-panel audio preview -- same never-a-direct-S3-URL reasoning
@@ -271,16 +268,22 @@ songsRoutes.post("/", allow("library.music.upload"), songUpload, async (req, res
   const audioKey = songAudioKey(id, extensionFor(audioFile.originalname, audioFile.mimetype));
 
   const coverArtFile = files?.coverArt?.[0];
+  // The stored type and extension come from the image's bytes, never from the client's claim (lib/safeMedia.ts).
+  const coverArtType = coverArtFile ? sniffImageType(coverArtFile.buffer) : null;
+  if (coverArtFile && !coverArtType) {
+    res.status(400).json({ error: UNSUPPORTED_IMAGE_ERROR });
+    return;
+  }
   let coverArtKey: string | null = null;
   if (coverArtFile) {
-    coverArtKey = songCoverArtKey(id, extensionFor(coverArtFile.originalname, coverArtFile.mimetype));
+    coverArtKey = songCoverArtKey(id, extensionFor("", coverArtType!));
   } else if (id3.picture) {
     coverArtKey = songCoverArtKey(id, extensionFor("", id3.picture.mimeType));
   }
 
   await uploadObject(audioKey, audioFile.buffer, audioFile.mimetype);
   if (coverArtFile) {
-    await uploadObject(coverArtKey!, coverArtFile.buffer, coverArtFile.mimetype);
+    await uploadObject(coverArtKey!, coverArtFile.buffer, coverArtType!);
   } else if (id3.picture) {
     await uploadObject(coverArtKey!, id3.picture.data, id3.picture.mimeType);
   }
@@ -377,6 +380,12 @@ songsRoutes.patch("/:id", allow("library.music.edit"), songUpload, requireUpload
     data.categories = { set: categoryIds.map((categoryId) => ({ id: categoryId })) };
   }
 
+  const coverArtType = files?.coverArt?.[0] ? sniffImageType(files.coverArt[0].buffer) : null;
+  if (files?.coverArt?.[0] && !coverArtType) {
+    res.status(400).json({ error: UNSUPPORTED_IMAGE_ERROR });
+    return;
+  }
+
   const audioFile = files?.file?.[0];
   const oldAudioKey = existing.fileKey;
   let newAudioKey: string | null = null;
@@ -428,11 +437,9 @@ songsRoutes.patch("/:id", allow("library.music.edit"), songUpload, requireUpload
   const oldCoverArtKey = existing.coverArtKey;
   let newCoverArtKey: string | null = null;
   if (coverArtFile) {
-    newCoverArtKey = songCoverArtKey(
-      existing.id,
-      extensionFor(coverArtFile.originalname, coverArtFile.mimetype),
-    );
-    await uploadObject(newCoverArtKey, coverArtFile.buffer, coverArtFile.mimetype);
+    // Checked before the audio upload above (coverArtType); stored under the detected type.
+    newCoverArtKey = songCoverArtKey(existing.id, extensionFor("", coverArtType!));
+    await uploadObject(newCoverArtKey, coverArtFile.buffer, coverArtType!);
     data.coverArtKey = newCoverArtKey;
   } else if (parsed.data.removeCoverArt) {
     data.coverArtKey = null;
@@ -480,9 +487,10 @@ songsRoutes.post("/:id/apply-metadata", allow("library.music.edit"), async (req,
   let newCoverArtKey: string | null = null;
   if (parsed.data.coverArtUrl) {
     const image = await fetchCoverArtImage(parsed.data.coverArtUrl);
-    if (image) {
-      newCoverArtKey = songCoverArtKey(existing.id, extensionFor("", image.mimeType));
-      await uploadObject(newCoverArtKey, image.data, image.mimeType);
+    const imageType = image ? sniffImageType(image.data) : null;
+    if (image && imageType) {
+      newCoverArtKey = songCoverArtKey(existing.id, extensionFor("", imageType));
+      await uploadObject(newCoverArtKey, image.data, imageType);
       data.coverArtKey = newCoverArtKey;
     }
   }
