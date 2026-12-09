@@ -39,8 +39,12 @@ vi.mock("../../nats/publishers.js", () => ({
   publishLiveStopCommand: (...a: unknown[]) => publishStop(...a),
   publishLiveMusicVolumeCommand: (...a: unknown[]) => publishVolume(...a),
 }));
+const freshUser = vi.hoisted(() => ({ row: { isActive: true, sessionVersion: 0 } as { isActive: boolean; sessionVersion: number } | null }));
 vi.mock("@spectado/database", () => ({
-  prisma: { stationSettings: { update: (...a: unknown[]) => settingsUpdate(...a) } },
+  prisma: {
+    stationSettings: { update: (...a: unknown[]) => settingsUpdate(...a) },
+    user: { findUnique: async () => freshUser.row },
+  },
 }));
 vi.mock("../settings/stationSettings.js", () => ({
   ensureStationSettings: async () => ({ id: "s1", liveMusicVolume: 0.45 }),
@@ -113,6 +117,7 @@ const onAir = (...sessions: LiveSessionInfo[]) => {
 };
 
 beforeEach(() => {
+  freshUser.row = { isActive: true, sessionVersion: 0 };
   encoder = [];
   publishStart.mockReset().mockImplementation(
     async (p: { sessionId: string; userId: string | null; replaceSessionId: string | null }) => {
@@ -155,6 +160,19 @@ describe("live mic routes", () => {
     expect(publishStart).toHaveBeenCalledWith(
       expect.objectContaining({ userName: "alice", musicVolume: 0.45, replaceSessionId: null }),
     );
+  });
+
+  it("POST /session: sessions revoked while the start was under way -> the new session is stopped, 401", async () => {
+    // "Log out everywhere" / a password change landed between the auth check and the encoder's confirmation.
+    freshUser.row = { isActive: true, sessionVersion: 1 };
+    const res = await request(app).post("/live-mic/session").send({});
+    expect(res.status).toBe(401);
+    expect(res.body.token).toBeUndefined();
+    expect(publishStop).toHaveBeenCalledWith(expect.objectContaining({ userId: null }));
+    publishStop.mockClear();
+    freshUser.row = { isActive: false, sessionVersion: 0 };
+    expect((await request(app).post("/live-mic/session").send({})).status).toBe(401);
+    expect(publishStop).toHaveBeenCalled();
   });
 
   it("POST /session goes on air next to someone else (several presenters)", async () => {

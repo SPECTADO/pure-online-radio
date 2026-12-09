@@ -64,6 +64,21 @@ came out of it, keep them:
 - A new secret gets a `${VAR:?}` guard in both compose files and a placeholder check (`config/secretCheck.ts`); no
   built-in default value.
 
+v0.8.1 (the low findings of the same review) is released on the owner's instruction (2026-12-09; unit tests and
+checks against the local dev stack only, so do not write "verified by hand"). Rules from it:
+- Tokens carry a per-login `sid`; "Log out" revokes it (`modules/auth/sessionRevocation.ts`, Redis). Anything that
+  authenticates from a cookie must go through `loadRequestUser`, which checks the list.
+- `/realtime/*` is behind Caddy `forward_auth` to `GET /realtime/authorize`; keep it when touching that block.
+- Whatever bumps a user's `sessionVersion` in the api also calls `stopLiveSessionsOf`
+  (`modules/liveMic/stopLiveSessions.ts`); the seed's admin reset is a separate process and cannot.
+- The panel builds the realtime websocket URL from `window.location` (`realtimeSocketUrl`), never from the api's
+  `PUBLIC_BASE_URL`: the session cookies Caddy checks belong to the panel's own host.
+- A non-ADMIN may take from another user (keys, active, sessions) only what `checkUpdateUser`/`checkRevokeSessions`
+  allow: every key of the target must be grantable by the actor. Mirror a policy change in the panel
+  (`lib/userPermissions.ts`, `UserModal`, `UsersPage`).
+- Every logged-in user may read and download the audio library (owner's decision, 2026-12-09); source audio must
+  never be reachable without a login.
+
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)
 whenever the status of a feature changes.

@@ -10,6 +10,7 @@ import { startIcecastPoller, stopIcecastPoller } from "./modules/icecast/icecast
 import { startIcecastTitleSync, stopIcecastTitleSync } from "./modules/icecast/icecastTitleSync.js";
 import { startListenerCollector, stopListenerCollector } from "./modules/listeners/listenerService.js";
 import { startLiveMicRevocationGuard } from "./modules/users/liveMicRevocation.js";
+import { createRedisRevocationStore, setSessionRevocationStore } from "./modules/auth/sessionRevocation.js";
 import { redis } from "./redis/client.js";
 import { startPresenceSweeper, startScheduler, stopScheduler } from "./scheduler/index.js";
 
@@ -19,6 +20,8 @@ async function main(): Promise<void> {
   void prisma;
 
   await connectNats();
+  // "Log out" revocations live in Redis so they survive an api restart (auth/sessionRevocation.ts).
+  setSessionRevocationStore(createRedisRevocationStore(redis));
   startLiveMicRevocationGuard();
   startEncoderStatusSubscriber();
   const schedulerTimer = startScheduler();

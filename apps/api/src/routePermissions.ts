@@ -34,6 +34,8 @@ export const ROUTE_PERMISSIONS: ReadonlyArray<readonly [method: string, path: st
   ["POST", "/auth/logout-everywhere", AUTH],
 
   ["GET", "/realtime/nats-credentials", AUTH],
+  // Caddy's forward_auth for the NATS websocket; checks the session cookies itself (0.8.1).
+  ["GET", "/realtime/authorize", PUBLIC],
 
   ["GET", "/library/categories", AUTH],
   ["POST", "/library/categories", all("library.categories.manage")],

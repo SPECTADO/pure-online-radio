@@ -83,7 +83,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EncoderConfig 
   const data = parsed.data;
   // The values .env.example ships are public: with the callback token anyone who reaches the api's /internal
   // routes can act as the encoder. Never run a production encoder with them.
-  const placeholders = (["NATS_PASSWORD", "API_CALLBACK_TOKEN"] as const).filter((name) => /^change-?me/i.test(data[name].trim()));
+  const placeholders = (["NATS_PASSWORD", "API_CALLBACK_TOKEN", "ICECAST_SOURCE_PASSWORD"] as const).filter((name) =>
+    /^change-?me/i.test((data[name] ?? "").trim()),
+  );
   if (placeholders.length > 0 && data.NODE_ENV === "production") {
     throw new Error(
       `Refusing to start with insecure secrets: ${placeholders.join(", ")} still ${placeholders.length > 1 ? "are" : "is"} the placeholder from .env.example (set random values in .env)`,

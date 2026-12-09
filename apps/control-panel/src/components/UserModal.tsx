@@ -38,8 +38,10 @@ export function UserModal({ user, onClose }: { user?: UserDTO; onClose: () => vo
 
   const roleEditable = canChangeRole(actor) && !isSelf;
   // Resetting the password of (or reactivating) a user holding keys you could not grant would let you
-  // log in as them -- the api refuses it (userPolicy.ts), so the dialog hides/locks those controls.
+  // log in as them -- the api refuses it (userPolicy.ts), so the dialog hides/locks those controls. Since
+  // 0.8.1 the same goes for taking something away: removing a key the user has, or deactivating them.
   const canTakeOver = !user || canTakeOverUser(actor, user);
+  const keptKeys: readonly Permission[] = user && !isSelf && !canTakeOver ? user.permissions : [];
   const isAdminRole = role === "ADMIN";
   const currentTemplate = matchingTemplate(role, permissions);
 
@@ -63,7 +65,7 @@ export function UserModal({ user, onClose }: { user?: UserDTO; onClose: () => vo
     if (!template) return;
     if (roleEditable) setRole(template.role);
     if (template.role === "ADMIN" && roleEditable) return;
-    setPermissions(applyTemplate(actor, template, permissions));
+    setPermissions(normalizePermissions([...applyTemplate(actor, template, permissions), ...keptKeys]));
   }
 
   function toggle(key: Permission, checked: boolean) {
@@ -192,12 +194,19 @@ export function UserModal({ user, onClose }: { user?: UserDTO; onClose: () => vo
                   </legend>
                   <div className="flex flex-col gap-1">
                     {group.permissions.map((perm) => {
-                      const editable = isPermissionEditable(actor, perm.key);
+                      const kept = keptKeys.includes(perm.key);
+                      const editable = isPermissionEditable(actor, perm.key) && !kept;
                       return (
                         <label
                           key={perm.key}
                           className={`flex items-start gap-2 text-sm ${editable ? "text-slate-700" : "text-slate-400"}`}
-                          title={editable ? perm.description : "You can only grant permissions you hold yourself"}
+                          title={
+                            editable
+                              ? perm.description
+                              : kept && isPermissionEditable(actor, perm.key)
+                                ? "You cannot remove permissions from a user who holds some you could not grant yourself"
+                                : "You can only grant permissions you hold yourself"
+                          }
                         >
                           <input
                             type="checkbox"
@@ -226,10 +235,10 @@ export function UserModal({ user, onClose }: { user?: UserDTO; onClose: () => vo
               type="checkbox"
               checked={isActive}
               onChange={(e) => setIsActive(e.target.checked)}
-              disabled={!user.isActive && !canTakeOver}
+              disabled={!canTakeOver}
               title={
-                !user.isActive && !canTakeOver
-                  ? "You can only reactivate a user whose permissions you could grant yourself"
+                !canTakeOver
+                  ? "You can only deactivate or reactivate a user whose permissions you could grant yourself"
                   : undefined
               }
             />

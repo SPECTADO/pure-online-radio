@@ -7,6 +7,55 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-09
+
+The low-severity findings of the 0.8.0 review. Covered by unit tests and checked against the local development
+stack; not tried on a production install. README [Security](README.md#security) lists each one.
+
+**Upgrading:** pull and recreate; no migration, no new variable. The `webserver` and `icecast` images change, so
+recreating them cuts every Icecast listener once. **Everybody has to log in once more** (within 15 minutes of the
+upgrade): logins made before it cannot be revoked by a logout, so their refresh tokens are refused.
+`ICECAST_MAX_LISTENERS` now means listeners per mount, not all Icecast connections.
+
+**Check `.env` before upgrading an install built from the repository:** the api no longer starts while
+`POSTGRES_PASSWORD` (inside `DATABASE_URL`), `REDIS_PASSWORD` (inside `REDIS_URL`), `S3_SECRET_ACCESS_KEY` or
+`ICECAST_ADMIN_PASSWORD` is still a `change-me` value, in production and on any `PUBLIC_BASE_URL` that is not a
+development address (then even with `NODE_ENV=development`). 0.8.0 did not check these. Changing the password of
+an initialised Postgres or Redis takes more than editing `.env`: see README Troubleshooting, "Rotated a
+password...". Installs made with `install.sh` have random values and are not affected.
+
+### Security
+
+- **Log out revokes the login on the server.** It used to clear only the browser's cookies; a copy of the refresh
+  token kept working for 7 days. Every login now has a session id; logging out puts it on a revocation list in Redis
+  that every request, refresh and realtime connection checks. Other logins of the same user are not affected. If
+  Redis is unreachable at that moment, only the cookies are cleared (logged as a warning).
+- **The realtime (NATS) websocket needs a live session.** Caddy asks the api (`GET /realtime/authorize`) before it
+  passes a websocket to NATS, so the shared read-only NATS password alone no longer works for a deactivated or
+  logged-out user. An already open websocket stays open until it drops. The panel now opens the websocket on the
+  address it was opened on, not on `PUBLIC_BASE_URL`.
+- **Revoking a user's sessions ends their live-mic session.** "Log out everywhere", a password change, and an admin's
+  password reset or role change left the mic's own token valid for up to 6 hours.
+- **User managers:** a non-admin with `users.manage` can no longer remove permissions from, deactivate or log out a
+  user who holds permissions it could not grant itself (a peer user manager included). The Users page and dialog
+  disable those controls.
+- **Icecast:** listeners are limited per mount and can no longer use up the connections the encoder's sources and
+  the api's stats polls need.
+- **Placeholder secrets:** the api also refuses `change-me` as the Postgres, Redis, S3 or Icecast admin password
+  (the encoder as the Icecast source password), and refuses placeholders on any `PUBLIC_BASE_URL` that is not a
+  development address, whatever `NODE_ENV` says.
+
+### Fixed
+
+- An upload the audio parser cannot read (for example a playlist sent as `audio/mpegurl`) is answered with 400
+  instead of 500.
+
+### Not changed
+
+- Every logged-in user can read, play and download the audio library (the owner's decision); nobody who is not logged
+  in can reach a source audio file. The live listener count stays visible to every logged-in user.
+- NATS's monitoring port and the compose networks are as before (reachable only inside the Compose network).
+
 ## [0.8.0] - 2026-12-09
 
 Security release: seven findings of a review of the code, fixed. Covered by unit tests and checked against the local
@@ -566,7 +615,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.6.1...v0.7.0

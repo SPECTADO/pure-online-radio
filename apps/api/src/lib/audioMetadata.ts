@@ -78,7 +78,15 @@ export async function extractAudioMetadata(
   buffer: Buffer,
   mimeType: string,
 ): Promise<ExtractedAudioMetadata> {
-  const parsed = await parseBuffer(buffer, mimeType, { duration: true });
+  let parsed: Awaited<ReturnType<typeof parseBuffer>>;
+  try {
+    parsed = await parseBuffer(buffer, mimeType, { duration: true });
+  } catch {
+    // Not something the parser can read at all (a playlist sent as audio/mpegurl, a text file, a truncated
+    // container): the same answer as a file without a duration, so every upload route replies 400 with
+    // UNKNOWN_DURATION_ERROR. Before 0.8.1 the parser's error escaped as a 500.
+    return { title: null, artist: null, album: null, durationMs: 0, picture: null, ...mapRightsMetadata({}) };
+  }
   // The picture frame's own type field (`picture.format`) is whatever the file says -- "text/html" included --
   // and the cover is later served from the station's origin. Keep the first picture whose bytes are a raster
   // image, under the detected type; a file with no such picture just has no cover (lib/safeMedia.ts).

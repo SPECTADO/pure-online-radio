@@ -13,9 +13,12 @@
     <hostname>localhost</hostname>
 
     <limits>
-        <!-- Every kind of client counts here (listeners, the two sources, stats polls). Icecast's
-             stock value is 100, at which point new listeners are refused. -->
-        <clients>${ICECAST_MAX_LISTENERS}</clients>
+        <!-- Every kind of client counts here (listeners, the two sources, stats polls), so this is NOT the
+             listener limit: that is <max-listeners> on each mount below. The entrypoint sets this to twice
+             that limit plus 16, so listeners filling both mounts can never use up the connections the
+             encoder's sources and the api's stats polls need (before 0.8.1 anonymous listeners could, which
+             kept a dropped source from reconnecting). -->
+        <clients>${ICECAST_MAX_CLIENTS}</clients>
         <!-- Two mounts; the spare slots cover a source reconnecting before its old connection is
              torn down. -->
         <sources>4</sources>
@@ -43,11 +46,13 @@
          ICY track title is sent in: Icecast's default (ISO-8859-1) turns Czech letters like r-caron into `*`. -->
     <mount type="normal">
         <mount-name>/low</mount-name>
+        <max-listeners>${ICECAST_MAX_LISTENERS}</max-listeners>
         <public>false</public>
         <charset>UTF-8</charset>
     </mount>
     <mount type="normal">
         <mount-name>/high</mount-name>
+        <max-listeners>${ICECAST_MAX_LISTENERS}</max-listeners>
         <public>false</public>
         <charset>UTF-8</charset>
     </mount>

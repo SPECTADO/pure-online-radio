@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { parseAllowedOrigins } from "../middleware/cors.js";
-import { weakSecretProblems } from "./secretCheck.js";
+import { isLocalBaseUrl, weakSecretProblems } from "./secretCheck.js";
 
 /**
  * Zod-validated process.env -> typed config object. Fails fast (with a clear,
@@ -107,14 +107,18 @@ function loadEnv() {
   const weak = weakSecretProblems(parsed.data);
   if (weak.length > 0) {
     const list = weak.map((line) => `  - ${line}`).join("\n");
-    if (parsed.data.NODE_ENV === "production") {
+    // Production, or any NODE_ENV on an address that is not a development one (secretCheck.isLocalBaseUrl).
+    const realInstall = parsed.data.NODE_ENV !== "test" && !isLocalBaseUrl(parsed.data.PUBLIC_BASE_URL);
+    if (parsed.data.NODE_ENV === "production" || realInstall) {
       // eslint-disable-next-line no-console
-      console.error(`Refusing to start with insecure secrets (set random values in .env):\n${list}`);
+      console.error(
+        `Refusing to start with insecure secrets (set random values in .env; this applies in production and whenever PUBLIC_BASE_URL, now "${parsed.data.PUBLIC_BASE_URL}", is not a development address):\n${list}`,
+      );
       process.exit(1);
     }
     if (parsed.data.NODE_ENV !== "test") {
       // eslint-disable-next-line no-console
-      console.warn(`WARNING: insecure secrets -- fine for local development only, refused in production:\n${list}`);
+      console.warn(`WARNING: insecure secrets -- fine for local development only, refused in production and on a public PUBLIC_BASE_URL:\n${list}`);
     }
   }
   return parsed.data;

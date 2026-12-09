@@ -1092,8 +1092,9 @@ spec `docs/briefs/v0.4.0-multi-user.md`.
   Getting started): it resets the seeded admin's password, re-activates it, restores ADMIN and bumps its session
   version. Set it back to `false` afterwards.
 - **Known limitation.** Permissions gate HTTP only. The browser's NATS credential is shared and subscribe-only, so
-  every logged-in user can read the whole status/control stream, and a deactivated user who kept the credential can
-  still *read* it until `CONTROL_PANEL_NATS_PASSWORD` is rotated. Nothing can be published with it.
+  every logged-in user can read the whole status/control stream. Nothing can be published with it. Since 0.8.1 a
+  new websocket is let through to NATS only for a browser with a live session (Caddy `forward_auth` to
+  `GET /realtime/authorize`), so the password alone is no longer enough for a deactivated or logged-out user.
 - **User management** (Settings → Users, `users.manage`): `GET/POST /users`, `PATCH /users/:id` (display name,
   role, permissions, active, password reset) and `POST /users/:id/logout-everywhere`. The dialog pre-fills from a
   template and shows the keys grouped; keys you may not grant are locked. There is **no delete**: authorship columns
@@ -1104,9 +1105,10 @@ spec `docs/briefs/v0.4.0-multi-user.md`.
   database and stopped if its user is inactive or lacks `live.broadcast`
   (`apps/api/src/modules/users/liveMicRevocation.ts`). Rules (`apps/api/src/modules/users/userPolicy.ts`, amendment 1):
   - only an ADMIN may create or edit an ADMIN, change anyone's role, or grant `users.manage`;
-  - anyone else may grant only keys it holds itself (removing a key is not granting), and may reset the password of,
-    or reactivate, only a user whose every key it could grant itself — never a peer holding `users.manage` or a
-    user with keys it lacks, since it could then log in as them (the dialog hides the password field there);
+  - anyone else may grant only keys it holds itself, and may reset the password of, reactivate, remove keys from,
+    deactivate or log out only a user whose every key it could grant itself — never a peer holding `users.manage`
+    or a user with keys it lacks, since it could then log in as them or switch them off (the dialog hides the
+    password field and disables those controls there; removing and deactivating since 0.8.1);
   - nobody may deactivate themselves, drop their own ADMIN role, remove their own `users.manage` or reset their own
     password here (use change password);
   - at least one **active ADMIN** must remain (`409`). Every change runs in a `SERIALIZABLE` transaction that
@@ -1117,7 +1119,8 @@ spec `docs/briefs/v0.4.0-multi-user.md`.
 - **Your own account** (the user menu in the top bar): **Change password** (`POST /auth/change-password`, needs
   the current password, throttled like login: 10 failures / 15 min per user) logs out every *other* session and
   re-issues this browser's cookies; **Log out everywhere** (`POST /auth/logout-everywhere`) ends every session
-  including this one.
+  including this one; both also end your live-mic session. Plain **Log out** (`POST /auth/logout`) revokes this
+  login on the server (0.8.1), not just the browser's cookies.
 - **Audit log** (Settings → Audit Log, `GET /audit?userId&action&from&to&page&pageSize`, `audit.view`). The api
   writes an `AuditEvent` for logins (failed ones with the username cut to 64 characters and no user id; login is
   throttled per IP+username — 10 failures / 15 min — and per IP — 50 failures / 15 min — and a throttled attempt
@@ -1292,16 +1295,49 @@ against the local development stack, not against a production install.
   and the seed refuses to give the admin the password `change-me`. In development the api only prints a warning.
   `deploy/install.sh` always generated random values; this protects an install built from the repository.
   `docker-compose.yml` now also fails with a clear message when one of these variables is missing.
-  Not checked: the Postgres, Redis, Garage and Icecast passwords, and an api started from `docker-compose.yml`
-  alone with `NODE_ENV=development` (it only warns).
+  Since 0.8.1 the api checks the passwords it can see of the services behind it too (Postgres and Redis from
+  their URLs, `S3_SECRET_ACCESS_KEY`, `ICECAST_ADMIN_PASSWORD`; the encoder `ICECAST_SOURCE_PASSWORD`), and
+  `NODE_ENV=development` only gets the warning while `PUBLIC_BASE_URL` is a development address (unset, localhost,
+  a loopback, private or 100.64/10 address, a name without a dot, or a `.local`/`.localhost`/`.test`/`.internal`/
+  `.lan`/`.home.arpa` name): on any other address the api refuses to start with a placeholder, whatever `NODE_ENV`
+  says. In production the service passwords are refused too: a `POSTGRES_PASSWORD` or `REDIS_PASSWORD` that is
+  still `change-me` must be rotated first, and for an initialised database that is more than editing `.env` (see
+  "Rotated a password..." under Troubleshooting). Not checked: `GARAGE_RPC_SECRET` and
+  `GARAGE_ADMIN_TOKEN` (the api never sees them), and the encoder still goes by `NODE_ENV` alone.
 - **Dev only:** the Vite dev servers (published on the LAN on 5173/5174) answer `404` for `/api/internal*`, as Caddy
   does (the path is checked after normalisation).
 
-Known and not changed in 0.8.0: every logged-in user can read and download the whole audio library (permissions
-gate writes, not reads); the NATS read credential handed to the panel is one shared static password, so a
-deactivated user who kept it can still read live status until `CONTROL_PANEL_NATS_PASSWORD` is rotated; logging out
-does not revoke the refresh token (changing the password or "log out everywhere" does); a `users.manage` manager
-can deactivate or remove keys from a non-admin user who holds keys the manager lacks.
+Fixed in 0.8.1, the low-severity findings of the same review:
+
+- **Log out revokes the login.** Every login has a session id in its tokens; **Log out** puts it on a revocation
+  list in Redis for the lifetime of the refresh token, and every request, every refresh and every realtime
+  connection checks the list. A copy of the cookies stops working at once (before, the refresh token stayed good
+  for 7 days). Other logins of the same user are not touched. If Redis cannot be reached, the check lets the
+  request through and a logout only clears the cookies; both log a warning. A refresh token issued before 0.8.1
+  has no session id and is refused, so everybody logs in once more after the upgrade.
+- **The realtime websocket needs a live session.** The NATS credential is still one static, subscribe-only password
+  shared by all panel users, but Caddy now asks the api (`forward_auth` to `GET /realtime/authorize`) before it
+  lets a websocket through to NATS: no active user on a current, not logged-out session, no connection. A
+  deactivated or logged-out user who kept the password can no longer connect. The panel opens the websocket on
+  the address it was itself opened on, since the cookies belong to that host. A websocket that is already open
+  stays open until it drops, and inside the stream every logged-in user still sees everything (status, presence,
+  mic state, listener count): permissions gate HTTP, not the stream.
+- **Revoking sessions takes the user off air.** "Log out everywhere" (own or by a user manager), a password change
+  and an admin's password reset or role change now also stop that user's live-mic session; the mic websocket has
+  its own token, which stayed valid for up to 6 hours. A start that was under way at that moment is stopped as
+  soon as the encoder confirms it.
+- **A user manager cannot weaken someone holding more.** A non-admin with `users.manage` may remove keys from,
+  deactivate or log out only a user whose every key it could grant itself, the same rule as for a password reset.
+- **Icecast listeners cannot starve the encoder.** `ICECAST_MAX_LISTENERS` is now a listener limit per mount, and
+  Icecast's global client limit sits above both mounts together with 16 spare connections for the sources and
+  the stats polls.
+- An upload the audio parser cannot read at all (a playlist sent as `audio/mpegurl`) is answered with 400, not 500.
+
+Known and not changed: every logged-in user can read, play and download the whole audio library, by the owner's
+decision (permissions gate writes, not reads); nobody who is not logged in can reach a source audio file, only the
+encoded stream. The live listener count and presence are visible to every logged-in user. NATS's monitoring port
+(8222) has no authentication and the compose networks are not `internal`: both are reachable only from inside the
+Compose network (the dev override publishes 8222 on `127.0.0.1`).
 
 ## Listener counting
 
@@ -1701,9 +1737,10 @@ is greyed out).
   (`icecastMetadata.ts` text and URL, `icecastTitleSync.ts` when to push; the stats parser reads each mount's
   `<x_icy_title>`).
 - **Limits.**
-  - `ICECAST_MAX_LISTENERS` (default 1000) is Icecast's `<clients>` limit: every connection counts, listeners, the
-    two sources and the api's stats polls, and further listeners are refused at that point. Icecast's own default
-    would be 100. There is no per-address limit.
+  - `ICECAST_MAX_LISTENERS` (default 1000) is the listener limit of each mount (`<max-listeners>` on `/low` and on
+    `/high`); further listeners of that quality are refused. Icecast's global `<clients>` limit, which also counts
+    the two sources and the api's stats polls, is set to twice that plus 16, so listeners cannot use up the
+    connections the encoder needs (0.8.1; before, the variable was the global limit). There is no per-address limit.
   - A listener uses the stream's bitrate for as long as the connection is open (the Icecast defaults are 128 kbps high
     and 64 kbps low; the Listener URLs card shows the saved values), through Caddy and the host's network
     link, so the uplink, not Icecast, is the usual ceiling. A client that cannot keep up is dropped by Icecast once
@@ -1755,7 +1792,7 @@ effect from `.env` unless you add them to the service's `environment:` in `docke
 | `INTERNAL_API_URL`                                                            | api                            | Optional (default `http://api:3000`): the api's base URL as the encoder reaches it, used in podcast stream URLs. Only change it if you rename the `api` service; not wired through compose |
 | `ICECAST_SOURCE_PASSWORD`                                                     | icecast, encoder               | Optional, 0.6.0 (`openssl rand -hex 24`; `install.sh` generates it, also on a re-run). **icecast:** the password a source must present (user `source`). **encoder:** pushes `/low` and `/high` with it while the Icecast output is on (never in the URL, masked in its logs). Empty = Icecast picks a random one on every start (so nothing can connect) and the encoder refuses the Icecast output and publishes a critical error; HLS is unaffected |
 | `ICECAST_ADMIN_PASSWORD`                                                      | icecast, api                   | Optional, 0.6.0 (`openssl rand -hex 24`; generated by `install.sh`). **icecast:** the admin login (user `admin`). **api:** polls `GET /admin/stats` with it every 10 s (listener count while Icecast runs, System Status) and sets track titles over `/admin/metadata`. Empty = Icecast picks a random one; the api never calls Icecast, System Status says "Not configured" and Stream Settings will not save the Icecast output enabled (409; the switch is disabled) |
-| `ICECAST_MAX_LISTENERS`                                                       | icecast                        | Optional (default `1000`, Icecast's own default is 100): the most clients Icecast accepts at once. Every connection counts: listeners, the two sources and the api's stats polls |
+| `ICECAST_MAX_LISTENERS`                                                       | icecast                        | Optional (default `1000`): the most listeners on each of the two mounts. Icecast's global client limit is set to twice that plus 16 |
 | `ICECAST_URL`                                                                 | api                            | Optional (default `http://icecast:8000`; compose sets it, there is no external-Icecast support): where the api reaches the bundled Icecast |
 | `ICECAST_HOST`, `ICECAST_PORT`                                                | encoder                        | Optional (defaults `icecast` and `8000`): where the encoder pushes the mounts. Read by the encoder but not wired through compose, so they have no effect from `.env` |
 | `PCM_HLS_FIFO_PATH`, `PCM_ICECAST_FIFO_PATH`, `HEALTH_FILE`                   | encoder                        | Optional (defaults `/run/encoder/pcm/hls.fifo`, `/run/encoder/pcm/icecast.fifo` and `/run/encoder/healthy`): the per-output PCM FIFOs (0.7.0; they replace the single `PCM_FIFO_PATH`) and the file the container healthcheck reads. Not wired through compose; the compose healthchecks assume the default `HEALTH_FILE` |
@@ -2623,8 +2660,8 @@ remove their own `users.manage`. Promote or create another ADMIN first. A non-AD
 editing an ADMIN, changing a role or granting a key it doesn't hold itself (the response lists them in `keys`).
 
 **Logged out right after someone edited my account.** Expected for a password reset, a role change, deactivation or
-"Log out everywhere" — they bump the session version. Permission changes don't log you out; they apply on the next
-request.
+"Log out everywhere" — they bump the session version, and since 0.8.1 they also end your live-mic session.
+Permission changes don't log you out; they apply on the next request.
 
 **Someone shows as online after closing the panel / a user flickers in and out of the online list.** A tab is
 removed on `pagehide` (best effort) or after 45 s without a heartbeat, so a crashed browser lingers for up to 45 s.

@@ -129,7 +129,7 @@ export const WEB_ROUTES: readonly WebRoute[] = [
     matcher: "/realtime/*",
     pattern: "/realtime/*",
     target: "nats",
-    notes: ["/realtime stripped", "websocket"],
+    notes: ["/realtime stripped", "websocket", "session checked by the api first"],
   },
   {
     directive: "handle",

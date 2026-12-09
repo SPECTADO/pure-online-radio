@@ -93,7 +93,7 @@ class NatsClient {
       const creds = await apiClient.get<NatsCredentialsDTO>("/realtime/nats-credentials");
       if (epoch !== this.epoch) return;
       const nc = await wsconnect({
-        servers: creds.url,
+        servers: realtimeSocketUrl(creds.url),
         user: creds.user,
         pass: creds.password,
         maxReconnectAttempts: -1,
@@ -163,4 +163,20 @@ export function useNatsSubject<T = unknown>(subject: string, handler: (data: T) 
     return natsClient.onMessage(subject, (data) => handler(data as T));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subject]);
+}
+
+/**
+ * The realtime websocket on the address the panel itself was opened on, keeping only the path the api names.
+ * Since 0.8.1 Caddy lets a websocket through to NATS only with this browser's session cookies, and those belong
+ * to the panel's own host: the api's `PUBLIC_BASE_URL` may be another name for the same station (a LAN address,
+ * an alias), where the cookies would not be sent.
+ */
+export function realtimeSocketUrl(credentialsUrl: string, location: Pick<Location, "protocol" | "host"> = window.location): string {
+  let path = "/realtime/";
+  try {
+    path = new URL(credentialsUrl).pathname || path;
+  } catch {
+    // keep the default path
+  }
+  return `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${path}`;
 }
