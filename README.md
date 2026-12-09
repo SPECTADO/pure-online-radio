@@ -1261,14 +1261,18 @@ against the local development stack, not against a production install.
 - **Outbound requests** (podcast feeds, images, episode audio) go through `apps/api/src/lib/safeFetch.ts`. Private,
   loopback and link-local addresses are refused before each hop and again at connect time, on the addresses the
   socket is about to use, which closes DNS rebinding.
-- **Relay URLs** must be `http://` or `https://`, and their host must not resolve to a private address
-  (`RELAY_ALLOW_PRIVATE_NETWORKS=true` allows a source on your own LAN; it is separate from the podcast switch). The
-  api checks when a relay is saved (`400` with the reason) and again right before it starts (a one-time relay is
-  marked FAILED, a recurring one skips that occurrence). The encoder limits the relay's ffmpeg to
-  `-protocol_whitelist http,https,tcp,tls,crypto` and never starts one for another scheme.
-  **Not covered:** ffmpeg resolves the host itself and follows the source's redirects, so a public URL that later
-  redirects to an internal address is still opened by the encoder (as an http(s) request whose response only reaches
-  the air if it decodes as audio). Give `relays.manage` only to people you trust with that.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:506b8d177edae9d93c91996fcc4fd2b04bf9734f0c1dfc6a81a1c2e2c1f42d05 -->
+
+- **Relay URLs** must be `http://` or `https://`. The API checks the destination when a relay is saved and when it
+  starts. The encoder's dedicated FFmpeg decoder checks the resolved address of every TCP connection, including
+  redirects, reconnects, and HLS resources. It rejects private, loopback, and link-local destinations by default.
+  The decoder allows only the HTTP(S) protocol stack and does not use forwarding proxies.
+  Set `RELAY_ALLOW_PRIVATE_NETWORKS=true` for both the API and encoder if you intentionally relay from your LAN.
+  The podcast setting is separate.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - **Library files on air**: the encoder's ffmpeg reads a song, jingle, ad or voice track as one http(s) object in
   a plain audio container (`-protocol_whitelist`, `-max_redirects 0`, `-format_whitelist` in
   `apps/encoder/src/sources/queueSource.ts`). An upload that is really an HLS or concat playlist with audio frames
@@ -1784,6 +1788,10 @@ Most environment variables are documented in `.env.example`. Compose only forwar
 service-level knobs read by the code but not wired through compose (e.g. the encoder's `LOG_LEVEL`/`LIVE_MIC_WS_PORT`) have no
 effect from `.env` unless you add them to the service's `environment:` in `docker-compose.yml`. Notable ones:
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:0482ab8e09f0dcc00e30eb081273a6b1a845d8ef8d8d348ee0172eedf1485805 -->
+
 | Variable                                                                      | Used by                        | Notes                                                                                                                                                                                      |
 | ----------------------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `DATABASE_URL`, `REDIS_URL`                                                   | api, api-migrate               | Standard connection strings. They embed the Postgres/Redis passwords literally — keep them in sync when rotating `POSTGRES_PASSWORD`/`REDIS_PASSWORD`, and percent-encode URL-special characters (`@ : / ? #`) |
@@ -1794,7 +1802,7 @@ effect from `.env` unless you add them to the service's `environment:` in `docke
 | `API_NATS_PASSWORD` / `ENCODER_NATS_PASSWORD` / `CONTROL_PANEL_NATS_PASSWORD` | nats, api, encoder             | Per-role NATS credentials; permissions enforced server-side in `infra/docker/nats/nats-server.conf.template`                                                                               |
 | `ENCODER_CALLBACK_TOKEN`                                                      | api, encoder                   | Shared secret guarding `GET /internal/playback/next` (and HMAC key of the encoder's signed podcast stream URLs)                                                                            |
 | `PODCAST_ALLOW_PRIVATE_NETWORKS`                                              | api                            | `false` (default): every podcast fetch (feed, cover image, episode audio — on air and in previews) is refused when any hop resolves to a private/loopback/link-local address. `true` only if you subscribe to feeds hosted on your LAN — it also lets a feed reach the stack's internal services |
-| `RELAY_ALLOW_PRIVATE_NETWORKS`                                                | api                            | 0.8.0. `false` (default): a relay URL whose host resolves to a private/loopback/link-local address is refused when saved and when due. `true` if you relay a source on your LAN (a studio encoder, a test stream on the Docker host). Relay URLs must be http(s) either way. See [Security](#security) |
+| `RELAY_ALLOW_PRIVATE_NETWORKS`                                                | api, encoder                   | `false` (default): the API checks relay URLs when saved and when due, and the encoder blocks private addresses on each connection. Set `true` to relay from your LAN. Relay URLs must use HTTP(S). See [Security](#security). |
 | `INTERNAL_API_URL`                                                            | api                            | Optional (default `http://api:3000`): the api's base URL as the encoder reaches it, used in podcast stream URLs. Only change it if you rename the `api` service; not wired through compose |
 | `ICECAST_SOURCE_PASSWORD`                                                     | icecast, encoder               | Optional, 0.6.0 (`openssl rand -hex 24`; `install.sh` generates it, also on a re-run). **icecast:** the password a source must present (user `source`). **encoder:** pushes `/low` and `/high` with it while the Icecast output is on (never in the URL, masked in its logs). Empty = Icecast picks a random one on every start (so nothing can connect) and the encoder refuses the Icecast output and publishes a critical error; HLS is unaffected |
 | `ICECAST_ADMIN_PASSWORD`                                                      | icecast, api                   | Optional, 0.6.0 (`openssl rand -hex 24`; generated by `install.sh`). **icecast:** the admin login (user `admin`). **api:** polls `GET /admin/stats` with it every 10 s (listener count while Icecast runs, System Status) and sets track titles over `/admin/metadata`. Empty = Icecast picks a random one; the api never calls Icecast, System Status says "Not configured" and Stream Settings will not save the Icecast output enabled (409; the switch is disabled) |
@@ -1811,6 +1819,8 @@ effect from `.env` unless you add them to the service's `environment:` in `docke
 | `WEBSERVER_HTTPS_PORT`                                                        | webserver                      | Host port Caddy binds to for HTTPS (default `443`) — only serves anything when `SITE_ADDRESS` is set, but is **always bound**, so it must be free (or changed, e.g. `8443`) locally too |
 | `SITE_ADDRESS`                                                                | webserver                      | Unset = plain HTTP on any hostname (local/LAN). A real public domain = automatic Let's Encrypt HTTPS for that domain. See Deployment                                                        |
 | `ACME_EMAIL`                                                                  | webserver                      | Optional Let's Encrypt contact email (expiry/renewal-problem notices); only relevant alongside `SITE_ADDRESS`                                                                               |
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## NATS subject contract
 
@@ -3047,12 +3057,18 @@ tokens minted before that are rejected. Log in again.
 "UTC" in the editors); a ONE_TIME date/time, by contrast, is entered in your browser's local time. There's no station
 timezone setting yet — enter UTC.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:104ef6bb47550dad519a8fae9051c4d547e4ca05ceb409ab217a9237af4edf0b -->
+
 **Saving a relay returns `400 this URL cannot be relayed: ...`** (0.8.0). A relay URL must start with `http://` or
 `https://` (not `rtmp://`, `icy://`, `srt://`, ...) and its host must not resolve to a private, loopback or
 link-local address. For a source on your own LAN, or a test stream on the Docker host (`host.docker.internal`), set
-`RELAY_ALLOW_PRIVATE_NETWORKS=true` for the api and recreate it (`docker compose up -d --no-deps api`). A relay
-saved before 0.8.0 with such a URL does not start when it is due: a one-time relay is marked FAILED (edit it to
+`RELAY_ALLOW_PRIVATE_NETWORKS=true` for the API and encoder and recreate both
+(`docker compose up -d --no-deps api encoder`). A relay saved before 0.8.0 with such a URL does not start when it is due: a one-time relay is marked FAILED (edit it to
 arm it again), a recurring one skips the occurrence.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 **Uploading cover art or a station logo returns `400 the image must be a JPEG, PNG, WebP or GIF file`** (0.8.0).
 The file's bytes are checked, not its name or declared type, and SVG is refused on purpose (an SVG served from the

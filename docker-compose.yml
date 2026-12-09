@@ -215,6 +215,7 @@ services:
       API_CALLBACK_URL: http://api:3000/internal
       API_CALLBACK_TOKEN: ${ENCODER_CALLBACK_TOKEN:?set ENCODER_CALLBACK_TOKEN in .env - see .env.example}
       HLS_OUTPUT_DIR: /data/hls
+      RELAY_ALLOW_PRIVATE_NETWORKS: ${RELAY_ALLOW_PRIVATE_NETWORKS:-false}
       # The Icecast output pushes both mounts to the bundled icecast:8000 with this. Empty = the encoder refuses
       # the Icecast output and reports an error (the HLS output is not affected).
       ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:-}

@@ -10,9 +10,8 @@ import { assertPublicHttpUrl, UnsafeUrlError } from "../../lib/safeFetch.js";
  * source on their own LAN (its own switch: it does not open podcast fetches to the LAN as well). Credentials in the
  * URL are allowed (a password-protected mount).
  *
- * Residual risk: ffmpeg resolves the host again itself and follows the source's redirects, so a public host that
- * later redirects or re-resolves to an internal one is not caught here. The encoder limits ffmpeg to the http(s)
- * protocols (no file:, no pipe:), and only what decodes as audio reaches the air.
+ * These are admission checks. The encoder's ffmpeg-relay binary checks each actual connection against the
+ * same policy, including a newly resolved address, a redirect, or a resource named by a playlist.
  *
  * Returns null when the URL may be relayed, else the reason.
  */
