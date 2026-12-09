@@ -23,18 +23,29 @@ function fileFilter(
  * is simpler than juggling a temp-file + multipart S3 upload for v1. */
 const storage = multer.memoryStorage();
 
-/** Single required audio file under field name "file" -- jingles and ads. */
-export const audioUpload = multer({
+const audioOptions = {
   storage,
   fileFilter,
   limits: { fileSize: MAX_AUDIO_BYTES },
+};
+
+/** Single audio file under field name "file" -- ads and voice tracks. */
+export const audioUpload = multer(audioOptions).single("file");
+
+// These routes accept flat metadata fields, including repeated names and JSON strings.
+// Reject bracket paths before Multer can turn a text field into a sparse array.
+const flatMetadataLimits = { fieldNestingDepth: 0 };
+
+export const jingleUpload = multer({
+  ...audioOptions,
+  limits: { ...audioOptions.limits, ...flatMetadataLimits },
 }).single("file");
 
 /** Audio file ("file") plus an optional cover art image ("coverArt") -- songs. */
 export const songUpload = multer({
   storage,
   fileFilter,
-  limits: { fileSize: Math.max(MAX_AUDIO_BYTES, MAX_IMAGE_BYTES) },
+  limits: { fileSize: Math.max(MAX_AUDIO_BYTES, MAX_IMAGE_BYTES), ...flatMetadataLimits },
 }).fields([
   { name: "file", maxCount: 1 },
   { name: "coverArt", maxCount: 1 },

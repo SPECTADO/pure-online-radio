@@ -296,6 +296,23 @@ describe("PATCH with an audio file needs edit AND upload", () => {
   });
 });
 
+describe("song and jingle multipart metadata", () => {
+  it.each([
+    ["POST", "/library/songs"],
+    ["PATCH", "/library/songs/x"],
+    ["POST", "/library/jingles"],
+    ["PATCH", "/library/jingles/x"],
+  ])("%s %s rejects indexed field names", async (method, path) => {
+    db.user = userWith([...ALL_PERMISSIONS]);
+    const res = await call(method, path, {
+      cookie: validCookie(),
+      form: { "tags[0]": "news" },
+    });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: "Field name nesting too deep" });
+  });
+});
+
 describe("POST /queue/jingle/play", () => {
   it("scratchpad.play alone may not fire a jingle that is not on the scratch pad", async () => {
     db.user = userWith(["scratchpad.play"]);
