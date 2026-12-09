@@ -7,7 +7,7 @@ import {
   UpdateJingleRequestSchema,
   type JingleDTO,
 } from "@spectado/shared-types";
-import { audioUpload } from "../../middleware/upload.js";
+import { jingleUpload } from "../../middleware/upload.js";
 import { extractAudioMetadata, UNKNOWN_DURATION_ERROR } from "../../lib/audioMetadata.js";
 import { parseJsonArrayField, optionalStringField } from "../../lib/multipartFields.js";
 import { deleteObject, extensionFor, jingleAudioKey, uploadObject } from "../../lib/storage.js";
@@ -86,7 +86,7 @@ jinglesRoutes.get("/:id", authOnly(), async (req, res) => {
   res.json(JingleSchema.parse(toJingleDTO(jingle)));
 });
 
-jinglesRoutes.post("/", allow("library.jingles.upload"), audioUpload, async (req, res) => {
+jinglesRoutes.post("/", allow("library.jingles.upload"), jingleUpload, async (req, res) => {
   const audioFile = req.file;
   if (!audioFile) {
     res.status(400).json({ error: "an audio file ('file' field) is required" });
@@ -145,7 +145,7 @@ jinglesRoutes.post("/", allow("library.jingles.upload"), audioUpload, async (req
 });
 
 // Guard: edit; with an audio `file` also upload (an edit-only user cannot swap the audio).
-jinglesRoutes.patch("/:id", allow("library.jingles.edit"), audioUpload, requireUploadPermissionForAudioFile("library.jingles.upload"), async (req: Request<{ id: string }>, res) => {
+jinglesRoutes.patch("/:id", allow("library.jingles.edit"), jingleUpload, requireUploadPermissionForAudioFile("library.jingles.upload"), async (req: Request<{ id: string }>, res) => {
   const existing = await prisma.jingle.findUnique({ where: { id: req.params.id } });
   if (!existing) {
     res.status(404).json({ error: "jingle not found" });
