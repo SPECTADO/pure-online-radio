@@ -6,6 +6,7 @@ import { config } from "../../config/env.js";
 import { isSessionRevoked, newSessionId } from "./sessionRevocation.js";
 
 export class InvalidCredentialsError extends Error {}
+export class UnchangedPasswordError extends Error {}
 
 // Valid bcrypt hash (cost 10) of a random string; compared against when the user is unknown or
 // inactive so response time doesn't reveal which usernames exist.
@@ -73,6 +74,10 @@ export async function changePassword(userId: string, currentPassword: string, ne
   const matches = await bcrypt.compare(currentPassword, user?.passwordHash ?? DUMMY_HASH);
   if (!user || !user.isActive || !matches) {
     throw new InvalidCredentialsError("current password is incorrect");
+  }
+  // Legacy bcrypt hashes can match different strings because bcrypt only uses the first 72 bytes.
+  if (await bcrypt.compare(newPassword, user.passwordHash)) {
+    throw new UnchangedPasswordError("the new password must differ from the current one");
   }
   const passwordHash = await bcrypt.hash(newPassword, 12);
   const updated = await prisma.user.update({

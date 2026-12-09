@@ -6,6 +6,7 @@ import { logger } from "../../logger.js";
 import { changePasswordRateLimit, loginIpRateLimit, loginRateLimit } from "../../middleware/rateLimit.js";
 import {
   InvalidCredentialsError,
+  UnchangedPasswordError,
   authenticate,
   changePassword,
   loadRequestUser,
@@ -98,6 +99,10 @@ authRoutes.post("/change-password", authOnly(), changePasswordRateLimit, async (
     if (err instanceof InvalidCredentialsError) {
       await auditRequest(req, res, { action: "auth.changePasswordFailed", targetType: "user", targetId: req.user!.id });
       res.status(401).json({ error: "current password is incorrect" });
+      return;
+    }
+    if (err instanceof UnchangedPasswordError) {
+      res.status(400).json({ error: err.message });
       return;
     }
     next(err);
