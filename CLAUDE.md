@@ -123,6 +123,12 @@ no production install, so do not write "verified by hand"). Rules:
 - Step 2 (0.9.0) is not done: `USER` lines, no root phase, `volume-owner` extended to every volume, the
   `listener_log` tmpfs renamed with `uid=`/`gid=` options.
 
+v0.8.6 (CI tests with coverage, SonarQube scan from CI, release-workflow retry, scan findings; CHANGELOG) is released
+on the owner's instruction (2026-12-10; unit tests and CI runs only, so do not write "verified by hand"). Rules:
+- A promise that is deliberately not awaited is written `void promise()`; pass `.map` callbacks their arguments
+  explicitly when the function takes more than one. The CI scan is type-aware and reports both as bugs.
+- A test must not depend on how many addresses the machine's resolver returns for `localhost`.
+
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)
 whenever the status of a feature changes.
