@@ -57,9 +57,9 @@ of a long-running production install.
 - The listener log tmpfs is mounted owned by uid 1000 (`uid=1000,gid=1000`) under a new volume name,
   `listener_log_v2`: Compose does not change the options of an existing volume.
 - **A web server that cannot write the listener log keeps serving.** It writes that log to a private in-memory path
-  instead and warns at start. The api notices that the shared log directory does not belong to the stack's user and
-  treats HLS listeners as unknown: no `listenersAtStart` on history entries and no per-minute samples while HLS is
-  on air, instead of a false zero.
+  instead and warns at start. The api notices that the shared log directory is not writable by the stack's user
+  (another owner, or no write bit for its owner) and treats HLS listeners as unknown: no `listenersAtStart` on
+  history entries and no sample for a minute in which HLS was on air, instead of a false zero.
 - The encoder and the web server check their volumes at start and, when one is not writable, stop with a message
   that names the directory, its owner and the fix.
 - **Reports: a play is counted by its highest listener count, not by the count at its start.** The summary view's

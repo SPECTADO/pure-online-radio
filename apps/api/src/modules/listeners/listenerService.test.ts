@@ -4,7 +4,7 @@
  * `radio.control.listeners` publish, a real log file line reaching the collector, listenersAtStart on the claimed
  * history row, the summed count of the running outputs with its split (v0.7.0), and the 25-month prune.
  */
-import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -207,13 +207,72 @@ describe("listener service", () => {
       await service.listenerTick(MINUTE + 61_000);
       expect(db.upserts).toHaveLength(0);
 
-      // Icecast alone is still counted and written while HLS is off.
+      // Icecast alone is still counted and written once HLS is off for a whole minute.
       running.hls = false;
       running.icecast = true;
-      emitIcecastPoll(icecastOk(1, 2), MINUTE + 65_000);
-      await service.listenerTick(MINUTE + 70_000);
+      emitIcecastPoll(icecastOk(1, 2), MINUTE + 125_000);
+      await service.listenerTick(MINUTE + 130_000);
+      await service.listenerTick(MINUTE + 181_000);
+      expect(db.upserts.map((u) => u.create.at)).toEqual([new Date(MINUTE + 120_000)]);
+    } finally {
+      service.stopListenerCollector();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an unusable log: a minute is judged by whether HLS ran in it, not by the tick that reports it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "listeners-"));
+    try {
+      const anotherUid = (process.getuid?.() ?? 1000) + 1;
+      await service.startListenerCollector(join(dir, "playlists.log"), 20, anotherUid);
+      // Minute 1: Icecast only. HLS is switched on just before the rollover's tick.
+      running.hls = false;
+      running.icecast = true;
+      emitIcecastPoll(icecastOk(1, 2), MINUTE + 5000);
+      await service.listenerTick(MINUTE + 10_000);
+      running.hls = true;
+      emitIcecastPoll(icecastOk(1, 2), MINUTE + 61_000);
+      await service.listenerTick(MINUTE + 62_000);
+      expect(db.upserts.map((u) => u.create)).toEqual([
+        { at: new Date(MINUTE), listeners: 3, peak: 3, hlsListeners: 0, icecastListeners: 3 },
+      ]);
+      // Minute 2 had HLS running: not written, even though HLS is off again when it is reported.
+      running.hls = false;
       await service.listenerTick(MINUTE + 121_000);
-      expect(db.upserts.length).toBeGreaterThan(0);
+      expect(db.upserts).toHaveLength(1);
+    } finally {
+      service.stopListenerCollector();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a log directory its owner may not write is unusable too", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "listeners-"));
+    try {
+      const file = join(dir, "playlists.log");
+      await writeFile(file, "");
+      await chmod(dir, 0o555);
+      await service.startListenerCollector(file, 20, (await stat(dir)).uid);
+      expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBeNull();
+      await service.listenerTick(MINUTE + 10_000);
+      await service.listenerTick(MINUTE + 61_000);
+      expect(db.upserts).toHaveLength(0);
+    } finally {
+      service.stopListenerCollector();
+      await chmod(dir, 0o755);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a start that is stopped while it looks at the log directory installs nothing", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "listeners-"));
+    try {
+      const file = join(dir, "playlists.log");
+      await writeFile(file, "");
+      const starting = service.startListenerCollector(file, 20);
+      service.stopListenerCollector();
+      await starting;
+      expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBeNull();
     } finally {
       service.stopListenerCollector();
       await rm(dir, { recursive: true, force: true });
