@@ -7,6 +7,17 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+### Changed
+
+- **Tests run in CI, with coverage sent to SonarQube Cloud.** New workflow `.github/workflows/sonar.yml`: on every
+  push to `main` and every pull request it installs from the lockfile, typechecks, runs all unit tests with
+  coverage (`pnpm run test:coverage`, `@vitest/coverage-v8`) and scans with the SonarQube scanner (settings in
+  `sonar-project.properties`, which replaces `.sonarcloud.properties`). The scan needs the `SONAR_TOKEN` repository
+  secret and Automatic Analysis switched off in SonarQube Cloud; without the secret the tests still run and the scan
+  is skipped. Before this, no workflow ran the tests.
+- The encoder's 30-minute playout-buffer simulation test has a 30 s timeout: it could exceed the 5 s default on a
+  busy machine.
+
 ## [0.8.5] - 2026-12-10
 
 No service runs as root any more. This is step 1 of two (`docs/briefs/v0.8.5-non-root-containers.md`): the volumes

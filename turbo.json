@@ -17,6 +17,10 @@
     "test": {
       "dependsOn": ["^build"]
     },
+    "test:coverage": {
+      "dependsOn": ["^build"],
+      "outputs": ["coverage/**"]
+    },
     "db:generate": {
       "inputs": ["prisma/schema.prisma"],
       "cache": true

@@ -106,7 +106,9 @@ tests, production image builds and a start of each changed image only, so do not
   `infra/docker/nats/` check the entrypoint can still write `/etc/nats/nats-server.conf`. The `encoder`, `webserver`
   and `garage` images have no `USER` line yet (see v0.8.5 below): a bare one breaks upgrades of root-owned
   volumes (`hls_output`, `caddy_data`/`caddy_config`/`listener_log`, `garage_meta`/`garage_data`).
-- `.sonarcloud.properties` (automatic analysis, read from `main`) excludes the Prisma migrations.
+- SonarQube Cloud runs from CI (`.github/workflows/sonar.yml`: typecheck, `pnpm run test:coverage`, scan; settings
+  and the Prisma-migrations exclusion in `sonar-project.properties`). A new workspace package with tests must be
+  added to the lcov lists in both files.
 
 v0.8.5 (no service runs as root, step 1 of 2; `docs/briefs/v0.8.5-non-root-containers.md`, ADR-0038) is released on
 the owner's instruction (2026-12-10; local upgrade tests from the published 0.8.4 images, no real Let's Encrypt and
