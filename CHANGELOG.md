@@ -7,6 +7,62 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-10
+
+No image starts as root any more. This is step 2 of two (`docs/briefs/v0.9.0-non-root-step2.md`); 0.8.5 made the
+service processes unprivileged, this release removes the root start from the images. **It needs the new compose
+file.**
+
+**Upgrading: take the new compose file first**, then start: re-run `install.sh` (it keeps your `.env`), or copy
+`deploy/docker-compose.yml` over yours, then `docker compose pull && docker compose up -d`. Its one-shot
+`volume-owner` service hands every volume to uid/gid 1000:1000 (ownership only, nothing is rewritten; a library of
+60 000 files took under a second in the 0.8.5 tests) and the services start after it. No migration, no new secret,
+no new setting. What happens **with an older compose file**:
+
+- *Older than 0.8.5* (you only ever pulled images): **the stack does not come up.** `garage` now runs as uid 1000,
+  its volumes are still root-owned, it logs "Cannot open LMDB database: Permission denied", stays unhealthy, and the
+  api, the encoder and the web server wait for it. Nothing is damaged: take the new compose file and run
+  `docker compose up -d`. No manual `chown`.
+- *From 0.8.5 or 0.8.6*: everything works except **HLS listener counting**, which is off until you take the new
+  file. The web server says so in its log (`WARNING: HLS listeners are NOT counted`). While it is off, HLS listeners
+  read 0, and no per-minute listener samples are stored while HLS is on air.
+
+Also: the old `listener_log` volume is replaced by `listener_log_v2` and left behind empty
+(`docker volume rm <project>_listener_log`, optional). `docker compose exec encoder|webserver|garage` is now
+unprivileged; use `exec -u 0` for a root shell. A volume that cannot be handed over (a read-only mount, a network
+filesystem that squashes root) now stops `up` at `volume-owner` with the reason; in 0.8.5 the service fell back to
+running as root. If you mounted a host directory in place of a named volume, that directory is given to uid 1000.
+
+Tried locally, on installs created from the published 0.8.4 and 0.8.6 images with songs uploaded and HLS on air:
+0.8.4 with its old compose file (fails at Garage as described, data untouched) and then with the new one; 0.8.6
+with its own compose file (counting off, the rest works) and then with the new one (counting back); a fresh
+install; HTTPS with a certificate from Caddy's internal CA written by a root Caddy (same certificate after the
+upgrade, and a new one issued); Low-Latency HLS; the encoder and the web server on root-owned volumes (the error
+message, and the printed command fixes it); the development stack. The library checksum was identical before and
+after every upgrade. **Not tried:** a real Let's Encrypt issuance or renewal behind a public domain, and an upgrade
+of a long-running production install.
+
+### Security
+
+- **Every image has an unprivileged default user.** `encoder` (`node`), `webserver` (`caddy`) and `garage` now
+  have a `USER` (1000:1000), like `api`, `nats`, `icecast` and `garage-init` before them. The entrypoints of the
+  encoder and the web server no longer have a root phase, and `su-exec` is gone from the web server image.
+- **The only root process is the `volume-owner` one-shot** of the compose files (`user: "0:0"`, no network). It now
+  covers every volume a service writes (`garage_meta`, `garage_data`, `hls_output`, `caddy_data`, `caddy_config`),
+  and `garage`, `encoder` and `webserver` wait for it. It no longer fails when a file disappears while it runs
+  (the encoder deletes old HLS segments all the time).
+
+### Changed
+
+- The listener log tmpfs is mounted owned by uid 1000 (`uid=1000,gid=1000`) under a new volume name,
+  `listener_log_v2`: Compose does not change the options of an existing volume.
+- **A web server that cannot write the listener log keeps serving.** It writes that log to a private in-memory path
+  instead and warns at start. The api notices that the shared log directory does not belong to the stack's user and
+  treats HLS listeners as unknown: no `listenersAtStart` on history entries and no per-minute samples while HLS is
+  on air, instead of a false zero.
+- The encoder and the web server check their volumes at start and, when one is not writable, stop with a message
+  that names the directory, its owner and the fix.
+
 ## [0.8.6] - 2026-12-10
 
 A maintenance release: the tests now run in CI and SonarQube Cloud gets their coverage, the release workflow
@@ -798,7 +854,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.6...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.3...v0.8.4
