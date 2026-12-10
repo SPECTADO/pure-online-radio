@@ -5,8 +5,6 @@
 **/coverage
 packages/database/generated
 .git
-.env
-.env.*.local
 *.log
 .DS_Store
 .claude
@@ -14,3 +12,22 @@ packages/database/generated
 .spoor
 screenshots
 .mcp.json
+
+# Secrets. The control-panel, player and webserver images `COPY . .` the whole context into their
+# build stage, so anything matched here would otherwise sit in a layer and in the build cache.
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/id_rsa*
+**/id_ed25519*
+**/.npmrc
+_prompt.txt
+
+# Not read by any image build.
+docs
+deploy
+.github
