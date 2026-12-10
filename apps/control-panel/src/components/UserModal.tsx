@@ -51,7 +51,7 @@ export function UserModal({ user, onClose }: { user?: UserDTO; onClose: () => vo
     mutationFn: (payload: Record<string, unknown>) =>
       user ? apiClient.patch<UserDTO>(`/users/${user.id}`, payload) : apiClient.post<UserDTO>("/users", payload),
     onSuccess: (saved) => {
-      queryClient.invalidateQueries({ queryKey: USERS_KEY });
+      void queryClient.invalidateQueries({ queryKey: USERS_KEY });
       showToast("success", user ? `Saved changes to "${saved.username}"` : `Created user "${saved.username}"`);
       onClose();
     },

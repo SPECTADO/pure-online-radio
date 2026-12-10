@@ -38,7 +38,7 @@ export function SchedulePage() {
   const deleteMutation = useMutation({
     mutationFn: (rule: ScheduleRuleDTO) => apiClient.delete(`/schedule/${rule.id}`),
     onSuccess: (_data, rule) => {
-      queryClient.invalidateQueries({ queryKey: SCHEDULE_KEY });
+      void queryClient.invalidateQueries({ queryKey: SCHEDULE_KEY });
       showToast("success", `Deleted schedule rule "${rule.name}"`);
       setPendingDelete(null);
     },

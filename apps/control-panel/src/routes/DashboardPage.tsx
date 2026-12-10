@@ -80,7 +80,7 @@ export function DashboardPage() {
     refetchInterval: 10_000,
   });
   useNatsSubject(NATS_SUBJECTS.control.queueUpdated, () => {
-    queryClient.invalidateQueries({ queryKey: QUEUE_KEY });
+    void queryClient.invalidateQueries({ queryKey: QUEUE_KEY });
   });
 
   // Not-yet-fired schedule/external-stream previews -- these change far less often than the

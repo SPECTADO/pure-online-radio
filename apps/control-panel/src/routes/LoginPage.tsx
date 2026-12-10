@@ -31,7 +31,7 @@ export function LoginPage() {
     try {
       await login(username, password);
       // Back to the deep link ProtectedRoute bounced us from, not always the Dashboard.
-      navigate(returnTo(location.state), { replace: true });
+      void navigate(returnTo(location.state), { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
     } finally {

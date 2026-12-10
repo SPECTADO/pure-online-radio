@@ -53,7 +53,7 @@ export function QueuePage() {
   // Live push the moment a manager (this one or another) adds/removes a
   // queue item, on top of the 10s poll fallback -- same pattern as Dashboard.
   useNatsSubject(NATS_SUBJECTS.control.queueUpdated, () => {
-    queryClient.invalidateQueries({ queryKey: QUEUE_KEY });
+    void queryClient.invalidateQueries({ queryKey: QUEUE_KEY });
   });
 
   // Not-yet-fired schedule/external-stream previews -- change far less often than the queue.
@@ -117,7 +117,7 @@ export function QueuePage() {
   const removeMutation = useMutation({
     mutationFn: (item: QueueEntryDTO) => apiClient.delete(`/queue/items/${item.id}`),
     onSuccess: (_data, item) => {
-      queryClient.invalidateQueries({ queryKey: QUEUE_KEY });
+      void queryClient.invalidateQueries({ queryKey: QUEUE_KEY });
       showToast("success", `Removed "${item.title}" from the queue`);
       setPendingRemove(null);
     },
@@ -134,7 +134,7 @@ export function QueuePage() {
   const clearRotationMutation = useMutation({
     mutationFn: () => apiClient.delete<{ removed: number }>("/queue/rotation"),
     onSuccess: (result) => {
-      queryClient.invalidateQueries({ queryKey: QUEUE_KEY });
+      void queryClient.invalidateQueries({ queryKey: QUEUE_KEY });
       showToast("success", `Removed ${result.removed} rotation item${result.removed === 1 ? "" : "s"} from the queue`);
       setShowClearRotation(false);
     },

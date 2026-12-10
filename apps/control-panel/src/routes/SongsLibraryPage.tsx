@@ -223,7 +223,7 @@ export function SongsLibraryPage() {
   const batchDeleteMutation = useMutation({
     mutationFn: (ids: string[]) => apiClient.post<BatchResultDTO>("/library/songs/batch-delete", { ids }),
     onSuccess: (result) => {
-      queryClient.invalidateQueries({ queryKey: ["library", "songs"] });
+      void queryClient.invalidateQueries({ queryKey: ["library", "songs"] });
       showToast("success", `Deleted ${result.count} song${result.count === 1 ? "" : "s"}`);
       setSelectedIds(new Set());
       setShowBatchDelete(false);
@@ -240,7 +240,7 @@ export function SongsLibraryPage() {
     mutationFn: ({ ids, categoryId, action }: { ids: string[]; categoryId: string; action: BatchCategoryAction }) =>
       apiClient.post<BatchResultDTO>("/library/songs/batch-category", { ids, categoryId, action }),
     onSuccess: (result, { action }) => {
-      queryClient.invalidateQueries({ queryKey: ["library", "songs"] });
+      void queryClient.invalidateQueries({ queryKey: ["library", "songs"] });
       showToast("success", `${action === "add" ? "Added category to" : "Removed category from"} ${result.count} song${result.count === 1 ? "" : "s"}`);
       setSelectedIds(new Set());
       setShowBatchCategory(false);

@@ -70,7 +70,7 @@ export const useUploadQueueStore = create<UploadQueueState>((set, get) => {
     uploadWithProgress(item.path, item.formData, (progress) => updateItem(item.id, { progress }))
       .then(() => {
         updateItem(item.id, { status: "done", progress: 100 });
-        queryClient.invalidateQueries({ queryKey: item.invalidateKey });
+        void queryClient.invalidateQueries({ queryKey: item.invalidateKey });
         showToast("success", `Uploaded ${item.label} "${item.filename}"`);
       })
       .catch((err: unknown) => {

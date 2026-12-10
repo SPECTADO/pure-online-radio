@@ -68,7 +68,7 @@ export function ScheduleRuleModal({
     mutationFn: (payload: unknown) =>
       rule ? apiClient.patch(`/schedule/${rule.id}`, payload) : apiClient.post("/schedule", payload),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: SCHEDULE_KEY });
+      void queryClient.invalidateQueries({ queryKey: SCHEDULE_KEY });
       showToast("success", rule ? `Saved changes to "${name.trim()}"` : `Created schedule rule "${name.trim()}"`);
       onClose();
     },

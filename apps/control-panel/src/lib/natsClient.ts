@@ -136,7 +136,7 @@ class NatsClient {
       this.reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
       this.setStatus("connected");
 
-      nc.closed().then(() => {
+      void nc.closed().then(() => {
         if (this.nc === nc) this.nc = null;
         this.setStatus("disconnected");
         this.scheduleReconnect();

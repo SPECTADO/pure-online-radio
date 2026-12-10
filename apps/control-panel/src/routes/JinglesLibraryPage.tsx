@@ -67,7 +67,7 @@ export function JinglesLibraryPage() {
   const deleteMutation = useMutation({
     mutationFn: (jingle: JingleDTO) => apiClient.delete(`/library/jingles/${jingle.id}`),
     onSuccess: (_data, jingle) => {
-      queryClient.invalidateQueries({ queryKey: ["library", "jingles"] });
+      void queryClient.invalidateQueries({ queryKey: ["library", "jingles"] });
       showToast("success", `Deleted "${jingle.title}"`);
       setPendingDelete(null);
     },

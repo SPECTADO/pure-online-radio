@@ -42,7 +42,7 @@ function QueuePlanningSection() {
         queuePlanningHorizonMinutes: String(minutes),
       }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: STATION_KEY });
+      void queryClient.invalidateQueries({ queryKey: STATION_KEY });
       showToast("success", "Queue planning saved");
     },
     onError: (err) => {
@@ -136,7 +136,7 @@ function CrossfadeDefaultsSection() {
         defaultMixOutDurationMs: String(payload.defaultMixOutDurationMs),
       }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: STATION_KEY });
+      void queryClient.invalidateQueries({ queryKey: STATION_KEY });
       showToast("success", "Crossfade defaults saved");
     },
     onError: (err) => {
@@ -246,7 +246,7 @@ function SeparationRulesSection() {
     mutationFn: (payload: { artistSeparationMinutes: number; albumSeparationMinutes: number; songSeparationMinutes: number }) =>
       apiClient.patch<SeparationRulesDTO>("/settings/separation-rules", payload),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["settings", "separation-rules"] });
+      void queryClient.invalidateQueries({ queryKey: ["settings", "separation-rules"] });
       showToast("success", "Separation rules saved");
     },
     onError: (err) => {

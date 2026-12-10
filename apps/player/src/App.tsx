@@ -115,8 +115,8 @@ export function App() {
   useEffect(() => {
     function handleVisibilityChange() {
       if (document.visibilityState === "visible") {
-        nowPlayingQuery.refetch();
-        streamQuery.refetch();
+        void nowPlayingQuery.refetch();
+        void streamQuery.refetch();
       }
     }
     document.addEventListener("visibilitychange", handleVisibilityChange);

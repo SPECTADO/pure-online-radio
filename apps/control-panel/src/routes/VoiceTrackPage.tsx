@@ -243,7 +243,7 @@ export function VoiceTrackPage() {
   const deleteMutation = useMutation({
     mutationFn: (voiceTrack: VoiceTrackDTO) => apiClient.delete(`/library/voice-tracks/${voiceTrack.id}`),
     onSuccess: (_data, voiceTrack) => {
-      queryClient.invalidateQueries({ queryKey: VOICE_TRACKS_KEY });
+      void queryClient.invalidateQueries({ queryKey: VOICE_TRACKS_KEY });
       showToast("success", `Deleted "${voiceTrack.title}"`);
       setPendingDelete(null);
     },

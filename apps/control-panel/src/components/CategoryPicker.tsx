@@ -29,7 +29,7 @@ export function CategoryPicker({ selectedIds, onChange }: CategoryPickerProps) {
   const createMutation = useMutation({
     mutationFn: (name: string) => apiClient.post<CategoryDTO>("/library/categories", { name }),
     onSuccess: (category) => {
-      queryClient.invalidateQueries({ queryKey: ["library", "categories"] });
+      void queryClient.invalidateQueries({ queryKey: ["library", "categories"] });
       onChange([...selectedIds, category.id]);
       setNewName("");
       setError(null);

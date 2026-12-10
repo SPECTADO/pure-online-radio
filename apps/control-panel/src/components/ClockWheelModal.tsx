@@ -56,7 +56,7 @@ export function ClockWheelModal({ wheel, onClose }: { wheel?: ClockWheelDTO; onC
     mutationFn: (payload: unknown) =>
       wheel ? apiClient.patch(`/clock-wheels/${wheel.id}`, payload) : apiClient.post("/clock-wheels", payload),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: CLOCK_WHEELS_KEY });
+      void queryClient.invalidateQueries({ queryKey: CLOCK_WHEELS_KEY });
       showToast("success", wheel ? `Saved changes to "${name.trim()}"` : `Created clock wheel "${name.trim()}"`);
       onClose();
     },
