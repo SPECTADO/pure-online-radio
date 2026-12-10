@@ -1,5 +1,9 @@
 # SPECTADO — Pure Online Radio
 
+[![Quality gate status](https://sonarcloud.io/api/project_badges/measure?project=SPECTADO_pure-online-radio&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=SPECTADO_pure-online-radio)
+[![Security Rating](https://sonarcloud.io/api/project_badges/measure?project=SPECTADO_pure-online-radio&metric=security_rating)](https://sonarcloud.io/summary/new_code?id=SPECTADO_pure-online-radio)
+[![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=SPECTADO_pure-online-radio&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=SPECTADO_pure-online-radio)
+
 A self-hosted online radio platform: a manager control panel for running the station, a public player, and an
 automated ffmpeg-based encoder that produces a continuous stream from a scheduled/rotated song queue, jingles, live
 mic input, and external stream relays. The stream goes out as **HLS** (including Low-Latency HLS), through a
@@ -1255,7 +1259,13 @@ Design and trade-offs: [ADR-0017](docs/adr/0017-presence-transport-http-heartbea
 
 What the stack does to keep a logged-in user, a remote content source or another website from getting further than
 they should. Added in 0.8.0 after a security review of the code; each item is covered by unit tests and was checked
-against the local development stack, not against a production install.
+against the local development stack, not against a production install. To report a vulnerability, see
+[`SECURITY.md`](SECURITY.md).
+
+Since 0.8.4 the published `api`, `nats` and `garage-init` images run as an unprivileged user (like `icecast`). The
+`encoder`, `webserver` and `garage` images still run as root inside their containers: each writes a named volume
+that existing installs created root-owned (HLS segments, Caddy's certificates, the library), so switching the user
+needs a volume migration and is not done yet.
 
 - **Uploaded and fetched media is never trusted for its type** (`apps/api/src/lib/safeMedia.ts`). Cover art, the
   station logo and podcast images are served from the station's own origin, so a file served as `text/html` or

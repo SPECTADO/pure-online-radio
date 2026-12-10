@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { HlsPipelineSettings } from "@spectado/shared-types";
 import type { EncoderConfig } from "../config.js";
+import { MKFIFO } from "../core/fifoWriter.js";
 import type { Logger } from "../util/logger.js";
 import { FfmpegProcess } from "./ffmpegProcess.js";
 
@@ -192,7 +193,7 @@ export class LowLatencyEncoder {
     } catch {
       // doesn't exist yet -- fall through to create it
     }
-    execFileSync("mkfifo", [fifoPath]);
+    execFileSync(MKFIFO, [fifoPath]);
   }
 
   /**

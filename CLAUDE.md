@@ -100,6 +100,14 @@ image builds only, so do not write "verified by hand"). Rules from it:
 - Released Prisma migrations are never edited, even to silence a scanner; suppress the finding in SonarCloud instead.
 - A panel NATS handler must not be able to end the subscription loop (`dispatchMessages` in `lib/natsClient.ts`).
 
+v0.8.4 (the rest of the SonarCloud findings; CHANGELOG) is released on the owner's instruction (2026-12-10; unit
+tests, production image builds and a start of each changed image only, so do not write "verified by hand"). Rules:
+- The `api` (runner stage), `nats` and `garage-init` images run as a non-root `USER`; keep it, and after a change to
+  `infra/docker/nats/` check the entrypoint can still write `/etc/nats/nats-server.conf`. The `encoder`, `webserver`
+  and `garage` images stay root until their root-owned volumes (`hls_output`, `caddy_data`/`caddy_config`/
+  `listener_log`, `garage_meta`/`garage_data`) get a migration; a bare `USER` line there breaks upgrades.
+- `.sonarcloud.properties` (automatic analysis, read from `main`) excludes the Prisma migrations.
+
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)
 whenever the status of a feature changes.
