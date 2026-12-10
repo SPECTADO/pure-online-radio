@@ -7,6 +7,32 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-10
+
+More from the SonarCloud scan: three images stop running as root, and the remaining small findings are fixed. Also a
+security policy and status badges. Covered by unit tests, production image builds and a start of each changed image
+as its new user; not tried on a production install.
+
+**Upgrading:** pull and recreate. No migration, no new secret, no new setting, no change to the compose files.
+`docker compose exec api …` in a deployed install now runs as `node`, not root.
+
+### Security
+
+- **The `api`, `nats` and `garage-init` images run as an unprivileged user** (`node`, `nats`, `nobody`). None of them
+  owns a volume, so an upgrade needs nothing. `api-migrate` uses the api image and runs as `node` too. The `encoder`,
+  `webserver` and `garage` images stay root for now: each writes a named volume that existing installs created
+  root-owned, so they need a volume migration first.
+- The encoder calls `/usr/bin/mkfifo` by its absolute path instead of looking it up in `PATH`.
+- `SECURITY.md`: how to report a vulnerability (GitHub private vulnerability reporting) and which versions get fixes.
+
+### Changed
+
+- README: SonarCloud quality gate, security and reliability badges.
+- `.sonarcloud.properties` leaves the Prisma migrations out of SonarCloud's analysis: they are Postgres SQL read as
+  PL/SQL, and an applied migration cannot be edited.
+- Smaller SonarCloud findings: an initial value for the listeners chart's peak `reduce`, real assertions in two
+  encoder tests, an `https:` base for three URLs that are only parsed for their path.
+
 ## [0.8.3] - 2026-12-10
 
 Fixes from a SonarCloud scan: upload requests bounded beyond the file size, a panel realtime feed that froze for good
@@ -710,7 +736,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.4...HEAD
+[0.8.4]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.0...v0.8.1
