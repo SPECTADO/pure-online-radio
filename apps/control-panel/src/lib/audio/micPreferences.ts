@@ -50,7 +50,7 @@ export function loadMicPreferences(): MicPreferences {
   const storedGain = readStorage(STORAGE_KEYS.micGain);
   return {
     deviceId: readStorage(STORAGE_KEYS.deviceId) || undefined,
-    micGain: sanitizeMicGain(storedGain === null || storedGain === "" ? NaN : Number(storedGain)),
+    micGain: sanitizeMicGain(storedGain === null || storedGain === "" ? Number.NaN : Number(storedGain)),
     voiceProcessing: readStorage(STORAGE_KEYS.voiceProcessing) !== "false",
   };
 }

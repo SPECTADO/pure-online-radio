@@ -104,11 +104,11 @@ COPY apps/encoder ./apps/encoder
 # override bind-mounts in via ./packages, including
 # packages/shared-types/node_modules/zod -> .pnpm/zod@4.4.3/...) still pointed
 # at 4.4.3, a path that then didn't exist in the container -- the encoder
-# crashed at startup with ERR_MODULE_NOT_FOUND for 'zod'. Not
-# --frozen-lockfile: only a slice of the workspace is copied in, so the
-# lockfile's other importers are absent (same reason apps/api's Dockerfile
-# uses --frozen-lockfile=false); pnpm still reuses the lockfile's versions.
-RUN pnpm install --filter "@spectado/encoder..." --frozen-lockfile=false
+# crashed at startup with ERR_MODULE_NOT_FOUND for 'zod'. --frozen-lockfile, so
+# a package.json out of step with the lockfile fails the build instead of
+# re-resolving; pnpm tolerates the lockfile importers that this slice of the
+# workspace leaves out.
+RUN pnpm install --filter "@spectado/encoder..." --frozen-lockfile
 
 RUN pnpm --filter "@spectado/encoder" build
 

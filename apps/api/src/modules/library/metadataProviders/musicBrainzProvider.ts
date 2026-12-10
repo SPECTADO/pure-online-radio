@@ -59,10 +59,21 @@ export function normalizeSearchArtist(artist: string | undefined): string | unde
   const key = trimmed
     .toLowerCase()
     .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/^[<\[(]+|[>\])]+$/g, "")
-    .trim();
-  return PLACEHOLDER_ARTISTS.has(key) ? undefined : trimmed;
+    .replace(/[\u0300-\u036f]/g, "");
+  return PLACEHOLDER_ARTISTS.has(stripEnclosingBrackets(key).trim()) ? undefined : trimmed;
+}
+
+const OPENING_BRACKETS = "<[(";
+const CLOSING_BRACKETS = ">])";
+
+/** Drops a leading run of `<[(` and a trailing run of `>])`. A loop, not a regex: an
+ * unanchored `[>\])]+$` is quadratic on a long run of brackets, and the artist is user input. */
+function stripEnclosingBrackets(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && OPENING_BRACKETS.includes(value.charAt(start))) start++;
+  while (end > start && CLOSING_BRACKETS.includes(value.charAt(end - 1))) end--;
+  return value.slice(start, end);
 }
 
 function buildLuceneQuery(title: string, artist: string | undefined): string {

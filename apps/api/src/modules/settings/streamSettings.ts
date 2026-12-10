@@ -1,6 +1,7 @@
 import { prisma } from "@spectado/database";
 import {
   toLegacyStreamSettings,
+  trimTrailingSlashes,
   type StreamCodec,
   type StreamOutputsSettings,
   type StreamSettingsDTO,
@@ -107,7 +108,7 @@ export function toStreamSettingsResponse(row: StreamSettingsRow): StreamSettings
   return {
     ...dto,
     icecastAvailable: isIcecastAvailable(),
-    publicBaseUrl: config.publicBaseUrl.replace(/\/+$/, ""),
+    publicBaseUrl: trimTrailingSlashes(config.publicBaseUrl),
     apply: computeApplyStatus(dto, getLatestHeartbeat()),
   };
 }

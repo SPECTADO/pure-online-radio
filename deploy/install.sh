@@ -219,8 +219,13 @@ if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/docker-compose.yml" ] && grep -q 'p
   cat "$SCRIPT_DIR/docker-compose.yml" >"$TMP_COMPOSE"   # run from a checkout: use the file next to this script
 else
   URL="https://raw.githubusercontent.com/$REPO/$REF/deploy/docker-compose.yml"
-  if command -v curl >/dev/null 2>&1; then curl -fsSL "$URL" -o "$TMP_COMPOSE"
-  elif command -v wget >/dev/null 2>&1; then wget -qO "$TMP_COMPOSE" "$URL"
+  # HTTPS only, redirects included. BusyBox wget knows neither --https-only nor --max-redirect,
+  # so those flags are passed only to a wget that lists them.
+  if command -v curl >/dev/null 2>&1; then curl --proto '=https' --proto-redir '=https' -fsSL "$URL" -o "$TMP_COMPOSE"
+  elif command -v wget >/dev/null 2>&1; then
+    if wget --help 2>&1 | grep -q -- '--https-only'; then wget --https-only --max-redirect=5 -qO "$TMP_COMPOSE" "$URL"
+    else wget -qO "$TMP_COMPOSE" "$URL"
+    fi
   else die "need curl or wget to download $URL"
   fi
   grep -q '^services:' "$TMP_COMPOSE" || die "downloaded compose file looks wrong ($URL)"

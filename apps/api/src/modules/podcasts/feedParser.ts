@@ -124,7 +124,7 @@ export function htmlToPlainText(html: string, maxChars: number): string {
   const input = html.length > maxChars * HTML_INPUT_CHARS_PER_OUTPUT_CHAR ? html.slice(0, maxChars * HTML_INPUT_CHARS_PER_OUTPUT_CHAR) : html;
   const decoded = input.replace(/<[^<>]*>/g, " ").replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, entity: string) => {
     if (entity[0] === "#") {
-      const code = entity[1] === "x" || entity[1] === "X" ? parseInt(entity.slice(2), 16) : parseInt(entity.slice(1), 10);
+      const code = entity[1] === "x" || entity[1] === "X" ? Number.parseInt(entity.slice(2), 16) : Number.parseInt(entity.slice(1), 10);
       return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : " ";
     }
     return NAMED_ENTITIES[entity.toLowerCase()] ?? match;

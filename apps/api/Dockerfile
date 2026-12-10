@@ -20,10 +20,10 @@ RUN corepack enable && corepack prepare pnpm@10.34.9 --activate
 WORKDIR /workspace
 
 # Root workspace manifests first so `pnpm install` is cached independently of
-# application source changes. The lockfile glob copies nothing (no error) if
-# pnpm-lock.yaml doesn't exist yet.
+# application source changes. The lockfile is required: the image installs exactly
+# the committed versions.
 COPY package.json pnpm-workspace.yaml tsconfig.base.json ./
-COPY pnpm-lock.yaml* ./
+COPY pnpm-lock.yaml ./
 
 # Every workspace package's manifest, so pnpm can resolve the full dependency
 # graph before any real source is copied in.
@@ -32,7 +32,10 @@ COPY packages/database/package.json ./packages/database/package.json
 COPY packages/shared-types/package.json ./packages/shared-types/package.json
 COPY apps/api/package.json ./apps/api/package.json
 
-RUN pnpm install --frozen-lockfile=false
+# --frozen-lockfile: a package.json out of step with pnpm-lock.yaml fails the build
+# instead of silently resolving new versions. pnpm tolerates the lockfile importers
+# whose manifests are not copied in (control-panel, player, encoder).
+RUN pnpm install --frozen-lockfile
 
 # Now bring in real source and build.
 COPY packages ./packages

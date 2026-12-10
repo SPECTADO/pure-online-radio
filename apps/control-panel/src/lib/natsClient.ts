@@ -11,6 +11,36 @@ type MessageHandler = (data: unknown, subject: string) => void;
 const INITIAL_RECONNECT_DELAY_MS = 2_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 
+type IncomingMessage = { subject: string; json(): unknown };
+
+/**
+ * Feeds every message of one subscription to the handlers registered for its exact subject.
+ * A bad payload or a handler that throws is logged and skipped: leaving the `for await` would
+ * tear the subscription down, and subscriptions are wildcards, so every realtime topic under it
+ * (heartbeat, now playing, live levels, presence, ...) would freeze at once. Rejects only when
+ * the subscription itself ends with an error.
+ */
+export async function dispatchMessages(
+  messages: AsyncIterable<IncomingMessage>,
+  handlersFor: (subject: string) => Iterable<MessageHandler> | undefined,
+): Promise<void> {
+  for await (const msg of messages) {
+    let data: unknown;
+    try {
+      data = msg.json();
+    } catch {
+      continue;
+    }
+    for (const handler of handlersFor(msg.subject) ?? []) {
+      try {
+        handler(data, msg.subject);
+      } catch (err) {
+        console.error(`[nats] handler for ${msg.subject} threw`, err);
+      }
+    }
+  }
+}
+
 /**
  * Subscribe-only NATS-over-websocket client. Fetches short-lived credentials
  * from the API (never talks to NATS directly for auth) and fans out incoming
@@ -114,17 +144,9 @@ class NatsClient {
 
       for (const subject of creds.allowedSubjects) {
         const sub = nc.subscribe(subject);
-        (async () => {
-          for await (const msg of sub) {
-            let data: unknown;
-            try {
-              data = msg.json();
-            } catch {
-              continue;
-            }
-            this.messageHandlers.get(msg.subject)?.forEach((h) => h(data, msg.subject));
-          }
-        })();
+        void dispatchMessages(sub, (subj) => this.messageHandlers.get(subj)).catch((err: unknown) => {
+          console.warn(`[nats] subscription ${subject} ended with an error`, err);
+        });
       }
     } catch (err) {
       this.nc = null;

@@ -124,7 +124,7 @@ export class RelaySource extends EventEmitter implements Source {
           { relayId: directive.relayId, url: directive.url },
           "relay never connected within timeout; falling back to queue",
         );
-        this.supervisor.stop();
+        void this.supervisor.stop(); // never rejects; awaiting would delay the queue fallback
         this.emit("failed");
       }, CONNECT_TIMEOUT_MS);
     }
@@ -168,7 +168,7 @@ export class RelaySource extends EventEmitter implements Source {
         // inside the factory it was given) so it doesn't respawn. Don't emit
         // "ended" yet: stdout chunks can still arrive after 'exit'.
         this.finishing = true;
-        this.supervisor.stop();
+        void this.supervisor.stop(); // never rejects; stays synchronous so `stopped` is set before the supervisor sees the exit
         return;
       }
       this.logger.warn({ relayId: this.directive.relayId, code, signal }, "relay source ffmpeg exited unexpectedly; supervisor will retry");
@@ -201,7 +201,7 @@ export class RelaySource extends EventEmitter implements Source {
       clearTimeout(this.connectTimer);
       this.connectTimer = null;
     }
-    this.supervisor.stop();
+    void this.supervisor.stop(); // destroy() stays synchronous: the mixer must not wait for the kill
     this.ring.clear();
   }
 }

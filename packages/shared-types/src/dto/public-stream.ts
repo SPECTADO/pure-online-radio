@@ -62,9 +62,16 @@ export function preferredOutput(running: { hls: boolean; icecast: boolean }): St
   return null;
 }
 
+/** `value` without its trailing slashes. A loop, not `/\/+$/`: that regex is quadratic on a long run of slashes. */
+export function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47 /* "/" */) end--;
+  return value.slice(0, end);
+}
+
 /** `base` + `path`, tolerating a trailing slash on the base (PUBLIC_BASE_URL is operator-typed). */
 export function toAbsoluteUrl(base: string, path: string): string {
-  return `${base.replace(/\/+$/, "")}${path}`;
+  return `${trimTrailingSlashes(base)}${path}`;
 }
 
 /**

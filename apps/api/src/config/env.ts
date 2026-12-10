@@ -1,3 +1,4 @@
+import { trimTrailingSlashes } from "@spectado/shared-types";
 import { z } from "zod";
 import { parseAllowedOrigins } from "../middleware/cors.js";
 import { isLocalBaseUrl, weakSecretProblems } from "./secretCheck.js";
@@ -178,10 +179,10 @@ export const config = {
 
   podcastAllowPrivateNetworks: env.PODCAST_ALLOW_PRIVATE_NETWORKS,
   relayAllowPrivateNetworks: env.RELAY_ALLOW_PRIVATE_NETWORKS,
-  internalApiUrl: env.INTERNAL_API_URL.replace(/\/+$/, ""),
+  internalApiUrl: trimTrailingSlashes(env.INTERNAL_API_URL),
 
   icecast: {
-    url: env.ICECAST_URL.replace(/\/+$/, ""),
+    url: trimTrailingSlashes(env.ICECAST_URL),
     // Fixed by infra/docker/icecast/'s config template; only the password is configurable.
     adminUser: "admin",
     adminPassword: env.ICECAST_ADMIN_PASSWORD,
