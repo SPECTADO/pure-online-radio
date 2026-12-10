@@ -1,7 +1,10 @@
 # SPECTADO — Pure Online Radio
 
+[![SonarQube Cloud](https://sonarcloud.io/images/project_badges/sonarcloud-light.svg)](https://sonarcloud.io/summary/new_code?id=SPECTADO_pure-online-radio)
 [![Security Rating](https://sonarcloud.io/api/project_badges/measure?project=SPECTADO_pure-online-radio&metric=security_rating)](https://sonarcloud.io/summary/new_code?id=SPECTADO_pure-online-radio)
 [![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=SPECTADO_pure-online-radio&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=SPECTADO_pure-online-radio)
+[![Maintainability Rating](https://sonarcloud.io/api/project_badges/measure?project=SPECTADO_pure-online-radio&metric=sqale_rating)](https://sonarcloud.io/summary/new_code?id=SPECTADO_pure-online-radio)
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=SPECTADO_pure-online-radio&metric=coverage)](https://sonarcloud.io/summary/new_code?id=SPECTADO_pure-online-radio)
 
 A self-hosted online radio platform: a manager control panel for running the station, a public player, and an
 automated ffmpeg-based encoder that produces a continuous stream from a scheduled/rotated song queue, jingles, live
