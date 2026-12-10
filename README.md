@@ -1,6 +1,5 @@
 # SPECTADO — Pure Online Radio
 
-[![Quality gate status](https://sonarcloud.io/api/project_badges/measure?project=SPECTADO_pure-online-radio&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=SPECTADO_pure-online-radio)
 [![Security Rating](https://sonarcloud.io/api/project_badges/measure?project=SPECTADO_pure-online-radio&metric=security_rating)](https://sonarcloud.io/summary/new_code?id=SPECTADO_pure-online-radio)
 [![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=SPECTADO_pure-online-radio&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=SPECTADO_pure-online-radio)
 
