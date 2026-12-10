@@ -85,8 +85,8 @@ export function StationSettingsPage() {
   const updateMutation = useMutation({
     mutationFn: (formData: FormData) => apiClient.patch<StationSettingsDTO>("/settings/station", formData),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["settings", "station"] });
-      queryClient.invalidateQueries({ queryKey: ["public", "station"] });
+      void queryClient.invalidateQueries({ queryKey: ["settings", "station"] });
+      void queryClient.invalidateQueries({ queryKey: ["public", "station"] });
       showToast("success", "Station settings saved");
       setLogoFile(null);
       setRemoveLogo(false);

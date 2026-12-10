@@ -27,7 +27,7 @@ export function JingleEditModal({ jingle, onClose }: { jingle: JingleDTO; onClos
   const updateMutation = useMutation({
     mutationFn: (formData: FormData) => apiClient.patch(`/library/jingles/${jingle.id}`, formData),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["library", "jingles"] });
+      void queryClient.invalidateQueries({ queryKey: ["library", "jingles"] });
       showToast("success", `Saved changes to "${title.trim() || jingle.title}"`);
       onClose();
     },

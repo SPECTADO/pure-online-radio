@@ -32,7 +32,7 @@ export function CategoriesPage() {
   const createMutation = useMutation({
     mutationFn: (name: string) => apiClient.post<CategoryDTO>("/library/categories", { name }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: CATEGORIES_KEY });
+      void queryClient.invalidateQueries({ queryKey: CATEGORIES_KEY });
       setNewName("");
       setCreateError(null);
     },
@@ -47,7 +47,7 @@ export function CategoriesPage() {
     mutationFn: ({ id, name }: { id: string; name: string }) =>
       apiClient.patch<CategoryDTO>(`/library/categories/${id}`, { name }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: CATEGORIES_KEY });
+      void queryClient.invalidateQueries({ queryKey: CATEGORIES_KEY });
       showToast("success", "Category renamed");
       setEditingId(null);
       setEditError(null);
@@ -60,7 +60,7 @@ export function CategoriesPage() {
   const deleteMutation = useMutation({
     mutationFn: (category: CategoryDTO) => apiClient.delete(`/library/categories/${category.id}`),
     onSuccess: (_data, category) => {
-      queryClient.invalidateQueries({ queryKey: CATEGORIES_KEY });
+      void queryClient.invalidateQueries({ queryKey: CATEGORIES_KEY });
       showToast("success", `Deleted "${category.name}"`);
       setPendingDelete(null);
     },

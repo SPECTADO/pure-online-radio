@@ -90,7 +90,7 @@ export function AdsLibraryPage() {
   const deleteMutation = useMutation({
     mutationFn: (ad: AdDTO) => apiClient.delete(`/library/ads/${ad.id}`),
     onSuccess: (_data, ad) => {
-      queryClient.invalidateQueries({ queryKey: ["library", "ads"] });
+      void queryClient.invalidateQueries({ queryKey: ["library", "ads"] });
       showToast("success", `Deleted "${ad.title}"`);
       setPendingDelete(null);
     },

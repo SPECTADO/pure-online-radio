@@ -62,7 +62,7 @@ export function SongEditModal({ song, onClose }: { song: SongDTO; onClose: () =>
   const updateMutation = useMutation({
     mutationFn: (formData: FormData) => apiClient.patch(`/library/songs/${song.id}`, formData),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["library", "songs"] });
+      void queryClient.invalidateQueries({ queryKey: ["library", "songs"] });
       showToast("success", `Saved changes to "${title.trim() || song.title}"`);
       onClose();
     },
@@ -83,7 +83,7 @@ export function SongEditModal({ song, onClose }: { song: SongDTO; onClose: () =>
       setYear(updated.year === null ? "" : String(updated.year));
       setRightsBaseline(rightsFormValues(updated));
       setSearchResults(null);
-      queryClient.invalidateQueries({ queryKey: ["library", "songs"] });
+      void queryClient.invalidateQueries({ queryKey: ["library", "songs"] });
       showToast("success", `Applied metadata for "${updated.title}"`);
     },
     onError: (err) => {

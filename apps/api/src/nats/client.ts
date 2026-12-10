@@ -26,7 +26,7 @@ export async function connectNats(): Promise<NatsConnection> {
 
   logger.info({ url: config.nats.url }, "[nats] connected");
 
-  connection.closed().then((err) => {
+  void connection.closed().then((err) => {
     if (err) {
       logger.error({ err }, "[nats] connection closed with error");
     } else {

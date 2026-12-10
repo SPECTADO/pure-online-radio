@@ -23,14 +23,14 @@ export function TopBar() {
   async function handleLogout() {
     setIsOpen(false);
     await logout();
-    navigate("/login", { replace: true });
+    void navigate("/login", { replace: true });
   }
 
   async function handleLogoutEverywhere() {
     setIsOpen(false);
     try {
       await logoutEverywhere();
-      navigate("/login", { replace: true });
+      void navigate("/login", { replace: true });
     } catch (err) {
       showToast("error", err instanceof ApiError ? err.message : "Couldn't log out everywhere");
     }

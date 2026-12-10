@@ -32,9 +32,9 @@ export function ClockWheelEditorPage() {
   const deleteMutation = useMutation({
     mutationFn: () => apiClient.delete(`/clock-wheels/${id}`),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["clock-wheels"] });
+      void queryClient.invalidateQueries({ queryKey: ["clock-wheels"] });
       showToast("success", `Deleted "${query.data?.name}"`);
-      navigate("/clock-wheels");
+      void navigate("/clock-wheels");
     },
     onError: (err) => {
       showToast("error", err instanceof ApiError ? err.message : "Couldn't delete this clock wheel");

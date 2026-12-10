@@ -29,7 +29,7 @@ export function UsersPage() {
   const activeMutation = useMutation({
     mutationFn: (user: UserDTO) => apiClient.patch<UserDTO>(`/users/${user.id}`, { isActive: !user.isActive }),
     onSuccess: (saved) => {
-      queryClient.invalidateQueries({ queryKey: USERS_KEY });
+      void queryClient.invalidateQueries({ queryKey: USERS_KEY });
       showToast("success", saved.isActive ? `Activated "${saved.username}"` : `Deactivated "${saved.username}"`);
     },
     onError: (err) => {

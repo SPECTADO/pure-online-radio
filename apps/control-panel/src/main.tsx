@@ -8,7 +8,7 @@ import "./index.css";
 
 // Kick off the session check immediately so ProtectedRoute doesn't have to
 // wait for a component to mount before it knows whether we're logged in.
-useAuthStore.getState().hydrate();
+void useAuthStore.getState().hydrate();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

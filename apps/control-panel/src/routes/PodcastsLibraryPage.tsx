@@ -44,7 +44,7 @@ export function PodcastsLibraryPage() {
   const addMutation = useMutation({
     mutationFn: (body: CreatePodcastRequestDTO) => apiClient.post<PodcastDTO>("/podcasts", body),
     onSuccess: (podcast) => {
-      queryClient.invalidateQueries({ queryKey: PODCASTS_KEY });
+      void queryClient.invalidateQueries({ queryKey: PODCASTS_KEY });
       showToast(
         "success",
         `Added "${podcast.title}" (${podcast.episodeCount} episode${podcast.episodeCount === 1 ? "" : "s"})`,
@@ -57,7 +57,7 @@ export function PodcastsLibraryPage() {
   const deleteMutation = useMutation({
     mutationFn: (podcast: PodcastDTO) => apiClient.delete(`/podcasts/${podcast.id}`),
     onSuccess: (_data, podcast) => {
-      queryClient.invalidateQueries({ queryKey: PODCASTS_KEY });
+      void queryClient.invalidateQueries({ queryKey: PODCASTS_KEY });
       showToast("success", `Deleted "${podcast.title}"`);
       setPendingDelete(null);
     },
@@ -194,8 +194,8 @@ function PodcastCard({
   const refreshMutation = useMutation({
     mutationFn: () => apiClient.post<PodcastDTO>(`/podcasts/${podcast.id}/refresh`),
     onSuccess: (fresh) => {
-      queryClient.invalidateQueries({ queryKey: PODCASTS_KEY });
-      queryClient.invalidateQueries({ queryKey: ["podcasts", podcast.id, "episodes"] });
+      void queryClient.invalidateQueries({ queryKey: PODCASTS_KEY });
+      void queryClient.invalidateQueries({ queryKey: ["podcasts", podcast.id, "episodes"] });
       if (fresh.lastFetchError) showToast("error", `Refreshing "${fresh.title}" failed: ${fresh.lastFetchError}`);
       else showToast("success", `Refreshed "${fresh.title}" (${fresh.episodeCount} episodes)`);
     },

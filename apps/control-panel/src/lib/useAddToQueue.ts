@@ -31,7 +31,7 @@ export function useAddToQueue() {
         skipIfAlreadyPlayed: params.skipIfAlreadyPlayed,
       }),
     onSuccess: (_data, params) => {
-      queryClient.invalidateQueries({ queryKey: ["queue"] });
+      void queryClient.invalidateQueries({ queryKey: ["queue"] });
       showToast("success", params.playNext ? `"${params.title}" will play next` : `Added "${params.title}" to the queue`);
     },
     onError: (err, params) => {

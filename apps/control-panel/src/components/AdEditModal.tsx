@@ -25,7 +25,7 @@ export function AdEditModal({ ad, onClose }: { ad: AdDTO; onClose: () => void })
   const updateMutation = useMutation({
     mutationFn: (formData: FormData) => apiClient.patch(`/library/ads/${ad.id}`, formData),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["library", "ads"] });
+      void queryClient.invalidateQueries({ queryKey: ["library", "ads"] });
       showToast("success", `Saved changes to "${title.trim() || ad.title}"`);
       onClose();
     },

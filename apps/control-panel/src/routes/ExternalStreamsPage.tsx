@@ -36,7 +36,7 @@ export function ExternalStreamsPage() {
   const cancelMutation = useMutation({
     mutationFn: (stream: ExternalStreamDTO) => apiClient.delete(`/external-streams/${stream.id}`),
     onSuccess: (_data, stream) => {
-      queryClient.invalidateQueries({ queryKey: EXTERNAL_STREAMS_KEY });
+      void queryClient.invalidateQueries({ queryKey: EXTERNAL_STREAMS_KEY });
       showToast("success", `Cancelled "${stream.name}"`);
       setPendingCancel(null);
     },

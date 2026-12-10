@@ -91,7 +91,7 @@ export function ScratchPadSettingsPage() {
   const saveMutation = useMutation({
     mutationFn: () => apiClient.put<ScratchPadDTO>("/settings/scratch-pad", { slots }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["settings", "scratch-pad"] });
+      void queryClient.invalidateQueries({ queryKey: ["settings", "scratch-pad"] });
       showToast("success", "Scratch pad saved");
     },
     onError: (err) => {

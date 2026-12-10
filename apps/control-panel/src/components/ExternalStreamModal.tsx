@@ -31,7 +31,7 @@ export function ExternalStreamModal({ stream, onClose }: { stream?: ExternalStre
     mutationFn: (payload: unknown) =>
       stream ? apiClient.patch(`/external-streams/${stream.id}`, payload) : apiClient.post("/external-streams", payload),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: EXTERNAL_STREAMS_KEY });
+      void queryClient.invalidateQueries({ queryKey: EXTERNAL_STREAMS_KEY });
       showToast("success", stream ? `Saved changes to "${name.trim()}"` : `Created external stream "${name.trim()}"`);
       onClose();
     },
