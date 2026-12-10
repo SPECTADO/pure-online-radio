@@ -25,6 +25,10 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
   API client that repeats a field name more than 100 times now gets a 400 `Too many fields`.
 - **The api and encoder images install with `--frozen-lockfile`.** A `package.json` out of step with
   `pnpm-lock.yaml` now fails the image build instead of silently resolving newer versions.
+- **`.dockerignore` keeps secrets out of the build context**: every `.env`/`.env.*` at any depth (except
+  `.env.example`), private keys (`*.pem`, `*.key`, `*.p12`, `*.pfx`, SSH keys) and `.npmrc`. The control-panel, player and
+  webserver images copy the whole context into their build stage, so such a file used to land in a layer and in the
+  build cache. `docs/`, `deploy/` and `.github/` are left out as well; no image build reads them.
 - **`install.sh` downloads over HTTPS only**, redirects included (`curl --proto '=https' --proto-redir '=https'`;
   GNU wget gets `--https-only`; BusyBox wget, which has no such option, is unchanged).
 - **Metadata search no longer runs a quadratic regex on the artist** (a long run of `>`/`]`/`)` could block the api's
