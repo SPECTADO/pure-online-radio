@@ -223,6 +223,7 @@ elements); browsers without it can only monitor on the system default output.
 - [Implementation status](#implementation-status)
 - [Troubleshooting](#troubleshooting)
 - [License](#license)
+- [Third-party components and licenses](#third-party-components-and-licenses)
 
 ## How it works
 
@@ -3248,5 +3249,57 @@ Licensed under the [Apache License, Version 2.0](LICENSE) — free to use, modif
 commercially; keep the license and the [NOTICE](NOTICE) file with any copy.
 
 The published Docker images additionally bundle third-party software under its own licenses — notably ffmpeg and
-GPAC (GPL/LGPL) in the `encoder` image, Icecast (GPL v2) in the `icecast` image, plus Caddy, NATS, Garage, PostgreSQL and Redis. Those licenses apply to the
-respective components, not to this project's source code.
+GPAC (GPL/LGPL) in the `encoder` image, Icecast (GPL v2) in the `icecast` image, Garage (**AGPL v3**) in the `garage`
+image, plus Caddy, NATS, PostgreSQL and Redis. Those licenses apply to the respective components, not to this
+project's source code; see [Third-party components and licenses](#third-party-components-and-licenses) for the full
+list.
+
+Garage is the one copyleft component with a network clause: the `garage` image runs the unmodified upstream
+`dxflrs/garage` binary (only this stack's `garage.toml` is added), and its source is available from the
+[Garage project](https://git.deuxfleurs.fr/Deuxfleurs/garage). Running the stack commercially, including hosting it
+for others, is fine; the AGPL's obligation to offer source to network users applies only if you modify Garage itself.
+
+## Third-party components and licenses
+
+None of these is modified by this project; each keeps its own license. Versions are the ones pinned at the time of
+writing — the Dockerfiles, compose files and `pnpm-lock.yaml` are authoritative.
+
+**Services and binaries in the Docker images**
+
+| Component | Where | License |
+|---|---|---|
+| [Node.js](https://nodejs.org/) 24 | `api`, `encoder` (and the SPA build stages) | MIT |
+| [FFmpeg](https://ffmpeg.org/) (Debian bookworm package) | `encoder` | GPL v2+ (Debian builds with GPL parts enabled; FFmpeg itself is LGPL v2.1+) |
+| [GPAC](https://gpac.io/) (`MP4Box`, built from source) | `encoder` | LGPL v2.1+ |
+| [Icecast](https://icecast.org/) 2.5 (Alpine package) | `icecast` | GPL v2 |
+| [Caddy](https://caddyserver.com/) 2 | `webserver` | Apache 2.0 |
+| [NATS Server](https://nats.io/) 2 | `nats` | Apache 2.0 |
+| [Garage](https://garagehq.deuxfleurs.fr/) 2 | `garage` | AGPL v3 |
+| [PostgreSQL](https://www.postgresql.org/) 16 | `postgres` (upstream image) | PostgreSQL License |
+| [Redis](https://redis.io/) 7.2 | `redis` (upstream image) | BSD 3-Clause (7.2 is the last BSD-licensed line) |
+| [Alpine Linux](https://alpinelinux.org/) / [Debian](https://www.debian.org/) base images | all images | various open-source licenses per package |
+
+**Main libraries (npm)**
+
+| Component | Used by | License |
+|---|---|---|
+| Express 5, cors, cookie-parser, helmet, express-rate-limit, multer | `api` | MIT |
+| Prisma (`@prisma/client`, `@prisma/adapter-pg`) | `api` (via `packages/database`) | Apache 2.0 |
+| AWS SDK for JavaScript v3 (`@aws-sdk/client-s3`, `s3-request-presigner`) | `api` | Apache 2.0 |
+| NATS.js v3 (`@nats-io/*`) | `api`, `encoder`, control panel | Apache 2.0 |
+| ioredis | `api` | MIT |
+| jsonwebtoken | `api` | MIT |
+| bcryptjs | `api` | BSD 3-Clause |
+| music-metadata, fast-xml-parser | `api` | MIT |
+| pino, pino-http | `api`, `encoder` | MIT |
+| ws | `encoder` | MIT |
+| tsx | `api`, `encoder` | MIT |
+| Zod 4 | `packages/shared-types`, `api`, `encoder` | MIT |
+| React 19, React DOM, React Router 7 | control panel, player | MIT |
+| TanStack Query | control panel, player | MIT |
+| hls.js | control panel, player | Apache 2.0 |
+| dnd kit (`@dnd-kit/*`) | control panel | MIT |
+| Zustand | control panel | MIT |
+
+Development tooling (TypeScript, Vite, Vitest, Turborepo, pnpm and others) is not shipped in the images' runtime
+and is not listed; `pnpm licenses list` prints the license of every installed package.
