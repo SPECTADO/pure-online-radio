@@ -231,5 +231,6 @@ describe("MicPlayoutBuffer", () => {
       expect(s.trims + s.underruns).toBeLessThanOrEqual(1);
       expect(s.overflowMs).toBe(0);
     }
-  });
+    // 4 x 90 000 simulated ticks: a few seconds on a busy machine or under coverage, more than the 5 s default.
+  }, 30_000);
 });

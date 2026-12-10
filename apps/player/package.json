@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage --coverage.provider=v8 --coverage.reporter=lcov --coverage.reporter=text-summary --coverage.include='src/**/*.{ts,tsx}' --coverage.exclude='**/*.test.{ts,tsx}' --coverage.exclude='**/__fixtures__/**'"
   },
   "dependencies": {
     "@spectado/shared-types": "workspace:*",
@@ -25,6 +26,7 @@
     "tailwindcss": "^4.3.5",
     "typescript": "catalog:",
     "vite": "^8.4.0",
+    "@vitest/coverage-v8": "catalog:",
     "vitest": "catalog:"
   }
 }

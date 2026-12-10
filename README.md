@@ -715,6 +715,11 @@ deploy/install.sh            Deployment helper: generates secrets, writes docker
   `onlyBuiltDependencies` (currently `prisma` and `@prisma/engines`, which the Prisma CLI's `generate`/`migrate` need).
   A new dependency that genuinely needs its postinstall shows up as `Ignored build scripts: …` — add it there
   deliberately, after checking what the script does.
+- **CI.** `.github/workflows/sonar.yml` runs on every push to `main` and every pull request: install from the
+  lockfile, typecheck, all unit tests with coverage (`pnpm run test:coverage`; one `coverage/lcov.info` per package),
+  then a SonarQube Cloud scan that imports the coverage (`sonar-project.properties`). The scan needs the `SONAR_TOKEN`
+  repository secret and, in SonarQube Cloud, Automatic Analysis switched off (it cannot import coverage and refuses
+  to run next to a CI scan); without the secret the scan step is skipped.
 - **Images install from the lockfile.** Every image runs `pnpm install --frozen-lockfile` (the api/encoder images copy
   only a slice of the workspace; pnpm tolerates the lockfile importers left out), so a `package.json` out of step with
   `pnpm-lock.yaml` fails the image build. Commit `pnpm-lock.yaml` with every dependency change.

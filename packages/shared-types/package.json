@@ -10,7 +10,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage --coverage.provider=v8 --coverage.reporter=lcov --coverage.reporter=text-summary --coverage.include='src/**/*.{ts,tsx}' --coverage.exclude='**/*.test.{ts,tsx}' --coverage.exclude='**/__fixtures__/**'"
   },
   "dependencies": {
     "zod": "catalog:"
@@ -18,6 +19,7 @@
   "devDependencies": {
     "typescript": "catalog:",
     "@types/node": "^24.19.4",
+    "@vitest/coverage-v8": "catalog:",
     "vitest": "catalog:"
   }
 }

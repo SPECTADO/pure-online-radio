@@ -6,6 +6,8 @@ catalog:
   typescript: ^7.0.2
   zod: ^4.6.7
   vitest: ^5.1.2
+  # Same version line as vitest: the coverage provider must match it.
+  "@vitest/coverage-v8": ^5.1.2
 
 # Supply-chain hygiene (dependency-safety policy): never resolve a release younger than 7 days.
 minimumReleaseAge: 10080

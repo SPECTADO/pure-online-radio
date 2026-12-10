@@ -9,7 +9,8 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "tsx --env-file-if-exists=../../.env dist/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage --coverage.provider=v8 --coverage.reporter=lcov --coverage.reporter=text-summary --coverage.include='src/**/*.{ts,tsx}' --coverage.exclude='**/*.test.{ts,tsx}' --coverage.exclude='**/__fixtures__/**'"
   },
   "dependencies": {
     "@nats-io/transport-node": "^3.5.0",
@@ -23,6 +24,7 @@
     "@types/node": "^24.19.4",
     "@types/ws": "^8.18.2",
     "typescript": "catalog:",
+    "@vitest/coverage-v8": "catalog:",
     "vitest": "catalog:"
   }
 }

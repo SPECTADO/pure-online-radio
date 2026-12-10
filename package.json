@@ -13,6 +13,7 @@
     "dev:down": "docker compose --profile dev-hmr down",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
+    "test:coverage": "turbo run test:coverage",
     "db:generate": "turbo run db:generate",
     "db:migrate:deploy": "turbo run db:migrate:deploy"
   },
