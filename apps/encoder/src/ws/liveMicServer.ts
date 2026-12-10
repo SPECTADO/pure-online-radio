@@ -539,7 +539,7 @@ export class LiveMicServer {
 function parseSessionId(url: string | undefined): string | null {
   let pathname: string;
   try {
-    pathname = new URL(url ?? "/", "http://internal").pathname;
+    pathname = new URL(url ?? "/", "https://internal").pathname;
   } catch {
     return null;
   }

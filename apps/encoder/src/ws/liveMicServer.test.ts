@@ -244,6 +244,9 @@ describe("LiveMicServer protocol", () => {
     const presenter = await connect(port, "/sess-1");
     hello(presenter);
     await presenter.next("ready");
+    // None of the 40 reached the handler; the presenter did, and holds its slot.
+    expect(handler.calls).toEqual(["authorize sess-1", "attach sess-1 opus-webm"]);
+    expect(presenter.ws.readyState).toBe(WebSocket.OPEN);
     for (const socket of wave) socket.destroy();
   });
 

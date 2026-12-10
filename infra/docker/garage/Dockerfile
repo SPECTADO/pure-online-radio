@@ -8,4 +8,7 @@ RUN apk add --no-cache curl jq
 COPY init.sh /init.sh
 RUN chmod +x /init.sh
 
+# Unprivileged: the script only calls the Garage admin API and writes one temp file.
+USER nobody
+
 ENTRYPOINT ["/init.sh"]

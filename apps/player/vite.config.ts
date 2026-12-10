@@ -41,7 +41,7 @@ export default defineConfig({
         // (`false` from bypass = Vite answers 404 itself.) Tested on the path as the api will see it: dot
         // segments, %2e, backslashes and "/apiinternal" all end up at /internal after the rewrite.
         bypass: (req) => {
-          const path = new URL(req.url ?? "/", "http://x").pathname.replace(/^\/api/i, "");
+          const path = new URL(req.url ?? "/", "https://x").pathname.replace(/^\/api/i, "");
           return /^\/*internal(?:\/|$)/i.test(path) ? false : undefined;
         },
       },

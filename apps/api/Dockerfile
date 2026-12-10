@@ -67,6 +67,11 @@ WORKDIR /workspace/apps/api
 
 EXPOSE 3000
 
+# Unprivileged: the api writes nothing to its own filesystem (uploads are held in memory, the
+# listener log is mounted read-only; tsx caches under /tmp). The `builder` stage the dev stack
+# runs stays root.
+USER node
+
 # `tsx`, not plain `node`: @spectado/database and @spectado/shared-types are
 # consumed as raw TypeScript across this whole monorepo (their tsconfigs set
 # `noEmit: true` -- there's no compiled dist/ for them anywhere), using

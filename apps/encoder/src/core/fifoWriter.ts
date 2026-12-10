@@ -4,6 +4,9 @@ import * as path from "node:path";
 import type { Logger } from "../util/logger.js";
 import { FRAME_BYTES } from "./types.js";
 
+/** Absolute, so the lookup does not depend on PATH (coreutils in the encoder image; macOS and Debian hosts too). */
+export const MKFIFO = "/usr/bin/mkfifo";
+
 /**
  * Owns the single, process-lifetime file descriptor for one output's PCM FIFO
  * (PCM_HLS_FIFO_PATH or PCM_ICECAST_FIFO_PATH; created by docker/entrypoint.sh
@@ -73,7 +76,7 @@ export class FifoWriter {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
     fs.mkdirSync(path.dirname(this.path), { recursive: true });
-    execFileSync("mkfifo", [this.path]);
+    execFileSync(MKFIFO, [this.path]);
   }
 
   /**

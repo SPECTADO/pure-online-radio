@@ -221,7 +221,7 @@ export function ListenersChart({ hours }: { hours: ListenerHourDTO[] }) {
     .filter((t) => t.midnight && (t.day - 1) % 7 === 0)
     .map((t) => ({ index: t.i, label: hours[t.i]!.local.slice(5, 10) }));
   const withData = hours.filter((h) => h.max !== null);
-  const peak = withData.length > 0 ? withData.reduce((best, h) => (h.max! > best.max! ? h : best)) : null;
+  const peak = withData.reduce<ListenerHourDTO | null>((best, h) => (best === null || h.max! > best.max! ? h : best), null);
 
   return (
     <ListenerSeriesChart

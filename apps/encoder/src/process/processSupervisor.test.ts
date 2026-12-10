@@ -87,6 +87,10 @@ describe("ProcessSupervisor", () => {
   });
 
   it("stop() settles at once when nothing is running", async () => {
-    await new ProcessSupervisor(() => new FakeProc(true) as unknown as FfmpegProcess, silentLogger()).stop();
+    const factory = vi.fn(() => new FakeProc(true) as unknown as FfmpegProcess);
+    const sup = new ProcessSupervisor(factory, silentLogger());
+    await expect(sup.stop()).resolves.toBeUndefined();
+    expect(factory).not.toHaveBeenCalled();
+    expect(sup.isHealthy()).toBe(false);
   });
 });
