@@ -7,6 +7,23 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-10
+
+A maintenance release: the tests now run in CI and SonarQube Cloud gets their coverage, the release workflow
+survives a registry hiccup, and the findings the new scan reported are fixed. Nothing changes for a running
+station; there is nothing to do on upgrade. Checked with the unit tests, a typecheck and the CI runs on `main`.
+
+### Fixed
+
+- **A slow registry answer no longer fails a release.** The image workflow reads each tag back right after pushing
+  or retagging it, and GHCR sometimes answers "not found" for a few seconds; that failed the 0.8.5 build of one
+  image and, with it, the release job. Both checks now try six times, 10 seconds apart.
+- 46 calls whose promise is deliberately not awaited (query refreshes after a save, navigation, refetches, the NATS
+  "connection closed" watchers) are marked with `void`, and four `.map(...)` calls in the api pass their arguments
+  explicitly (SonarQube `S9383`, `S7727`). No change in behaviour.
+- An api test (`guardedLookup`) expected `localhost` to resolve to exactly one address and failed on GitHub's
+  runners, where the resolver lists it twice.
+
 ### Changed
 
 - **Tests run in CI, with coverage sent to SonarQube Cloud.** New workflow `.github/workflows/sonar.yml`: on every
@@ -781,7 +798,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.5...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.6...HEAD
+[0.8.6]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.2...v0.8.3
