@@ -59,6 +59,12 @@ services:
     environment:
       GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?set GARAGE_RPC_SECRET in .env - see .env.example}
       GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:?set GARAGE_ADMIN_TOKEN in .env - see .env.example}
+    # Unprivileged since 0.8.5. The upstream image has no shell and no users, so the numeric id is set here
+    # and the volumes are prepared by `volume-owner` below (docs/briefs/v0.8.5-non-root-containers.md).
+    user: "1000:1000"
+    depends_on:
+      volume-owner:
+        condition: service_completed_successfully
     volumes:
       - "./infra/docker/garage/garage.toml:/etc/garage.toml:ro"
       - "garage_meta:/var/lib/garage/meta"
@@ -71,6 +77,27 @@ services:
       timeout: 5s
       retries: 12
       start_period: 5s
+
+  # One-shot, the only thing here that runs as root: hands the Garage volumes and static_assets (root-owned
+  # when an image older than 0.8.5 created them, and whenever they are new: Docker creates a volume as
+  # root) to 1000:1000, the id every service runs as. Ownership only, nothing is rewritten; a second run
+  # finds nothing to do. Garage and the SPA build one-shots wait for it. It runs the script baked into the
+  # webserver image (the Garage image has no shell). No network.
+  volume-owner:
+    build:
+      context: .
+      dockerfile: apps/webserver/Dockerfile
+      target: base
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    entrypoint:
+      ["/usr/local/bin/volume-owner", "1000:1000", "/volumes/garage_meta", "/volumes/garage_data", "/volumes/static_assets"]
+    volumes:
+      - "garage_meta:/volumes/garage_meta"
+      - "garage_data:/volumes/garage_data"
+      # The SPA build one-shots below run as `node` (1000) and copy their dist/ in here.
+      - "static_assets:/volumes/static_assets"
 
   # Idempotent one-shot: applies the single-node layout, imports the S3 key from .env, creates the
   # bucket and grants the key. Safe to re-run (every `docker compose up` does).
@@ -233,6 +260,10 @@ services:
       context: .
       dockerfile: apps/control-panel/Dockerfile
     command: ["sh", "-c", "mkdir -p /output/control-panel && cp -r /app/apps/control-panel/dist/. /output/control-panel/"]
+    # Runs as `node`; volume-owner makes the volume writable for it first.
+    depends_on:
+      volume-owner:
+        condition: service_completed_successfully
     volumes:
       - "static_assets:/output"
     restart: "no"
@@ -242,6 +273,10 @@ services:
       context: .
       dockerfile: apps/player/Dockerfile
     command: ["sh", "-c", "mkdir -p /output/player && cp -r /app/apps/player/dist/. /output/player/"]
+    # Runs as `node`; volume-owner makes the volume writable for it first.
+    depends_on:
+      volume-owner:
+        condition: service_completed_successfully
     volumes:
       - "static_assets:/output"
     restart: "no"

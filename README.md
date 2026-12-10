@@ -1262,10 +1262,24 @@ they should. Added in 0.8.0 after a security review of the code; each item is co
 against the local development stack, not against a production install. To report a vulnerability, see
 [`SECURITY.md`](SECURITY.md).
 
-Since 0.8.4 the published `api`, `nats` and `garage-init` images run as an unprivileged user (like `icecast`). The
-`encoder`, `webserver` and `garage` images still run as root inside their containers: each writes a named volume
-that existing installs created root-owned (HLS segments, Caddy's certificates, the library), so switching the user
-needs a volume migration and is not done yet.
+**No service runs as root** (since 0.8.5; brief `docs/briefs/v0.8.5-non-root-containers.md`). `api`, `nats`,
+`icecast` and `garage-init` have an unprivileged user in their image. `encoder`, `webserver` (Caddy) and `garage` run
+as uid/gid **1000:1000**; they write named volumes that installs older than 0.8.5 created root-owned (HLS segments,
+Caddy's certificates and config, the library), so those volumes are handed over first:
+
+- `encoder` and `webserver` still *start* as root: their entrypoint gives the volumes to 1000:1000
+  (`/usr/local/bin/volume-owner`, from `infra/docker/common/volume-owner.sh`: ownership only, nothing is rewritten,
+  a second run finds nothing to do) and then drops to that user for good. This works with any compose file. If a
+  volume cannot be handed over (a read-only mount, a volume driver that refuses `chown`), the service logs a
+  `WARNING` and keeps running as root, as it did before.
+- `garage` is the upstream image without a shell, so the compose files do it: the one-shot `volume-owner` service
+  (the only thing that runs as root, without a network) hands `garage_meta` and `garage_data` over, and `garage` has
+  `user: "1000:1000"`. With a compose file older than 0.8.5, Garage keeps running as root until you take the new
+  file (re-run `install.sh`, or copy `deploy/docker-compose.yml`).
+- 1000:1000 is stored in the volumes and will not change. If you replaced a named volume with a host bind mount,
+  that host directory is given to uid 1000 too.
+- 0.9.0 will put a `USER` line into these images and drop the root start. Go through 0.8.5 (or take the 0.9.0
+  compose file) first.
 
 - **Uploaded and fetched media is never trusted for its type** (`apps/api/src/lib/safeMedia.ts`). Cover art, the
   station logo and podcast images are served from the station's own origin, so a file served as `text/html` or
@@ -2670,6 +2684,15 @@ switching in hls.js and Safari on a slow connection. LL-HLS and the Icecast push
 **Stubbed:** nothing, as of this pass — see the **Live Mic** and **Voice Track** entries above.
 
 ## Troubleshooting
+
+**A log says `WARNING: could not hand ... over to 1000:1000; ... keeps running as root`, or "permission denied" on a
+volume after an upgrade to 0.8.5 or later.** Since 0.8.5 the services run as uid/gid 1000:1000 and take over the
+volumes older versions wrote as root (README "Security"). The warning means `chown` was refused: a read-only
+mount, a network filesystem that squashes root, or a container started without the `CHOWN` capability. The
+service still works, as root. To finish the hand-over, fix the cause and restart the service, or do it once by hand,
+for example `docker run --rm -v <project>_hls_output:/v alpine chown -R 1000:1000 /v`. Garage failing with
+"Cannot open LMDB database: Permission denied" means it runs as 1000 while its volumes are still root-owned: the
+`volume-owner` one-shot of the compose file did not run (`docker compose logs volume-owner`).
 
 **Everyone was logged out after upgrading to 0.4.0.** Expected, once: tokens now carry a session version (`sv`)
 and older ones are refused. Log in again.

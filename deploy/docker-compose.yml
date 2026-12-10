@@ -108,6 +108,12 @@ services:
     environment:
       GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?set GARAGE_RPC_SECRET}
       GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:?set GARAGE_ADMIN_TOKEN}
+    # Unprivileged since 0.8.5. The upstream image has no shell and no users, so the numeric id is set here
+    # and the volumes are prepared by `volume-owner` below.
+    user: "1000:1000"
+    depends_on:
+      volume-owner:
+        condition: service_completed_successfully
     volumes:
       - "garage_meta:/var/lib/garage/meta"
       - "garage_data:/var/lib/garage/data"
@@ -118,6 +124,21 @@ services:
       timeout: 5s
       retries: 12
       start_period: 5s
+
+  # One-shot, the only thing here that runs as root: hands the Garage volumes (root-owned when an image
+  # older than 0.8.5 created them, or when they are new) to 1000:1000, the id every service runs as.
+  # Ownership only, nothing is rewritten; a second run finds nothing to do. Garage waits for it. It runs
+  # the script baked into the webserver image (the Garage image has no shell). No network. On the first
+  # start after an upgrade a large library takes a while; `docker compose logs volume-owner` shows it.
+  volume-owner:
+    image: ${IMAGE_REGISTRY:-ghcr.io/spectado/pure-online-radio}/webserver:${IMAGE_TAG:-latest}
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    entrypoint: ["/usr/local/bin/volume-owner", "1000:1000", "/volumes/garage_meta", "/volumes/garage_data"]
+    volumes:
+      - "garage_meta:/volumes/garage_meta"
+      - "garage_data:/volumes/garage_data"
 
   # Idempotent one-shot: single-node layout, S3 key import, bucket + grant. Runs on every start.
   garage-init:
