@@ -1,3 +1,5 @@
+import { stat } from "node:fs/promises";
+import { dirname } from "node:path";
 import { prisma } from "@spectado/database";
 import {
   HEARTBEAT_STALE_MS,
@@ -32,7 +34,7 @@ import { LogFileTailer } from "./logTailer.js";
  * row). Single api instance.
  */
 
-/** Where Caddy writes the playlist log (Caddyfile `log hls_listeners`); the `listener_log` volume in both compose
+/** Where Caddy writes the playlist log (Caddyfile `log hls_listeners`); the `listener_log_v2` volume in both compose
  * files is mounted at this directory on the webserver (read-write) and the api (read-only). */
 export const LISTENER_LOG_FILE = "/var/log/listeners/playlists.log";
 /** How often the log file is polled for new lines. Well inside the 10 s reading and the 60 s window. */
@@ -45,6 +47,13 @@ let counting = new ListenerCounting({ hls: tracker, icecast: icecastSource });
 let lastRunning: RunningOutputs = { hls: true, icecast: false };
 let unsubscribeIcecast: (() => void) | null = null;
 let tailer: LogFileTailer | null = null;
+/**
+ * True when the webserver cannot be writing the playlist log: its directory belongs to another uid than the one
+ * this stack runs as (a compose file older than 0.9.0 mounts that tmpfs root-owned, and since 0.9.0 nothing runs
+ * as root to hand it over; the webserver then keeps serving without the shared log). HLS listeners are unknown
+ * then, not zero: no live count for the history, and no minute rows while HLS runs.
+ */
+let hlsLogUnusable = false;
 let pollTimer: NodeJS.Timeout | null = null;
 let lastPollError: string | null = null;
 let alignTimer: NodeJS.Timeout | null = null;
@@ -82,7 +91,7 @@ function runningNow(now: number): RunningOutputs {
  */
 function availableCount(now: number): number | null {
   const running = runningNow(now);
-  if (running.hls && !tailer?.isFollowing()) return null;
+  if (running.hls && (hlsLogUnusable || !tailer?.isFollowing())) return null;
   if (running.icecast && !icecastSource.isAvailable(now)) return null;
   return (running.hls ? tracker.activeCount(now) : 0) + (running.icecast ? icecastSource.activeCount(now) : 0);
 }
@@ -133,6 +142,8 @@ export async function listenerTick(now: number = Date.now(), running?: RunningOu
       logger.warn({ err }, "[listeners] failed to publish the listener count");
     }
   }
+  // A minute in which HLS ran but could not be counted is left out of the reports, not written as an undercount.
+  if (hlsLogUnusable && active.hls) return;
   try {
     await persistSamples(reading.finished);
   } catch (err) {
@@ -148,9 +159,18 @@ export async function listenerTick(now: number = Date.now(), running?: RunningOu
 export async function startListenerCollector(
   path: string = LISTENER_LOG_FILE,
   pollMs: number = LISTENER_LOG_POLL_MS,
+  ownUid: number | undefined = process.getuid?.(),
 ): Promise<void> {
   if (running) return;
   running = true;
+  hlsLogUnusable = await logDirectoryIsForeign(path, ownUid);
+  if (hlsLogUnusable) {
+    logger.warn(
+      { path },
+      "[listeners] the playlist log directory does not belong to this stack's user: HLS listeners are NOT counted. " +
+        "The compose file is older than 0.9.0; take the current deploy/docker-compose.yml",
+    );
+  }
   const own = new LogFileTailer({ path, onLine: (line) => ingestLines(line) });
   tailer = own;
   unsubscribeIcecast = onIcecastPoll((poll, at) => ingestIcecastPoll(poll, at));
@@ -201,8 +221,20 @@ export async function startListenerCollector(
   if (running && tailer === own) schedule();
 }
 
+/** Whether the log's directory belongs to another uid than ours. Root (the dev stack's api) and a platform without
+ * uids never say so; neither does a directory that is not there yet. */
+async function logDirectoryIsForeign(path: string, ownUid: number | undefined): Promise<boolean> {
+  if (ownUid === undefined || ownUid === 0) return false;
+  try {
+    return (await stat(dirname(path))).uid !== ownUid;
+  } catch {
+    return false;
+  }
+}
+
 export function stopListenerCollector(): void {
   running = false;
+  hlsLogUnusable = false;
   if (alignTimer) clearTimeout(alignTimer);
   if (intervalTimer) clearInterval(intervalTimer);
   if (pollTimer) clearTimeout(pollTimer);

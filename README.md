@@ -1269,24 +1269,29 @@ they should. Added in 0.8.0 after a security review of the code; each item is co
 against the local development stack, not against a production install. To report a vulnerability, see
 [`SECURITY.md`](SECURITY.md).
 
-**No service runs as root** (since 0.8.5; brief `docs/briefs/v0.8.5-non-root-containers.md`). `api`, `nats`,
-`icecast` and `garage-init` have an unprivileged user in their image. `encoder`, `webserver` (Caddy) and `garage` run
-as uid/gid **1000:1000**; they write named volumes that installs older than 0.8.5 created root-owned (HLS segments,
-Caddy's certificates and config, the library), so those volumes are handed over first:
+**No service runs as root, and no image starts as root** (since 0.9.0; briefs
+`docs/briefs/v0.8.5-non-root-containers.md` and `v0.9.0-non-root-step2.md`). Every image has a `USER`: `api`, `nats`,
+`icecast` and `garage-init` their own unprivileged one, `encoder`, `webserver` (Caddy) and `garage` uid/gid
+**1000:1000**. Those three write named volumes (HLS segments, Caddy's certificates and config, the library), and
+Docker creates a volume root-owned, as did every image older than 0.8.5, so the compose files prepare them:
 
-- `encoder` and `webserver` still *start* as root: their entrypoint gives the volumes to 1000:1000
-  (`/usr/local/bin/volume-owner`, from `infra/docker/common/volume-owner.sh`: ownership only, nothing is rewritten,
-  a second run finds nothing to do) and then drops to that user for good. This works with any compose file. If a
-  volume cannot be handed over (a read-only mount, a volume driver that refuses `chown`), the service logs a
-  `WARNING` and keeps running as root, as it did before.
-- `garage` is the upstream image without a shell, so the compose files do it: the one-shot `volume-owner` service
-  (the only thing that runs as root, without a network) hands `garage_meta` and `garage_data` over, and `garage` has
-  `user: "1000:1000"`. With a compose file older than 0.8.5, Garage keeps running as root until you take the new
-  file (re-run `install.sh`, or copy `deploy/docker-compose.yml`).
+- The one-shot **`volume-owner`** service is the only thing that runs as root (`user: "0:0"`, no network). On every
+  `up` it hands `garage_meta`, `garage_data`, `hls_output`, `caddy_data` and `caddy_config` to 1000:1000
+  (`/usr/local/bin/volume-owner` in the webserver image, from `infra/docker/common/volume-owner.sh`: ownership only,
+  nothing is rewritten, a second run finds nothing to do) and exits; `garage`, `encoder` and `webserver` wait for it.
+  If a volume cannot be handed over (a read-only mount, a network filesystem that squashes root), it fails with the
+  reason and those services do not start.
+- The listener log is a tmpfs, so it gets its owner from its mount options (`uid=1000,gid=1000`); the volume is
+  called `listener_log_v2` because Compose never changes the options of an existing volume.
+- **This needs the compose file of 0.9.0 or later.** The images no longer repair anything themselves. With an older
+  file: `garage` fails with "Permission denied" if its volumes are still root-owned (any install that never took
+  the 0.8.5 compose file), and the api then cannot start; `encoder` and `webserver` stop with a message that says
+  what to do if their volumes are root-owned; and the web server runs **without HLS listener counting** when only
+  the listener log is root-owned (the compose files of 0.8.5 and 0.8.6), saying so in its log. Taking the new file
+  and `docker compose up -d` fixes each of these; see Troubleshooting.
 - 1000:1000 is stored in the volumes and will not change. If you replaced a named volume with a host bind mount,
-  that host directory is given to uid 1000 too.
-- 0.9.0 will put a `USER` line into these images and drop the root start. Go through 0.8.5 (or take the 0.9.0
-  compose file) first.
+  that host directory is given to uid 1000 too. `docker compose exec encoder|webserver|garage` is unprivileged; use
+  `exec -u 0` for a root shell.
 
 - **Uploaded and fetched media is never trusted for its type** (`apps/api/src/lib/safeMedia.ts`). Cover art, the
   station logo and podcast images are served from the station's own origin, so a file served as `text/html` or
@@ -1429,8 +1434,8 @@ data per minute and per played item. Design and rejected alternatives:
   runs also while Icecast is off (6 small requests a minute), so switching Icecast on has a reading at once.
 - **Transport: a shared log file.** Caddy logs `.m3u8` requests (`log_name hls_listeners` in the `@m3u8` block) to a
   named logger that appends one JSON line per request to `/var/log/listeners/playlists.log`, a rolling file
-  (≤ 1 MiB, one rolled backup, rolled at least every 10 min, response headers dropped) on the **`listener_log`
-  volume**: tmpfs (memory only, 16 MiB cap, never written to disk), mounted read-write on the webserver and read-only
+  (≤ 1 MiB, one rolled backup, rolled at least every 10 min, response headers dropped) on the **`listener_log_v2`
+  volume** (`listener_log` before 0.9.0): tmpfs, owned by uid 1000 (memory only, 16 MiB cap, never written to disk), mounted read-write on the webserver and read-only
   on the api. The write is a local append, so a stopped, restarting, slow or recreated api never delays or fails a
   playlist response (measured with the api stopped: playlists 200 in ~2 ms), and there is no address for Caddy to
   resolve, so an api recreated onto a new IP keeps counting with no webserver restart. A network log writer was
@@ -1474,8 +1479,8 @@ data per minute and per played item. Design and rejected alternatives:
   (`scheduler/listenerSampleRetention.ts`).
 - **History.** When the encoder claims the next item, the current summed count is stored in
   `PlaybackHistoryEntry.listenersAtStart` — null while a running output's source is unavailable (a partial sum would
-  undercount): for HLS when the collector isn't following the log file (the `listener_log` volume isn't mounted or the
-  webserver hasn't written it yet), for Icecast when the last `/admin/stats` poll failed or is stale. With no output
+  undercount): for HLS when the collector isn't following the log file (the `listener_log_v2` volume isn't mounted, the
+  webserver hasn't written it yet, or a compose file older than 0.9.0 mounted it root-owned), for Icecast when the last `/admin/stats` poll failed or is stale. With no output
   running it is 0.
 - **Known limits.**
   - **HLS and Icecast numbers are not the same measure, and the sum is an approximation.** HLS counts a player for
@@ -2194,7 +2199,7 @@ switching in hls.js and Safari on a slow connection. LL-HLS and the Icecast push
   `Intl.DateTimeFormat` must accept it); an unknown name answers 400. The airplay report computes month
   boundaries in this zone.
 - **Listener counting (0.5.0)** — Caddy's `.m3u8` access log written to a rolling file on the shared tmpfs
-  `listener_log` volume and tailed by the api's collector, salted-hash client
+  `listener_log_v2` volume and tailed by the api's collector, salted-hash client
   keys (no IPs/User-Agents stored), the live count on `GET /status/listeners` and `radio.control.listeners` every
   10 s, the TopBar headphone chip, per-minute `ListenerSample` rows (distinct + peak, pruned after 25 months) and
   `PlaybackHistoryEntry.listenersAtStart` — see [Listener counting](#listener-counting). Verified by tests
@@ -2692,14 +2697,25 @@ switching in hls.js and Safari on a slow connection. LL-HLS and the Icecast push
 
 ## Troubleshooting
 
-**A log says `WARNING: could not hand ... over to 1000:1000; ... keeps running as root`, or "permission denied" on a
-volume after an upgrade to 0.8.5 or later.** Since 0.8.5 the services run as uid/gid 1000:1000 and take over the
-volumes older versions wrote as root (README "Security"). The warning means `chown` was refused: a read-only
-mount, a network filesystem that squashes root, or a container started without the `CHOWN` capability. The
-service still works, as root. To finish the hand-over, fix the cause and restart the service, or do it once by hand,
-for example `docker run --rm -v <project>_hls_output:/v alpine chown -R 1000:1000 /v`. Garage failing with
-"Cannot open LMDB database: Permission denied" means it runs as 1000 while its volumes are still root-owned: the
-`volume-owner` one-shot of the compose file did not run (`docker compose logs volume-owner`).
+**After an upgrade to 0.9.0 or later the stack does not come up: `garage` is unhealthy and its log says "Cannot
+open LMDB database: Permission denied".** The compose file is older than 0.8.5. Since 0.9.0 Garage runs as uid 1000
+and its volumes are still root-owned; the `volume-owner` service that hands them over is in the newer compose file.
+Take it (re-run `install.sh`, or copy `deploy/docker-compose.yml` over yours; `.env` stays) and run
+`docker compose up -d`. Nothing was changed in the volumes; no manual `chown` is needed.
+
+**The web server logs `WARNING: HLS listeners are NOT counted` (and the api `the playlist log directory does not
+belong to this stack's user`).** The compose file is from 0.8.5 or 0.8.6: it mounts the listener log tmpfs
+root-owned, and since 0.9.0 nothing runs as root to hand it over. Everything else works; HLS listeners read 0 live,
+`listenersAtStart` is empty and no per-minute samples are stored while HLS is on air (Icecast listeners are not
+recorded for those minutes either, a partial figure would undercount). Take the current compose file and run
+`docker compose up -d`; the old `listener_log` volume is then an empty leftover (`docker volume rm`).
+
+**`volume-owner` exits with `could not hand ... over to 1000:1000`, or the encoder or web server stops with `ERROR:
+... cannot write to ...`.** A volume could not be given to uid 1000: a read-only mount, a network filesystem that
+squashes root, or (for the `ERROR`) a compose file without the `volume-owner` service. The message names the
+directory and its owner. Fix the mount, or hand the directory over once on the host or with
+`docker run --rm -u 0 -v <project>_<volume>:/v alpine chown -R 1000:1000 /v`, then `docker compose up -d`. Unlike
+0.8.5 to 0.8.6, a service no longer falls back to running as root.
 
 **Everyone was logged out after upgrading to 0.4.0.** Expected, once: tokens now carry a session version (`sv`)
 and older ones are refused. Log in again.
@@ -3170,7 +3186,7 @@ panel's own Stream monitor, which count too; any client counts for 60 s after it
 
 **The listener count stays at 0 although the stream plays.** Check that the api logged `[listeners] following
 Caddy's playlist log` (it logs `playlist log not found yet` while the file is missing, and `listenersAtStart` stays
-null meanwhile), that both the webserver and the api mount the `listener_log` volume at `/var/log/listeners`
+null meanwhile), that both the webserver and the api mount the `listener_log_v2` volume at `/var/log/listeners`
 (`docker compose exec api ls -l /var/log/listeners` shows `playlists.log` growing while someone listens), and that
 the `log hls_listeners` block in the Caddyfile still comes **before** the plain stdout `log` — Caddy makes the last
 `log` block the default logger. Playlist requests not showing in `docker compose logs webserver` is expected: they go

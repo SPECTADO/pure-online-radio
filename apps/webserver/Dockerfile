@@ -14,10 +14,9 @@
 
 FROM caddy:2.11.9-alpine AS base
 
-# su-exec: the entrypoint drops from root to `caddy` (see below). The uid/gid is fixed at 1000:1000 (the
-# same id every service of this stack runs as): it ends up in the caddy_data/caddy_config volumes and
-# must not change with a base image update.
-RUN apk add --no-cache gettext su-exec \
+# The uid/gid of `caddy` is fixed at 1000:1000 (the same id every service of this stack runs as): it ends
+# up in the caddy_data/caddy_config volumes and must not change with a base image update.
+RUN apk add --no-cache gettext \
     && addgroup -g 1000 caddy \
     && adduser -u 1000 -G caddy -D -H -h /config caddy
 
@@ -25,13 +24,15 @@ COPY apps/webserver/env-config.js.template /etc/caddy/templates/env-config.js.te
 COPY apps/webserver/Caddyfile /etc/caddy/Caddyfile
 COPY apps/webserver/docker-entrypoint.sh /docker-entrypoint.sh
 COPY infra/docker/common/volume-owner.sh /usr/local/bin/volume-owner
-# No USER yet (docs/briefs/v0.8.5-non-root-containers.md, step 1): the entrypoint starts as root, hands
-# Caddy's volumes (root-owned on installs older than 0.8.5) to `caddy` and drops to it. The directories
-# are created here owned by `caddy`, so NEW volumes start right. The compose files' `volume-owner`
-# one-shot runs this image's /usr/local/bin/volume-owner as root for the Garage volumes.
+# Everything Caddy writes is created here owned by `caddy`; the image never runs as root
+# (docs/briefs/v0.9.0-non-root-step2.md). Ports 80/443 need no root in a container. Volumes are handed
+# to 1000:1000 by the compose files' `volume-owner` one-shot, which runs this image's
+# /usr/local/bin/volume-owner with `user: "0:0"`: the only root process of the stack.
 RUN chmod +x /docker-entrypoint.sh /usr/local/bin/volume-owner \
     && mkdir -p /etc/caddy/generated /data /config /var/log/listeners \
     && chown -R caddy:caddy /etc/caddy/generated /data /config /var/log/listeners
+
+USER caddy
 
 ENTRYPOINT ["/docker-entrypoint.sh"]
 

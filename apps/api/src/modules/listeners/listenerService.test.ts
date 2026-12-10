@@ -193,6 +193,45 @@ describe("listener service", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("a log directory owned by another uid means HLS listeners are unknown: no listenersAtStart, no minute row", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "listeners-"));
+    try {
+      const file = join(dir, "playlists.log");
+      // A stale file from before the upgrade: the tailer would follow it and read a false zero.
+      await writeFile(file, `${logLine("9.9.9.9", "Old")}\n`);
+      const anotherUid = (process.getuid?.() ?? 1000) + 1;
+      await service.startListenerCollector(file, 20, anotherUid);
+      expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBeNull();
+      await service.listenerTick(MINUTE + 10_000);
+      await service.listenerTick(MINUTE + 61_000);
+      expect(db.upserts).toHaveLength(0);
+
+      // Icecast alone is still counted and written while HLS is off.
+      running.hls = false;
+      running.icecast = true;
+      emitIcecastPoll(icecastOk(1, 2), MINUTE + 65_000);
+      await service.listenerTick(MINUTE + 70_000);
+      await service.listenerTick(MINUTE + 121_000);
+      expect(db.upserts.length).toBeGreaterThan(0);
+    } finally {
+      service.stopListenerCollector();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("root (the dev stack's api) never treats the log directory as foreign", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "listeners-"));
+    try {
+      const file = join(dir, "playlists.log");
+      await writeFile(file, "");
+      await service.startListenerCollector(file, 20, 0);
+      expect(historySnapshot({ song: null, podcastEpisode: null }, "T").listenersAtStart).toBe(0);
+    } finally {
+      service.stopListenerCollector();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("listener service with Icecast", () => {

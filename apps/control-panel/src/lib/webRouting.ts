@@ -78,7 +78,7 @@ export const ROUTING_TARGETS: readonly RoutingTarget[] = [
     label: "HLS stream files",
     detail: "/var/www/hls (hls_output volume, written by the encoder)",
     healthKey: "encoder",
-    remark: ".m3u8 hits are logged to the listener_log volume, which the api tails to count HLS listeners",
+    remark: ".m3u8 hits are logged to the listener_log_v2 volume, which the api tails to count HLS listeners",
   },
   {
     key: "icecast",

@@ -50,7 +50,7 @@ http://127.0.0.1:9991 {
 	# Listener counting (README "Listener counting", ADR-0020): every .m3u8
 	# request is logged to this named logger instead (`log_name` in the
 	# @m3u8 block below), one JSON line per request, into a small rolling file
-	# on the `listener_log` volume (tmpfs, shared read-only with the api, whose
+	# on the `listener_log_v2` volume (tmpfs, shared read-only with the api, whose
 	# collector tails it). A local file on purpose, not a network writer:
 	# - the write is a plain append to memory, so a stopped, restarting, slow
 	#   or recreated api can never block or fail a playlist response. A TCP
@@ -64,8 +64,11 @@ http://127.0.0.1:9991 {
 	# Bounded: at most this file plus one rolled backup (each <= 1 MiB and
 	# rolled at least every 10 min while requests arrive), so raw client
 	# IPs/User-Agents stay in that tmpfs for minutes, not days. Response headers are dropped to keep lines
-	# small. The path is fixed and must match the api's LISTENER_LOG_FILE
-	# (apps/api/src/modules/listeners/listenerService.ts).
+	# small. The path must match the api's LISTENER_LOG_FILE
+	# (apps/api/src/modules/listeners/listenerService.ts). The entrypoint sets
+	# the variable below: to that path, or, when a compose file older than
+	# 0.9.0 mounted the volume root-owned, to a private tmpfs path the api
+	# does not see (HLS listeners are then reported as not available).
 	#
 	# Order matters: this block must come BEFORE the plain stdout `log`
 	# below. Verified directly against this Caddy version (`caddy adapt`):
@@ -73,7 +76,7 @@ http://127.0.0.1:9991 {
 	# default_logger_name, so with this block last every request (segments,
 	# API, SPA) went to this logger and the stdout access log went silent.
 	log hls_listeners {
-		output file /var/log/listeners/playlists.log {
+		output file {$LISTENER_LOG_FILE:/var/log/listeners/playlists.log} {
 			mode 0644
 			roll_size 1MiB
 			roll_keep 1
