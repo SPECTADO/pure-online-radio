@@ -46,9 +46,13 @@ describe("upload limits", () => {
     expect(res.body.error).toMatch(/too many fields/i);
   });
 
-  it("refuses an oversized text field", async () => {
+  it("keeps busboy's 1 MB cap per text field", async () => {
+    const ok = new FormData();
+    ok.append("description", "x".repeat(512 * 1024));
+    expect((await post(songUpload, ok)).status).toBe(200);
+
     const form = new FormData();
-    form.append("title", "x".repeat(256 * 1024 + 1));
+    form.append("title", "x".repeat(1024 * 1024 + 1));
     const res = await post(songUpload, form);
     expect(res.status).toBe(400);
     expect(res.body.error).toMatch(/field value too long/i);

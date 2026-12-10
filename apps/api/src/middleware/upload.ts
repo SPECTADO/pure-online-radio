@@ -11,7 +11,9 @@ const MAX_LOGO_BYTES = 5 * 1024 * 1024; // 5MB -- a station logo; kept below 8 M
 // and memoryStorage keeps every field in req.body, so without these one request could buffer an
 // unbounded amount of text regardless of `fileSize`. The panel sends at most ~15 fields (arrays go
 // as one JSON string); 100 leaves room for API clients that repeat a field name per value.
-const FIELD_LIMITS = { fields: 100, fieldSize: 256 * 1024, parts: 102 };
+// `fieldSize` stays at busboy's 1 MB default on purpose: the panel resends stored text (e.g. the
+// station description) on every save, so a lower cap would lock out data that was accepted before.
+const FIELD_LIMITS = { fields: 100, parts: 102 };
 
 function fileFilter(
   _req: unknown,

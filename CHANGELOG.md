@@ -19,8 +19,8 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ### Security
 
-- **Upload requests are bounded beyond the file size.** Every multipart route now accepts at most 100 text fields of
-  up to 256 KB each, and only the expected number of files. Before, busboy's defaults left the number of fields
+- **Upload requests are bounded beyond the file size.** Every multipart route now accepts at most 100 text fields
+  (each still up to busboy's 1 MB) and only the expected number of files. Before, busboy's defaults left the number of fields
   unbounded, and the api held every field in memory. The panel sends about 15 fields, so its forms are unaffected; an
   API client that repeats a field name more than 100 times now gets a 400 `Too many fields`.
 - **The api and encoder images install with `--frozen-lockfile`.** A `package.json` out of step with
