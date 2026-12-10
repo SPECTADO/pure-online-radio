@@ -92,7 +92,7 @@ export function summaryCsv(rows: readonly AirplaySummaryRowDTO[]): string {
       textCell(r.mediaKind),
       numberCell(r.plays),
       durationCell(r.totalDurationMs),
-      numberCell(r.listenersAtStartSum),
+      numberCell(r.listenersSum),
       numberCell(r.avgListenersPerPlay),
       numberCell(r.peakListeners),
     ]),

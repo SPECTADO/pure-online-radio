@@ -1533,10 +1533,13 @@ Admin and Station manager templates) on the page and on all three api routes. De
   per-output columns are the same mean of each output's share (they add up to the average); all are empty when no
   sample covers the play (the api wasn't running).
 - **Summary view** — one row per song (media item), or per title + artist once the song was deleted: the rights
-  columns, Kind, Plays, Total duration, Listeners at start (sum), Avg listeners per play (over plays with a known
-  count) and Peak listeners. Most-played first.
-- **Totals** above the table: plays, distinct songs (items), total duration, average listeners at start and
-  listener-hours (Σ avg listeners × played hours). The table shows the first 500 rows; the CSV has all of them.
+  columns, Kind, Plays, Total duration, Listeners (sum), Avg listeners per play (over plays with a known
+  count) and Peak listeners. Most-played first. A play's listener count here is the **highest count seen while it
+  was on air** (since 0.9.0): its Peak listeners, or its Listeners at start when that is higher or no sample covers
+  the play. Until 0.9.0 it was the count at the start alone, which said little about a podcast episode or a relay.
+  The peak has minute resolution, so a play also sees the minute it started and the minute it ended in.
+- **Totals** above the table: plays, distinct songs (items), total duration, average listeners per play (the same
+  per-play count) and listener-hours (Σ avg listeners × played hours). The table shows the first 500 rows; the CSV has all of them.
 - **CSV** ("Download CSV", `GET /api/reports/airplay.csv?month=YYYY-MM&kinds=SONG,JINGLE&view=plays|summary`,
   file `airplay-YYYY-MM-plays.csv` / `airplay-YYYY-MM-summary.csv`) is shaped for Excel with a Czech locale: UTF-8
   with a BOM, `;` separator, CRLF, RFC 4180 quoting, the same English headers as the table, **decimal comma**

@@ -62,6 +62,13 @@ of a long-running production install.
   on air, instead of a false zero.
 - The encoder and the web server check their volumes at start and, when one is not writable, stop with a message
   that names the directory, its owner and the fix.
+- **Reports: a play is counted by its highest listener count, not by the count at its start.** The summary view's
+  sum and average per play, and the average in the totals, now take for every play the highest count seen while it
+  was on air (the highest minute peak, or the reading at the start when that is higher or no sample covers the
+  play). The count at the start said little about a podcast episode or a relay. Reports of past months change with
+  it, since they are computed from the stored samples. In the summary CSV the column `Listeners at start (sum)` is
+  now `Listeners (sum)`; the plays view and its CSV are unchanged. In `GET /reports/airplay`,
+  `listenersAtStartSum` is now `listenersSum` and `totals.avgListenersAtStart` is `totals.avgListenersPerPlay`.
 
 ## [0.8.6] - 2026-12-10
 

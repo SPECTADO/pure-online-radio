@@ -3,6 +3,7 @@ import {
   buildListenerHours,
   buildPlayRows,
   buildSummaryRows,
+  playListeners,
   buildTotals,
   prepareSamples,
   windowStats,
@@ -188,8 +189,9 @@ describe("summary view", () => {
     const one = summary[0]!;
     expect(one).toMatchObject({
       totalDurationMs: 540_000,
-      listenersAtStartSum: 30,
-      avgListenersPerPlay: 15,
+      // h1: 10 at start, no sample; h2: unknown; h3: 20 at start, 44 at its peak.
+      listenersSum: 54,
+      avgListenersPerPlay: 27,
       peakListeners: 44,
       publisher: "Now Pub",
       year: 1999,
@@ -198,11 +200,31 @@ describe("summary view", () => {
     expect(summary[1]).toMatchObject({ isrc: "OLD", peakListeners: null });
   });
 
+  it("a play counts the highest listener count known from the time it was on air", () => {
+    expect(playListeners({ listenersAtStart: 3, peakListeners: 40 })).toBe(40);
+    // The start reading can exceed the minute peaks (a sample was lost, or the minute is not written yet).
+    expect(playListeners({ listenersAtStart: 12, peakListeners: 5 })).toBe(12);
+    expect(playListeners({ listenersAtStart: null, peakListeners: 7 })).toBe(7);
+    expect(playListeners({ listenersAtStart: 9, peakListeners: null })).toBe(9);
+    expect(playListeners({ listenersAtStart: null, peakListeners: null })).toBeNull();
+  });
+
+  it("a long item is counted by its peak, not by the moment it started", () => {
+    const episode = entry({ id: "p1", startedAt: "2026-12-08T10:00:00Z", durationMs: 45 * 60_000, listenersAtStart: 2 });
+    const rows = buildPlayRows(
+      [episode],
+      [sample("2026-12-08T10:00:00Z", 2, 2), sample("2026-12-08T10:30:00Z", 25, 31), sample("2026-12-08T10:44:00Z", 9, 9)],
+      "UTC",
+    );
+    expect(buildSummaryRows([episode], rows)[0]).toMatchObject({ listenersSum: 31, avgListenersPerPlay: 31, peakListeners: 31 });
+    expect(buildTotals(rows, 1).avgListenersPerPlay).toBe(31);
+  });
+
   it("totals", () => {
     const totals = buildTotals(plays, summary.length);
     expect(totals).toMatchObject({ plays: 7, distinctItems: 4, totalDurationMs: 7 * 180_000 });
-    // listenersAtStart known for 6 plays: 10 + 20 + 4 × 10 = 70 -> 11.67.
-    expect(totals.avgListenersAtStart).toBe(11.67);
+    // A count is known for 6 plays: 10 + 44 (h3's peak) + 4 × 10 = 94 -> 15.67.
+    expect(totals.avgListenersPerPlay).toBe(15.67);
     // Only h3 overlaps a sample: 30 listeners × 0.05 h.
     expect(totals.listenerHours).toBe(1.5);
   });

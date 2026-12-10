@@ -103,8 +103,12 @@ export const AirplaySummaryRowSchema = z.object({
   ...RightsColumns,
   plays: z.number().int(),
   totalDurationMs: z.number().int(),
-  listenersAtStartSum: z.number().int(),
-  /** listenersAtStartSum / plays with a known listenersAtStart; null when none is known. */
+  /**
+   * Σ of each play's listener count: the highest count seen while it was on air (peakListeners, or
+   * listenersAtStart when that is higher or no minute sample covers the play). Plays with neither add nothing.
+   */
+  listenersSum: z.number().int(),
+  /** listenersSum / plays with a known listener count; null when none is known. */
   avgListenersPerPlay: z.number().nullable(),
   peakListeners: z.number().int().nullable(),
   itemDeleted: z.boolean(),
@@ -116,8 +120,8 @@ export const AirplayTotalsSchema = z.object({
   /** Distinct media items (summary groups) among the plays. */
   distinctItems: z.number().int(),
   totalDurationMs: z.number().int(),
-  /** Mean listenersAtStart over plays where it is known; null when none is. */
-  avgListenersAtStart: z.number().nullable(),
+  /** Mean of the plays' listener counts (see AirplaySummaryRowSchema.listenersSum); null when none is known. */
+  avgListenersPerPlay: z.number().nullable(),
   /** Σ avgListeners × played hours over plays with both known. */
   listenerHours: z.number(),
 });
@@ -199,7 +203,7 @@ export const AIRPLAY_SUMMARY_COLUMNS = [
   "Kind",
   "Plays",
   "Total duration",
-  "Listeners at start (sum)",
+  "Listeners (sum)",
   "Avg listeners per play",
   "Peak listeners",
 ] as const;
