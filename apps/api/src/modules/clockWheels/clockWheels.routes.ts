@@ -156,7 +156,7 @@ clockWheelsRoutes.post("/", allow("rules.manage"), async (req, res) => {
       // order is always derived from array position, same convention as
       // ScheduleRuleItem in schedule.routes.ts -- any client-submitted order is ignored.
       steps: {
-        create: steps.map(toStepCreate),
+        create: steps.map((step, index) => toStepCreate(step, index)),
       },
     },
     include: wheelInclude,
@@ -210,7 +210,7 @@ clockWheelsRoutes.patch("/:id", allow("rules.manage"), async (req, res) => {
           })),
         },
         steps: {
-          create: steps.map(toStepCreate),
+          create: steps.map((step, index) => toStepCreate(step, index)),
         },
       },
       include: wheelInclude,

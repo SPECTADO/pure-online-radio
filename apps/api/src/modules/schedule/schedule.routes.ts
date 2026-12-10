@@ -199,7 +199,7 @@ scheduleRoutes.post("/", allow("rules.manage"), async (req, res) => {
       ...triggerToPrismaData(trigger),
       createdById: req.user!.id,
       items: {
-        create: items.map(toRuleItemCreate),
+        create: items.map((item, index) => toRuleItemCreate(item, index)),
       },
     },
     include: ruleInclude,
@@ -234,7 +234,7 @@ scheduleRoutes.patch("/:id", allow("rules.manage"), async (req, res) => {
         ...triggerToPrismaData(trigger),
         ...triggerBookkeepingOnEdit(existing, trigger),
         items: {
-          create: items.map(toRuleItemCreate),
+          create: items.map((item, index) => toRuleItemCreate(item, index)),
         },
       },
       include: ruleInclude,
