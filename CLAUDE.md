@@ -92,6 +92,14 @@ hand"). Rules from it:
 - A live-mic session carries the issuing `sessionVersion`; `sweepLiveSessions` (`users/liveMicRevocation.ts`)
   re-checks every reported session every 15 s. Keep both when touching the live-mic start or the users module.
 
+v0.8.3 (SonarCloud findings; CHANGELOG) is released on the owner's instruction (2026-12-10; unit tests and production
+image builds only, so do not write "verified by hand"). Rules from it:
+- Every multer config in `middleware/upload.ts` carries `FIELD_LIMITS` (field and part counts) and a `files` limit;
+  keep busboy's 1 MB `fieldSize`, since the panel resends stored text on every save.
+- Every image installs with `pnpm install --frozen-lockfile`; do not go back to `--frozen-lockfile=false`.
+- Released Prisma migrations are never edited, even to silence a scanner; suppress the finding in SonarCloud instead.
+- A panel NATS handler must not be able to end the subscription loop (`dispatchMessages` in `lib/natsClient.ts`).
+
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)
 whenever the status of a feature changes.

@@ -7,6 +7,16 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-10
+
+Fixes from a SonarCloud scan: upload requests bounded beyond the file size, a panel realtime feed that froze for good
+on one failing handler, a quadratic regex on user input, lockfile-exact image installs, secrets kept out of the Docker
+build context, and an HTTPS-only installer download. Also the first release whose tag retags `main`'s images instead
+of rebuilding them. Covered by unit tests and production image builds; not tried on a production install.
+
+**Upgrading:** pull and recreate. No migration, no new secret, no new setting. A station logo over 5 MB is refused on
+the next upload (one already saved stays).
+
 ### Changed
 
 - **A release tag no longer rebuilds the images.** Pushing `vX.Y.Z` used to build every image a second time, so
@@ -700,7 +710,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.7.1...v0.8.0
