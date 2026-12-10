@@ -157,7 +157,10 @@ describe("safeFetch against DNS rebinding", () => {
     expect(await lookup({ all: true })).toBeInstanceOf(UnsafeUrlError);
     config.podcastAllowPrivateNetworks = true;
     expect(await lookup({ family: 4 })).toBe("127.0.0.1");
-    expect(await lookup({ all: true, family: 4 })).toEqual([{ address: "127.0.0.1", family: 4 }]);
+    // The resolver may list the same address more than once (GitHub's runners have two hosts entries for it).
+    const all = (await lookup({ all: true, family: 4 })) as { address: string; family: number }[];
+    expect(all.length).toBeGreaterThan(0);
+    for (const entry of all) expect(entry).toEqual({ address: "127.0.0.1", family: 4 });
   });
 });
 
