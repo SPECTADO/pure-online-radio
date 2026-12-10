@@ -7,6 +7,40 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-10
+
+No service runs as root any more. This is step 1 of two (`docs/briefs/v0.8.5-non-root-containers.md`): the volumes
+of existing installs are handed over to an unprivileged user on the first start; 0.9.0 will then put a `USER` line
+into the images. Tried locally on installs created from the published 0.8.4 images: an upgrade with the old and
+with the new compose file, a fresh install, HTTPS with a certificate from Caddy's internal CA (reused after the
+upgrade, and a new one issued), Low-Latency HLS, a start that cannot change ownership, and the development stack.
+**Not tried:** a real Let's Encrypt issuance or renewal behind a public domain, and an upgrade of a long-running
+production install.
+
+**Upgrading:** pull and recreate; nothing to do by hand. On the first start the `encoder` and `webserver`
+containers hand their volumes (`hls_output`, `caddy_data`, `caddy_config`) to uid/gid 1000:1000 and say so in their
+log. **Take the new compose file** (re-run `install.sh`, or copy `deploy/docker-compose.yml`) to move Garage off root
+as well: its one-shot `volume-owner` service hands the library volumes over (60 000 files took under a second
+here; a library on slow storage takes longer, `docker compose logs volume-owner` shows it). With the old compose
+file Garage simply stays as it was. Only ownership changes, no file is rewritten, but a backup of the `garage_*`
+volumes before an upgrade is never wrong. If you mounted a host directory in place of a named volume, that
+directory is given to uid 1000. No migration, no new secret, no new setting.
+
+### Security
+
+- **The `encoder` and `webserver` (Caddy) processes run as 1000:1000.** Their containers start as root, hand over
+  the volumes that older versions wrote as root, and drop to the unprivileged user before the service starts. If a
+  volume cannot be handed over they log a `WARNING` and keep running as root, as before.
+- **Garage runs as 1000:1000** with the new compose files (`user:` on the service, volumes prepared by the new
+  one-shot `volume-owner` service, which runs the script from the webserver image as root without a network).
+- The `control-panel` and `player` build one-shots (development and from-source installs) run as `node`.
+- With a local hostname (`SITE_ADDRESS=localhost`) Caddy now logs that it could not install its local CA's root
+  certificate into the container's trust store. It never mattered there, and HTTPS works as before.
+
+### Changed
+
+- `docker-compose.yml`: the `volume-owner` one-shot also prepares `static_assets` for the build one-shots.
+
 ## [0.8.4] - 2026-12-10
 
 More from the SonarCloud scan: three images stop running as root, and the remaining small findings are fixed. Also a
@@ -736,7 +770,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.4...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.5...HEAD
+[0.8.5]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.1...v0.8.2

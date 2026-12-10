@@ -104,9 +104,22 @@ v0.8.4 (the rest of the SonarCloud findings; CHANGELOG) is released on the owner
 tests, production image builds and a start of each changed image only, so do not write "verified by hand"). Rules:
 - The `api` (runner stage), `nats` and `garage-init` images run as a non-root `USER`; keep it, and after a change to
   `infra/docker/nats/` check the entrypoint can still write `/etc/nats/nats-server.conf`. The `encoder`, `webserver`
-  and `garage` images stay root until their root-owned volumes (`hls_output`, `caddy_data`/`caddy_config`/
-  `listener_log`, `garage_meta`/`garage_data`) get a migration; a bare `USER` line there breaks upgrades.
+  and `garage` images have no `USER` line yet (see v0.8.5 below): a bare one breaks upgrades of root-owned
+  volumes (`hls_output`, `caddy_data`/`caddy_config`/`listener_log`, `garage_meta`/`garage_data`).
 - `.sonarcloud.properties` (automatic analysis, read from `main`) excludes the Prisma migrations.
+
+v0.8.5 (no service runs as root, step 1 of 2; `docs/briefs/v0.8.5-non-root-containers.md`, ADR-0038) is released on
+the owner's instruction (2026-12-10; local upgrade tests from the published 0.8.4 images, no real Let's Encrypt and
+no production install, so do not write "verified by hand"). Rules:
+- Every service runs as **1000:1000** (or its image's own unprivileged user); that id is stored in volumes and
+  must never change. `encoder` and `webserver` start as root only to run `/usr/local/bin/volume-owner`
+  (`infra/docker/common/volume-owner.sh`) and then drop (`setpriv` / `su-exec`); keep the fail-open (warning, stay
+  root) until 0.9.0. A new path one of them writes must be added to its entrypoint's hand-over list.
+- `garage` gets `user: "1000:1000"` in both compose files and waits for the `volume-owner` one-shot; a new volume
+  written by a non-root service must be added to that one-shot. Do not rely on Docker copying a mount point's
+  owner into a new volume: it depends on which container is created first (hit with the SPA build one-shots).
+- Step 2 (0.9.0) is not done: `USER` lines, no root phase, `volume-owner` extended to every volume, the
+  `listener_log` tmpfs renamed with `uid=`/`gid=` options.
 
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)
