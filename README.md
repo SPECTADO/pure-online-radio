@@ -711,9 +711,9 @@ deploy/install.sh            Deployment helper: generates secrets, writes docker
   `onlyBuiltDependencies` (currently `prisma` and `@prisma/engines`, which the Prisma CLI's `generate`/`migrate` need).
   A new dependency that genuinely needs its postinstall shows up as `Ignored build scripts: …` — add it there
   deliberately, after checking what the script does.
-- **Images install from the lockfile.** The control-panel/player images copy the whole workspace and run
-  `pnpm install --frozen-lockfile`; the api/encoder images copy only a slice, so they can't be frozen, but they still
-  reuse the lockfile's versions. Commit `pnpm-lock.yaml` with every dependency change.
+- **Images install from the lockfile.** Every image runs `pnpm install --frozen-lockfile` (the api/encoder images copy
+  only a slice of the workspace; pnpm tolerates the lockfile importers left out), so a `package.json` out of step with
+  `pnpm-lock.yaml` fails the image build. Commit `pnpm-lock.yaml` with every dependency change.
 - **Transitive security fixes** live in `pnpm-workspace.yaml` `overrides` (same-major floors only).
 - **NATS client.** api/encoder use `@nats-io/transport-node` v3, the control panel `@nats-io/nats-core` v3
   (`wsconnect`); the old `nats`/`nats.ws` v2 packages and their `JSONCodec`/`StringCodec` are gone — publish JSON

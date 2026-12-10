@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildPublicStream, liveEdgeUrl, preferredOutput, PublicStreamSchema, toAbsoluteUrl } from "./public-stream.js";
+import { buildPublicStream, liveEdgeUrl, preferredOutput, PublicStreamSchema, toAbsoluteUrl, trimTrailingSlashes } from "./public-stream.js";
 
 const settings = { codec: "MP3", lowBitrateKbps: 64, highBitrateKbps: 192 } as const;
 
@@ -75,5 +75,20 @@ describe("liveEdgeUrl", () => {
   it("adds a cache-busting query", () => {
     expect(liveEdgeUrl("/stream/high", 123)).toBe("/stream/high?t=123");
     expect(liveEdgeUrl("/stream/high?a=1", 123)).toBe("/stream/high?a=1&t=123");
+  });
+});
+
+describe("trimTrailingSlashes", () => {
+  it("drops every trailing slash and nothing else", () => {
+    expect(trimTrailingSlashes("http://a//")).toBe("http://a");
+    expect(trimTrailingSlashes("///")).toBe("");
+    expect(trimTrailingSlashes("")).toBe("");
+    expect(trimTrailingSlashes("/x/y")).toBe("/x/y");
+  });
+  it("stays linear on a long run of slashes followed by another character", () => {
+    const input = "/".repeat(100_000) + "x";
+    const started = performance.now();
+    expect(trimTrailingSlashes(input)).toBe(input);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });

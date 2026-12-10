@@ -14,6 +14,31 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
   The tag run now waits for `main`'s images of the tagged commit and gives them `X.Y.Z`, `X.Y` and `latest`, then
   creates a GitHub Release with the CHANGELOG section and a table of every image (package link, pull command,
   digest). The tag must be on `main`. A manual run with `tag` redoes this for an existing tag.
+- **A station logo is at most 5 MB** (was 10 MB). A larger logo already saved stays; uploading a new one over the
+  limit is refused with a 400.
+
+### Security
+
+- **Upload requests are bounded beyond the file size.** Every multipart route now accepts at most 100 text fields
+  (each still up to busboy's 1 MB) and only the expected number of files. Before, busboy's defaults left the number of fields
+  unbounded, and the api held every field in memory. The panel sends about 15 fields, so its forms are unaffected; an
+  API client that repeats a field name more than 100 times now gets a 400 `Too many fields`.
+- **The api and encoder images install with `--frozen-lockfile`.** A `package.json` out of step with
+  `pnpm-lock.yaml` now fails the image build instead of silently resolving newer versions.
+- **`install.sh` downloads over HTTPS only**, redirects included (`curl --proto '=https' --proto-redir '=https'`;
+  GNU wget gets `--https-only`; BusyBox wget, which has no such option, is unchanged).
+- **Metadata search no longer runs a quadratic regex on the artist** (a long run of `>`/`]`/`)` could block the api's
+  event loop for seconds). Trailing-slash trimming of operator URLs uses a loop as well (`trimTrailingSlashes` in
+  shared-types).
+
+### Fixed
+
+- **The panel's realtime feed no longer freezes when one handler throws.** An exception in any component's NATS
+  handler ended the subscription loop, and since the subscription is a wildcard, now playing, levels, presence,
+  listeners and the queue all stopped updating until a reload. Handler errors are now logged and skipped.
+- The waveform editor stops downloading the song's audio when it is closed or the song changes.
+- Smaller SonarCloud findings: numeric sort of weekdays in the schedule label, `role="presentation"` on the queue's
+  drag preview table, explicit `void` on the relay's fire-and-forget `stop()` calls, `Number.parseInt`/`Number.NaN`.
 
 ## [0.8.2] - 2026-12-09
 

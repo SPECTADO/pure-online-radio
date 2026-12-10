@@ -279,7 +279,8 @@ export function QueuePage() {
 
           <DragOverlay>
             {activeRow && (
-              <table className="w-full text-left text-sm shadow-xl">
+              // The drag ghost of one row, not a data table: dnd-kit announces the drag itself.
+              <table role="presentation" className="w-full text-left text-sm shadow-xl">
                 <tbody>
                   <tr className="rounded-lg border border-slate-300 bg-white">
                     <td className="rounded-l-lg px-4 py-3 text-slate-600">

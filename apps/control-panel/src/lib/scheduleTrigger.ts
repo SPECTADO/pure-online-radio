@@ -77,7 +77,7 @@ function describeWeekdays(weekdays: number[]): string {
   if (weekdays.length === 7) return "every day";
   return weekdays
     .slice()
-    .sort()
+    .sort((a, b) => a - b)
     .map((d) => WEEKDAY_LABELS[d])
     .join("/");
 }

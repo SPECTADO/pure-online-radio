@@ -5,6 +5,15 @@ import multer from "multer";
 // effective ones. If a cap is ever added to the Caddyfile, keep it >= these.
 const MAX_AUDIO_BYTES = 200 * 1024 * 1024; // 200MB -- generous for uncompressed WAV/FLAC uploads.
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10MB -- cover art only.
+const MAX_LOGO_BYTES = 5 * 1024 * 1024; // 5MB -- a station logo; kept below 8 MB (SonarCloud S5693).
+
+// Busboy's defaults leave the number of text fields and parts unbounded (each field up to 1 MB),
+// and memoryStorage keeps every field in req.body, so without these one request could buffer an
+// unbounded amount of text regardless of `fileSize`. The panel sends at most ~15 fields (arrays go
+// as one JSON string); 100 leaves room for API clients that repeat a field name per value.
+// `fieldSize` stays at busboy's 1 MB default on purpose: the panel resends stored text (e.g. the
+// station description) on every save, so a lower cap would lock out data that was accepted before.
+const FIELD_LIMITS = { fields: 100, parts: 102 };
 
 function fileFilter(
   _req: unknown,
@@ -26,7 +35,7 @@ const storage = multer.memoryStorage();
 const audioOptions = {
   storage,
   fileFilter,
-  limits: { fileSize: MAX_AUDIO_BYTES },
+  limits: { fileSize: MAX_AUDIO_BYTES, files: 1, ...FIELD_LIMITS },
 };
 
 /** Single audio file under field name "file" -- ads and voice tracks. */
@@ -45,7 +54,7 @@ export const jingleUpload = multer({
 export const songUpload = multer({
   storage,
   fileFilter,
-  limits: { fileSize: Math.max(MAX_AUDIO_BYTES, MAX_IMAGE_BYTES), ...flatMetadataLimits },
+  limits: { fileSize: Math.max(MAX_AUDIO_BYTES, MAX_IMAGE_BYTES), files: 2, ...FIELD_LIMITS, ...flatMetadataLimits },
 }).fields([
   { name: "file", maxCount: 1 },
   { name: "coverArt", maxCount: 1 },
@@ -55,5 +64,5 @@ export const songUpload = multer({
 export const stationLogoUpload = multer({
   storage,
   fileFilter,
-  limits: { fileSize: MAX_IMAGE_BYTES },
+  limits: { fileSize: MAX_LOGO_BYTES, files: 1, ...FIELD_LIMITS },
 }).single("logo");

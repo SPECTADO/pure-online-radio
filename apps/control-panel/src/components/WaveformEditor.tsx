@@ -85,15 +85,18 @@ export function WaveformEditor({
   // <audio> element's own streamed/Range-backed playback below.
   useEffect(() => {
     let cancelled = false;
+    // Aborted on unmount or song change, so a closed editor stops downloading the whole file.
+    const abort = new AbortController();
     setPeaks(null);
     setDecodeError(null);
     setDecoding(true);
 
-    (async () => {
+    void (async () => {
       try {
-        const res = await fetch(audioUrl, { credentials: "include" });
+        const res = await fetch(audioUrl, { credentials: "include", signal: abort.signal });
         if (!res.ok) throw new Error(`fetch failed (${res.status})`);
         const arrayBuffer = await res.arrayBuffer();
+        if (cancelled) return;
         const AudioContextCtor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
         if (!AudioContextCtor) throw new Error("Web Audio API not supported");
         const audioContext = new AudioContextCtor();
@@ -112,6 +115,7 @@ export function WaveformEditor({
 
     return () => {
       cancelled = true;
+      abort.abort();
     };
   }, [audioUrl]);
 

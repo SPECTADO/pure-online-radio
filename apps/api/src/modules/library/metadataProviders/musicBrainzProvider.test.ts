@@ -65,6 +65,17 @@ describe("normalizeSearchArtist", () => {
     expect(normalizeSearchArtist("  Adele ")).toBe("Adele");
     expect(normalizeSearchArtist(undefined)).toBeUndefined();
   });
+
+  it("keeps an artist that is only brackets around a real name", () => {
+    expect(normalizeSearchArtist("(Hed) P.E.")).toBe("(Hed) P.E.");
+    expect(normalizeSearchArtist("((( )))")).toBe("((( )))");
+  });
+
+  it("stays linear on a long run of closing brackets (user input)", () => {
+    const started = performance.now();
+    expect(normalizeSearchArtist(">".repeat(100_000) + "x")).toBe(">".repeat(100_000) + "x");
+    expect(performance.now() - started).toBeLessThan(500);
+  });
 });
 
 describe("searchSongMetadata", () => {
