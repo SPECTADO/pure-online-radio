@@ -188,8 +188,17 @@ jobs:
             $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf "$IMAGE@sha256:%s " *)
 
+      # GHCR sometimes answers "manifest not found" for a few seconds right after the push above (it failed
+      # the 0.8.5 run for garage-init, and with it the release that waits for this image), so try again.
       - name: Inspect
-        run: docker buildx imagetools inspect "${{ steps.name.outputs.image }}:${{ steps.meta.outputs.version }}"
+        env:
+          REF: ${{ steps.name.outputs.image }}:${{ steps.meta.outputs.version }}
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if docker buildx imagetools inspect "$REF"; then exit 0; fi
+            echo "inspect of $REF failed ($i/6), retrying in 10 s"; sleep 10
+          done
+          echo "::error::$REF is still not readable after the push"; exit 1
 
   # --- release: a pushed vX.Y.Z tag, or a manual run with `tag` ---
 
@@ -279,7 +288,12 @@ jobs:
           if [[ "$LATEST" == true ]]; then tags+=(-t "$image:latest"); fi
           # Copies the existing manifest list under more names: same digest, nothing rebuilt.
           docker buildx imagetools create "${tags[@]}" "$image:$SHA_TAG"
-          docker buildx imagetools inspect "$image:$VERSION"
+          # The registry can take a few seconds to serve a tag it has just accepted.
+          for i in 1 2 3 4 5 6; do
+            if docker buildx imagetools inspect "$image:$VERSION"; then exit 0; fi
+            echo "inspect of $image:$VERSION failed ($i/6), retrying in 10 s"; sleep 10
+          done
+          echo "::error::$image:$VERSION is still not readable after the retag"; exit 1
 
   github-release:
     name: GitHub Release
