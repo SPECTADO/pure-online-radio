@@ -30,3 +30,8 @@ RUN pnpm install --frozen-lockfile
 
 FROM builder AS build
 RUN pnpm --filter @spectado/control-panel build
+# The one-shot only copies dist/ into the static_assets volume, so it runs unprivileged. The volume is
+# made writable for `node` (1000) by the compose file's `volume-owner` one-shot: Docker creates a
+# volume root-owned, and which container's mount point it copies the owner from depends on creation
+# order, so that is not relied on. The `builder` target the dev servers run stays root.
+USER node

@@ -130,6 +130,13 @@ COPY --from=builder /workspace/deploy/dist ./dist
 COPY --from=builder /workspace/deploy/node_modules ./node_modules
 COPY --from=builder /workspace/deploy/package.json ./package.json
 COPY apps/encoder/docker/entrypoint.sh /app/docker/entrypoint.sh
-RUN chmod +x /app/docker/entrypoint.sh
+COPY infra/docker/common/volume-owner.sh /usr/local/bin/volume-owner
+# No USER yet (docs/briefs/v0.8.5-non-root-containers.md, step 1): the entrypoint starts as root, hands
+# /run/encoder and the hls_output volume (root-owned on installs older than 0.8.5) to `node` (1000:1000)
+# and drops to it with setpriv. /data/hls is created here owned by `node`, so a NEW volume starts right.
+RUN chmod +x /app/docker/entrypoint.sh /usr/local/bin/volume-owner \
+    && mkdir -p /run/encoder/pcm /data/hls \
+    && chown -R node:node /run/encoder /data/hls \
+    && setpriv --version >/dev/null
 
 ENTRYPOINT ["/app/docker/entrypoint.sh"]
