@@ -69,6 +69,8 @@ of a long-running production install.
   it, since they are computed from the stored samples. In the summary CSV the column `Listeners at start (sum)` is
   now `Listeners (sum)`; the plays view and its CSV are unchanged. In `GET /reports/airplay`,
   `listenersAtStartSum` is now `listenersSum` and `totals.avgListenersAtStart` is `totals.avgListenersPerPlay`.
+- System Status: in the web server routing diagram, the target of a stream output that is switched off (HLS stream
+  files, Icecast streams) is grey with an "Off" tag instead of green or blue. A fault still shows in its own colour.
 
 ## [0.8.6] - 2026-12-10
 

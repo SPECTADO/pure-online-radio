@@ -27,12 +27,25 @@ const HEALTH_TEXT: Record<ComponentHealth, string> = {
 
 type HealthOf = (key: string | null) => ComponentHealth | null;
 
+/** Which stream outputs the encoder is not running (a fresh heartbeat says so). Their targets are drawn greyed out:
+ * the component behind them may be healthy, but nothing is served there. */
+export interface OutputsOff {
+  hls: boolean;
+  icecast: boolean;
+}
+const OFF_BOX = "border-slate-200 bg-slate-100";
+const OFF_DOT = "bg-slate-300";
+
+function isOff(target: RoutingTarget, off: OutputsOff | undefined): boolean {
+  return !!off && ((target.key === "hls" && off.hls) || (target.key === "icecast" && off.icecast));
+}
+
 /**
  * System Status "Web server routing": how Caddy (apps/webserver/Caddyfile, mirrored in lib/webRouting.ts) sends
  * each public path to a module, with each target coloured by its live health. A CSS grid from `lg` up (clients |
  * Caddy routes | targets, one row per target); stacked cards below that.
  */
-export function WebRoutingDiagram({ components }: { components: ComponentStatusDTO[] }) {
+export function WebRoutingDiagram({ components, outputsOff }: { components: ComponentStatusDTO[]; outputsOff?: OutputsOff }) {
   const health: HealthOf = (key) => (key ? (components.find((c) => c.key === key)?.health ?? "unknown") : null);
   const rows = ROUTING_TARGETS.length;
 
@@ -42,7 +55,7 @@ export function WebRoutingDiagram({ components }: { components: ComponentStatusD
       <p className="mb-4 text-xs text-slate-500">
         Every public request enters through Caddy (the <code className="font-mono">webserver</code> container); paths
         are matched as in <code className="font-mono">apps/webserver/Caddyfile</code>. Targets are coloured by the
-        component health above.
+        component health above; a stream output that is switched off is grey.
       </p>
 
       <div
@@ -80,7 +93,7 @@ export function WebRoutingDiagram({ components }: { components: ComponentStatusD
         </div>
 
         {ROUTING_TARGETS.map((target, i) => (
-          <TargetRow key={target.key} target={target} routes={routesFor(target.key)} row={i + 2} health={health} />
+          <TargetRow key={target.key} target={target} routes={routesFor(target.key)} row={i + 2} health={health} off={isOff(target, outputsOff)} />
         ))}
       </div>
 
@@ -90,6 +103,9 @@ export function WebRoutingDiagram({ components }: { components: ComponentStatusD
             <span className={`inline-block h-2 w-2 rounded-full ${DOT[h]}`} /> {HEALTH_TEXT[h]}
           </span>
         ))}
+        <span className="flex items-center gap-1.5">
+          <span className={`inline-block h-2 w-2 rounded-full ${OFF_DOT}`} /> Output off
+        </span>
         <span className="flex items-center gap-1.5">
           <span className="inline-block h-3 w-5 rounded border border-dashed border-slate-400" /> internal network only
         </span>
@@ -129,11 +145,13 @@ function TargetRow({
   routes,
   row,
   health,
+  off,
 }: {
   target: RoutingTarget;
   routes: WebRoute[];
   row: number;
   health: HealthOf;
+  off: boolean;
 }) {
   const style = { gridRow: row };
   return (
@@ -149,7 +167,7 @@ function TargetRow({
           <Arrow />
         </span>
       </div>
-      <TargetBox target={target} health={health} style={style} />
+      <TargetBox target={target} health={health} off={off} style={style} />
     </div>
   );
 }
@@ -173,14 +191,30 @@ function RouteLine({ route, blocked }: { route: WebRoute; blocked: boolean }) {
   );
 }
 
-function TargetBox({ target, health, style }: { target: RoutingTarget; health: HealthOf; style: { gridRow: number } }) {
+function TargetBox({
+  target,
+  health,
+  off,
+  style,
+}: {
+  target: RoutingTarget;
+  health: HealthOf;
+  off: boolean;
+  style: { gridRow: number };
+}) {
   const h = health(target.healthKey);
+  // A fault of the component still shows through; only a healthy (or idle) target is greyed out.
+  const grey = off && h !== "error" && h !== "degraded";
   return (
-    <div className="flex flex-col gap-1.5 lg:col-start-5 lg:self-center" style={style}>
-      <div className={`rounded-lg border px-3 py-2 ${BOX[h ?? "none"]}`} title={h ? HEALTH_TEXT[h] : undefined}>
+    <div className="flex flex-col gap-1.5 lg:col-start-5 lg:self-center" style={style} data-testid={`target-${target.key}`}>
+      <div
+        className={`rounded-lg border px-3 py-2 ${grey ? OFF_BOX : BOX[h ?? "none"]}`}
+        title={grey ? "Output off" : h ? HEALTH_TEXT[h] : undefined}
+      >
         <div className="flex items-center gap-2">
-          {h && <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${DOT[h]}`} />}
-          <span className="text-sm font-medium text-slate-900">{target.label}</span>
+          {h && <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${grey ? OFF_DOT : DOT[h]}`} />}
+          <span className={`text-sm font-medium ${grey ? "text-slate-500" : "text-slate-900"}`}>{target.label}</span>
+          {grey && <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-500">Off</span>}
         </div>
         <div className="mt-0.5 break-words font-mono text-[11px] text-slate-500">{target.detail}</div>
         {target.remark && <div className="mt-1 text-[11px] text-slate-500">{target.remark}</div>}

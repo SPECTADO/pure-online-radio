@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  HEARTBEAT_STALE_MS,
   STREAM_OUTPUT_KEYS,
   STREAM_OUTPUT_LABELS,
   type CategoryLibraryStatsDTO,
@@ -30,6 +31,12 @@ export function SystemStatusPage() {
   });
 
   const status = query.data;
+  // The outputs a fresh heartbeat reports as not running; an encoder that is silent greys nothing out.
+  const heartbeat = useEncoderHeartbeat();
+  const outputsOff =
+    heartbeat && Date.now() - heartbeat.receivedAt <= HEARTBEAT_STALE_MS
+      ? { hls: !heartbeat.status.outputs.hls.running, icecast: !heartbeat.status.outputs.icecast.running }
+      : undefined;
 
   return (
     <div className="flex flex-col gap-6">
@@ -74,7 +81,7 @@ export function SystemStatusPage() {
           ) : (
             <UnavailableSection title="Active items by category" />
           )}
-          <WebRoutingDiagram components={status.components} />
+          <WebRoutingDiagram components={status.components} outputsOff={outputsOff} />
         </>
       )}
     </div>
