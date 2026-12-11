@@ -66,7 +66,7 @@ describe("WebPlayerSettingsPage", () => {
   });
 
   it("is read only without settings.station, and says so while the player script is loading", () => {
-    signIn(["library.read"]);
+    signIn(["audit.view"]);
     const html = render(false);
     expect(html).toContain("Read only");
     expect(html).toMatch(/<fieldset[^>]*disabled/);
