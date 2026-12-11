@@ -12,6 +12,19 @@ mic input, and external stream relays. The stream goes out as **HLS** (including
 bundled **Icecast** server (since 0.6.0), or both at the same time (since 0.7.0): each output is switched on or off
 on its own. Everything runs as a single Docker Compose stack.
 
+![The web player: the station's page](docs/screenshots/player-window.png)
+
+The **web player** comes in three forms, all the same small script and all in the station's colours (set in the
+panel under Settings → Web Player, which also generates the two snippets):
+
+- **The station's page** at `https://<your address>/`: the player as a card centred in the page (above).
+- **Embedded in another website**: two lines of HTML (a script and the `<spectado-player>` tag), as a bar or as the
+  card. It adapts to the width of the place it is put in.
+- **A popup window**: a plain link that opens the player in a small window of its own (wide or tall), so listening
+  goes on while the visitor browses the website.
+
+See [Web player](#web-player) for the snippets and the details.
+
 ## Streaming outputs: HLS and Icecast
 
 Since 0.7.0 the station has two **independent outputs**. Each has its own **Enabled** switch and its own codec and
@@ -1563,6 +1576,18 @@ The public player (0.9.0) is one custom element, `<spectado-player>`, in one scr
 gzipped, no framework). The station's own page at `/`, a popup window and an embed on any other website all load
 that same file. It plays HLS when HLS is on air, otherwise Icecast (see [Icecast output](#icecast-output), "Web
 player", for the playback rules; they did not change).
+
+| Form             | How a listener gets it                                                              |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| The station page | Opens `https://<your address>/`. The card, centred in the page.                     |
+| Embed            | The station (or anyone) pastes the embed code into a page of another website.       |
+| Popup            | Clicks the popup link on a website; the station page opens in a small window.       |
+
+![The player embedded in another website as a bar](docs/screenshots/player-embed.png)
+
+![The popup window, wide and tall](docs/screenshots/player-popup.png)
+
+The screenshots show a made-up station with the default colours.
 
 **Two layouts**, both responsive to the width of their container (container queries, not the browser window):
 
