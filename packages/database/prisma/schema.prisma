@@ -579,6 +579,8 @@ model StationSettings {
   liveMusicVolume Float @default(0.3)
   // IANA time zone name; month boundaries of the airplay report are computed in it (v0.5.0).
   timeZone     String   @default("UTC")
+  // PlayerThemeDTO: the public web player's colours (v0.9.0); null = the defaults.
+  playerTheme  Json?
   updatedAt    DateTime @updatedAt
   updatedById  String?
   updatedBy    User?    @relation(fields: [updatedById], references: [id])

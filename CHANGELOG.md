@@ -42,8 +42,24 @@ message, and the printed command fixes it); the development stack. The library c
 after every upgrade. **Not tried:** a real Let's Encrypt issuance or renewal behind a public domain, and an upgrade
 of a long-running production install.
 
+### Added
+
+- **A new web player** ([README "Web player"](README.md#web-player), `docs/briefs/v0.9.0-web-player.md`). The
+  public player was rewritten as one custom element, `<spectado-player>`, in one script (`/embed/player.js`, about
+  12 kB gzipped, no framework). The station's page at `/` shows it as a card
+  centred in the page; it has a volume slider, the station's links and social icons, and marks a podcast episode.
+- **The player can be embedded in other websites**: a `<script type="module">` and the `<spectado-player>` tag, as
+  a bar (default) or a card (`layout="window"`), responsive to its container.
+- **Settings → Web Player** (permission `settings.station`): the player's colours (two schemes, *Window* and
+  *Embed bar*, four colours each) with a live preview, and a generator of the embed code and of a popup link (a
+  self-contained `<a>` that opens the player in a Tall or Wide window).
+- `GET /public/station` returns `playerTheme`; `GET /public/now-playing` returns `isPodcast` for the current item.
+
 ### Security
 
+- `/api/public/*` now answers with `Cross-Origin-Resource-Policy: cross-origin` (cover art and the logo have to show
+  in a player embedded on another site); it was already readable cross-origin through CORS. Every other route keeps
+  `same-origin`. `/embed/*` is served with `Access-Control-Allow-Origin: *`.
 - **Every image has an unprivileged default user.** `encoder` (`node`), `webserver` (`caddy`) and `garage` now
   have a `USER` (1000:1000), like `api`, `nats`, `icecast` and `garage-init` before them. The entrypoints of the
   encoder and the web server no longer have a root phase, and `su-exec` is gone from the web server image.
@@ -54,6 +70,11 @@ of a long-running production install.
 
 ### Changed
 
+- The player's script is served from `/embed/` (`player.js` cached for an hour, the `hls.js` chunk for good);
+  `/assets/*` at the site root is gone. `hls.js` is downloaded only when a browser needs it for HLS (not in Safari,
+  not for Icecast), in its light build.
+- The web player was tried in Chrome only (HLS through `hls.js`, Icecast, a switch of the output while playing, an
+  embed on another origin). **Not tried:** Firefox, Safari and iOS playback, the popup link by a click.
 - The listener log tmpfs is mounted owned by uid 1000 (`uid=1000,gid=1000`) under a new volume name,
   `listener_log_v2`: Compose does not change the options of an existing volume.
 - **A web server that cannot write the listener log keeps serving.** It writes that log to a private in-memory path

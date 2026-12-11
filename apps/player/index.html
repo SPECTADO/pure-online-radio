@@ -3,11 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Spectado Radio</title>
-    <script src="/env-config.js"></script>
+    <title>Radio</title>
+    <style>
+      html { background: #f1e9e8; }
+      body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; }
+      spectado-player { width: 100%; max-width: 928px; padding: 24px; box-sizing: border-box; }
+      @media (max-width: 480px) { spectado-player { padding: 12px; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <spectado-player layout="window" page></spectado-player>
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

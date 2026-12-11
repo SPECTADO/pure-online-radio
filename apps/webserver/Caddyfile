@@ -338,13 +338,22 @@ http://127.0.0.1:9991 {
 		file_server
 	}
 
-	# Long-lived hashed assets get aggressive caching -- scoped separately per
-	# SPA (rather than one generic assets matcher) since the two apps' built
-	# output lives under different subdirectories of the static_assets volume.
-	handle /assets/* {
+	# --- The public player's script (0.9.0) ---
+	# /embed/player.js is the whole player: the player page below loads it, and
+	# so does every embed on another website (`<script type="module">` from
+	# another origin needs the CORS header, and helmet-style resource policies
+	# must not block it). Its name is stable -- embed snippets carry it -- so it
+	# cannot be cached for good: one hour. Its only other chunk (hls.js, fetched
+	# on demand) has a content hash in its name and is immutable.
+	handle /embed/* {
 		encode gzip
 		root * /srv/player
-		header Cache-Control "public, max-age=31536000, immutable"
+		header Access-Control-Allow-Origin "*"
+		header Cross-Origin-Resource-Policy "cross-origin"
+		@playerScript path /embed/player.js
+		header @playerScript Cache-Control "public, max-age=3600"
+		@playerChunk not path /embed/player.js
+		header @playerChunk Cache-Control "public, max-age=31536000, immutable"
 		file_server
 	}
 
@@ -373,7 +382,7 @@ http://127.0.0.1:9991 {
 		}
 	}
 
-	# --- Public player SPA (served at root) ---
+	# --- Public player page (served at root; also what a popup link opens) ---
 	handle {
 		encode gzip
 		root * /srv/player

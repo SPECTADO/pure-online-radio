@@ -29,6 +29,21 @@ export function corsMiddleware(allowedOrigins: readonly string[]): RequestHandle
   });
 }
 
+/**
+ * Lets other websites SHOW what /public/* serves (v0.9.0): helmet's default `Cross-Origin-Resource-Policy:
+ * same-origin` makes a browser refuse a cover image or the station logo inside the player embedded on another
+ * origin, even though the same bytes are readable there with CORS. Only /public/*: everything else keeps
+ * `same-origin`. Register it after helmet.
+ */
+export function publicResourcePolicy(): RequestHandler {
+  return (req, res, next) => {
+    if (req.path === "/public" || req.path.startsWith("/public/")) {
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    }
+    next();
+  };
+}
+
 /** "https://a.example, https://b.example" -> exact origins; throws on an entry that is not a bare origin. */
 export function parseAllowedOrigins(value: string | undefined): string[] {
   return (value ?? "")

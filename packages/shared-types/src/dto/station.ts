@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isValidTimeZone } from "../lib/timeZone.js";
+import { PlayerThemeSchema } from "./player-theme.js";
 
 /** The longest queue planning horizon (24 hours). The clock-wheel fill engine plans this far ahead at most, and a
  * request asking for more is refused -- a bigger horizon only grows the pending queue the scheduler re-reads every
@@ -52,6 +53,8 @@ export const StationSettingsSchema = z.object({
   // packages/shared-types/src/lib/mixPoints.ts.
   defaultMixInDurationMs: z.number().int().nonnegative(),
   defaultMixOutDurationMs: z.number().int().nonnegative(),
+  // The public web player's colours (v0.9.0); always complete, the defaults when none were saved.
+  playerTheme: PlayerThemeSchema,
   updatedAt: z.string().datetime(),
 });
 export type StationSettingsDTO = z.infer<typeof StationSettingsSchema>;
@@ -61,6 +64,7 @@ export const UpdateStationSettingsRequestSchema = z.object({
   description: z.string().nullable().optional(),
   links: z.array(StationLinkSchema),
   removeLogo: z.boolean().optional(),
+  playerTheme: PlayerThemeSchema.optional(),
   timeFormat: TimeFormatSchema.default("12h"),
   timeZone: TimeZoneSchema.default("UTC"),
   queuePlanningHorizonMinutes: z.coerce.number().int().positive().max(MAX_QUEUE_PLANNING_HORIZON_MINUTES).default(240),

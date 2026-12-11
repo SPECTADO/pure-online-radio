@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { Prisma, prisma } from "@spectado/database";
 import {
+  parsePlayerTheme,
   StationSettingsSchema,
   UpdateStationSettingsRequestSchema,
   type Permission,
@@ -34,6 +35,7 @@ export function stationFieldsChanged(
     queuePlanningHorizonMinutes: number;
     defaultMixInDurationMs: number;
     defaultMixOutDurationMs: number;
+    playerTheme?: unknown;
   },
   next: UpdateStationSettingsRequestDTO,
   hasLogoFile: boolean,
@@ -46,7 +48,9 @@ export function stationFieldsChanged(
     (existing.description ?? null) !== (next.description ?? null) ||
     existing.timeFormat !== next.timeFormat ||
     existing.timeZone !== next.timeZone ||
-    canonicalJson(existing.links ?? []) !== canonicalJson(next.links);
+    canonicalJson(existing.links ?? []) !== canonicalJson(next.links) ||
+    (next.playerTheme !== undefined &&
+      canonicalJson(parsePlayerTheme(existing.playerTheme)) !== canonicalJson(next.playerTheme));
   return { station, programming };
 }
 
@@ -82,7 +86,18 @@ stationRoutes.patch("/", allowAny("settings.station", "rules.manage"), stationLo
     links = parsedLinks.value;
   }
 
+  let playerTheme: unknown;
+  if (req.body.playerTheme) {
+    const parsedTheme = parseJsonField(req.body.playerTheme);
+    if (!parsedTheme.ok) {
+      res.status(400).json({ error: "playerTheme must be a JSON object" });
+      return;
+    }
+    playerTheme = parsedTheme.value;
+  }
+
   const parsed = UpdateStationSettingsRequestSchema.safeParse({
+    playerTheme,
     name: optionalStringField(req.body.name) ?? existing.name,
     description:
       req.body.description === "" ? null : optionalStringField(req.body.description) ?? existing.description,
@@ -120,6 +135,7 @@ stationRoutes.patch("/", allowAny("settings.station", "rules.manage"), stationLo
     queuePlanningHorizonMinutes: parsed.data.queuePlanningHorizonMinutes,
     defaultMixInDurationMs: parsed.data.defaultMixInDurationMs,
     defaultMixOutDurationMs: parsed.data.defaultMixOutDurationMs,
+    ...(parsed.data.playerTheme ? { playerTheme: parsed.data.playerTheme as Prisma.InputJsonValue } : {}),
   };
 
   const logoFile = req.file;

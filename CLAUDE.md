@@ -3,7 +3,7 @@
 Self-hosted online radio platform (manager control panel, public player, ffmpeg-based encoder with an HLS output and (since 0.6.0) an
 Icecast output, independent of each other since 0.7.0, Express API, Postgres/Redis/Garage (S3)/NATS/Icecast) orchestrated via Docker Compose. Stack: TypeScript 7, Prisma 7 (driver-adapter-based
 client, no schema-level `url`, connection config lives in `packages/database/prisma.config.ts`), Express 5, Vite 8 +
-React 19 + React Router 7 for the control panel, Vite 8 + React 19 for the player, Zod 4 for the shared wire
+React 19 + React Router 7 for the control panel, Vite 8 and plain TypeScript (one custom element, no framework) for the player, Zod 4 for the shared wire
 contract, `@nats-io/*` v3 NATS clients (not the old `nats`/`nats.ws`). Toolchain: Node 24, pnpm 10.34.9 (pinned in
 `packageManager` and every Dockerfile; `pnpm-workspace.yaml` holds `minimumReleaseAge` (7 days),
 `onlyBuiltDependencies` and security `overrides` — see README "Toolchain and dependency policy"). **Read `README.md` first** — architecture, setup,
@@ -138,6 +138,20 @@ Encrypt and no production install, so do not write "verified by hand"). Rules:
   treats HLS listeners as unknown (`hlsLogUnusable` in `listenerService.ts`: no `listenersAtStart`, no minute rows).
   Keep that pair in step.
 - `volume-owner` must not fail on a file that vanishes while it runs (HLS segments).
+
+Also in 0.9.0: the new web player (`docs/briefs/v0.9.0-web-player.md`, README "Web player"; tried in Chrome only,
+so do not write "verified by hand"). Rules:
+- `apps/player` is one custom element (`<spectado-player>`, shadow DOM) built into one stable file,
+  `/embed/player.js`, that the page at `/`, the popup and every embed load. No framework and no runtime import from
+  `@spectado/shared-types` (types only): keep it small (about 12 kB gzipped). `hls.js/light` is a separate chunk
+  imported on the first HLS Play only.
+- The name `/embed/player.js` is in embed codes on other people's websites: never rename it, and keep its Caddy
+  block's `Access-Control-Allow-Origin: *` and one-hour cache.
+- The player may run on any origin: every address it uses is built from the station origin (`lib/api.ts`), storage
+  access is wrapped in try/catch, links go through `safeHref`, theme colours must match `#rrggbb` (api and player).
+- `/public/*` carries `Cross-Origin-Resource-Policy: cross-origin` (`publicResourcePolicy`, after helmet); nothing
+  else does.
+- A new player text goes into the dictionary (`lib/i18n.ts`), not into the markup.
 
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)

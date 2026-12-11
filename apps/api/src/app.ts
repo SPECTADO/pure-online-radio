@@ -5,7 +5,7 @@ import helmet from "helmet";
 import { pinoHttp } from "pino-http";
 import { config } from "./config/env.js";
 import { logger } from "./logger.js";
-import { corsMiddleware, crossSiteWriteGuard } from "./middleware/cors.js";
+import { corsMiddleware, crossSiteWriteGuard, publicResourcePolicy } from "./middleware/cors.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { mountRoutes, publicRoute, reviewedMiddleware } from "./middleware/routeAccess.js";
 import { auditRoutes } from "./modules/audit/audit.routes.js";
@@ -49,6 +49,8 @@ export function createApp(): Express {
   // other `use` layer as an unguarded endpoint (brief amendment 9).
 
   app.use(reviewedMiddleware(helmet()));
+  // The player embedded on another website shows cover art and the logo from /public/*.
+  app.use(reviewedMiddleware(publicResourcePolicy()));
   // Same-origin via the Caddy proxy in front of api/control-panel/player: no cross-origin access except the
   // public read-only routes and the origins the operator lists (middleware/cors.ts).
   app.use(reviewedMiddleware(corsMiddleware(config.corsAllowedOrigins)));

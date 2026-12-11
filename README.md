@@ -217,6 +217,7 @@ elements); browsers without it can only monitor on the system default output.
 - [Security](#security)
 - [Listener counting](#listener-counting)
 - [Reporting](#reporting)
+- [Web player](#web-player)
 - [Icecast output](#icecast-output)
 - [Configuration reference](#configuration-reference)
 - [NATS subject contract](#nats-subject-contract)
@@ -332,7 +333,7 @@ is the one URL the encoder does open; see [Security](#security).
 | `apps/api`              | Express 5 + TypeScript 7 + Prisma 7           | Internal API: auth, library, scheduling, clock wheels, queue resolution, NATS command publishing, encoder-facing callback |
 | `apps/encoder`          | Node + TypeScript 7, orchestrates `ffmpeg`    | Produces the live stream (HLS, an Icecast push, both or neither); mixes queue/jingle/mic/relay audio; NATS command/status                |
 | `apps/control-panel`    | React 19 + React Router 7 + Vite 8 + Tailwind | Manager UI: library, queue, schedule, clock wheels, live mic, settings                                                    |
-| `apps/player`           | React 19 + Vite 8 + Tailwind                  | Public listener page: HLS (preferred) or Icecast playback (Low/High toggle) + now-playing metadata                                    |
+| `apps/player`           | Vite 8, plain TypeScript (a custom element)   | Public player: the page at `/`, the popup and embeds on other sites; HLS (preferred) or Icecast, now-playing metadata ([Web player](#web-player)) |
 | `apps/webserver`        | Caddy                                         | Single public entry point: static SPAs, API/HLS/Icecast/NATS-ws/live-mic-ws reverse proxy, optional automatic HTTPS               |
 | `packages/shared-types` | Zod 4 schemas                                 | Wire contract shared by api/control-panel/encoder: DTOs + NATS subjects/payloads                                          |
 | `packages/database`     | Prisma 7                                      | Schema, migrations, seed script, driver-adapter-based `PrismaClient` singleton                                            |
@@ -677,7 +678,7 @@ apps/
   api/              Express API (see apps/api/src/modules for each route group)
   encoder/          ffmpeg orchestrator (see apps/encoder/src/{core,sources,process,controllers})
   control-panel/    Manager UI (Vite + React + Tailwind)
-  player/           Public listener page (Vite + React + Tailwind)
+  player/           Public player: one custom element in one script (Vite, no framework)
   webserver/        Caddyfile (bind-mounted in dev: edit + `docker compose restart webserver`; baked into the release image) + Dockerfile
 packages/
   shared-types/     DTOs + NATS subject/payload contracts (zod), used by api/control-panel/encoder
@@ -1318,7 +1319,9 @@ Docker creates a volume root-owned, as did every image older than 0.8.5, so the 
   to play and the queue moves on.
 - **CORS** (`apps/api/src/middleware/cors.ts`): `/api/public/*` is readable from any origin without credentials;
   every other route sends no CORS headers unless the request's origin is listed in `CORS_ALLOWED_ORIGINS` (empty by
-  default). The panel and the player are same-origin and need nothing. Before 0.8.0 the api reflected any origin
+  default). The panel and the station's own player page are same-origin and need nothing; the player embedded on
+  another website reads only `/api/public/*` (which also carries `Cross-Origin-Resource-Policy: cross-origin` since
+  0.9.0, so its images show there). Before 0.8.0 the api reflected any origin
   with credentials, which let any other site on the same registrable domain or another port of the same host act as
   the logged-in manager. A write (anything but GET/HEAD/OPTIONS) that the browser labels `Sec-Fetch-Site: same-site`
   or `cross-site` is refused with `403` unless its origin is listed, because closing CORS alone does not stop a
@@ -1554,6 +1557,72 @@ Admin and Station manager templates) on the page and on all three api routes. De
   `GET /reports/listeners?month=` (`hours[]` with `avg`/`max`/`avgHls`/`avgIcecast`). Two queries per report, aggregation in memory
   (`apps/api/src/modules/reports/`).
 
+## Web player
+
+The public player (0.9.0) is one custom element, `<spectado-player>`, in one script, `/embed/player.js` (about 12 kB
+gzipped, no framework). The station's own page at `/`, a popup window and an embed on any other website all load
+that same file. It plays HLS when HLS is on air, otherwise Icecast (see [Icecast output](#icecast-output), "Web
+player", for the playback rules; they did not change).
+
+**Two layouts**, both responsive to the width of their container (container queries, not the browser window):
+
+| Layout   | Where                                               | What it shows                                                                                          |
+| -------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `window` | the page at `/`, the popup, `layout="window"` embed | A card: logo, name, description, cover, artist and title, Play, volume, links, Low/High. Cover on the left from 640 px. |
+| `bar`    | the default embed                                   | One row: cover, station and title, mute and volume, HIGH/LOW, a "⋯" menu with the links, Play. It drops parts as it narrows (volume slider under 640 px, the station line under 480 px, the quality pill under 300 px). |
+
+**Colours.** Settings → Web Player (permission `settings.station`) has two schemes, *Window* and *Embed bar*, of four
+colours each: Surface, Text, Accent and On accent (`#rrggbb`). Every other shade in the player is mixed from those
+four in CSS. They are stored as `StationSettings.playerTheme` (JSON, `null` = the defaults), saved through
+`PATCH /settings/station` (multipart field `playerTheme`, a JSON string) and read by the player from
+`GET /public/station`; a colour that is not `#rrggbb` is refused by the api and ignored by the player. The page shows
+the real player as a preview, drawn with the colours in the form before they are saved.
+
+**Embed code** (the same page generates it):
+
+```html
+<script type="module" src="https://radio.example.com/embed/player.js"></script>
+<spectado-player></spectado-player>
+```
+
+The tag may be placed anywhere and more than once; the script is needed once. Attributes: `layout="window"` for the
+card (default `bar`), `lang="en"` to force a language, `station="https://radio.example.com"` when the script is
+served from somewhere else than the station (by default the station is where the script came from). The player
+draws in a shadow root, so the host page's CSS does not reach it and its CSS does not leak out. Volume and the
+Low/High choice are remembered in the embedding site's `localStorage` when that is available.
+
+**Popup link**: one self-contained `<a>` that opens the player page in a small window (Tall 400 × 760 or Wide
+880 × 440; only the starting size, the page is responsive). Without JavaScript or with popups blocked it is an
+ordinary link that opens the player in a new tab. A second click reuses the open window.
+
+```html
+<a href="https://radio.example.com/" target="spectado-player" onclick="window.open(this.href,'spectado-player','popup,width=400,height=760');return false">Listen live</a>
+```
+
+**Language.** English only for now. The mechanism for more is in place (`apps/player/src/lib/i18n.ts`): the player
+takes the first of the browser's languages it has a dictionary for, else the station's default language, else
+English; `lang` on the tag overrides it. The station default has no setting yet: it comes with the second
+dictionary.
+
+**How it is served.** `handle /embed/*` in the Caddyfile: `Access-Control-Allow-Origin: *` (a module script from
+another origin needs it), `player.js` cached for one hour (its name is fixed, embed codes carry it), the `hls.js`
+chunk under a hashed name cached for good. `hls.js` (its *light* build, about 115 kB gzipped) is fetched only on the
+first Play of an HLS stream in a browser without native HLS; Safari and Icecast listeners never download it. The
+api answers `/public/*` with `Cross-Origin-Resource-Policy: cross-origin` so that cover art and the logo show on
+other websites; every other route keeps helmet's `same-origin`.
+
+**Polling.** `/public/now-playing` every 5 s while playing and every 15 s otherwise (not at all in a hidden tab that
+is not playing), `/public/station` every 5 minutes, `/public/stream` as before. The embedding site's visitors
+therefore reach your station's api even before they press Play.
+
+Code: `apps/player/src/ui/player.ts` (the element), `ui/styles.ts`, `audio/engine.ts` (HLS and Icecast engines),
+`lib/` (stream choice, theme, language, addresses); the panel page is
+`apps/control-panel/src/routes/WebPlayerSettingsPage.tsx` with the generator in `lib/playerSnippets.ts`.
+
+**Not tried:** Firefox, Safari and iOS playback of the new player, and an embed on a site with a strict
+Content-Security-Policy (such a site has to allow the station's origin in `script-src`, `connect-src`, `img-src`
+and `media-src`).
+
 ## Icecast output
 
 Since 0.6.0 the station can send its stream through a bundled Icecast server. Since 0.7.0 that is an output of its own,
@@ -1719,7 +1788,7 @@ is greyed out).
   route. Built by `buildPublicStream()` (`packages/shared-types/src/dto/public-stream.ts`); a 0.6 answer
   (`{ mode, hls }` or `{ mode, icecast }`) is read as the same shape with `preferred` = its mode.
 - **Web player.** Reads `GET /public/stream` on load, every 30 s (also in a background tab) and when the tab comes
-  back, and plays the `preferred` output with the matching engine (`apps/player/src/components/AudioElement.tsx`): HLS
+  back, and plays the `preferred` output with the matching engine (`apps/player/src/audio/engine.ts`; until 0.9.0 `components/AudioElement.tsx`): HLS
   exactly as before, or Icecast as a plain `<audio>` on the chosen mount. With no output running (`preferred` null) it
   attaches nothing, shows "The station is not broadcasting right now." and re-reads every 10 s instead of 30, so sound
   comes back soon after an output is switched on. Icecast Play sets the mount URL with a cache-busting `?t=`
@@ -1734,7 +1803,8 @@ is greyed out).
   quality change swaps the source while playing. A codec or bitrate change in the answer alone does not reconnect
   anyone (by the time the answer carries it the encoder has already applied it: the mount dropped, and the reconnect
   picked the new codec up). Play pressed before the first answer starts as soon as it arrives. The answer is validated
-  (`PublicStreamSchema`); if it fails or does not parse on the first load (an api older than 0.6), the player plays
+  (`parsePublicStream` in `apps/player/src/lib/stream.ts`, the player's own small check of the `PublicStreamSchema`
+  shape, so that the script carries no schema library); if it fails or does not parse on the first load (an api older than 0.6), the player plays
   HLS, and later a failed poll keeps the last answer.
 - **Listener URLs** (Stream Settings): a read-only card with copy buttons showing the absolute URLs of every *saved*
   enabled output — `/master.m3u8` and/or `/stream/low` and `/stream/high` with codec and bitrate — on

@@ -96,7 +96,7 @@ export const ROUTING_TARGETS: readonly RoutingTarget[] = [
   },
   {
     key: "player",
-    label: "Player SPA",
+    label: "Web player",
     detail: "/srv/player",
     healthKey: "player",
   },
@@ -205,10 +205,10 @@ export const WEB_ROUTES: readonly WebRoute[] = [
   },
   {
     directive: "handle",
-    matcher: "/assets/*",
-    pattern: "/assets/*",
+    matcher: "/embed/*",
+    pattern: "/embed/*",
     target: "player",
-    notes: ["immutable, 1 year", "gzip"],
+    notes: ["player.js: 1 hour", "chunks: immutable", "CORS *", "gzip"],
   },
   {
     directive: "handle",

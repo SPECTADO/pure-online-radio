@@ -2,7 +2,8 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
-import { corsMiddleware, crossSiteWriteGuard, parseAllowedOrigins } from "./cors.js";
+import helmet from "helmet";
+import { corsMiddleware, crossSiteWriteGuard, parseAllowedOrigins, publicResourcePolicy } from "./cors.js";
 
 const servers: http.Server[] = [];
 afterEach(async () => {
@@ -11,6 +12,8 @@ afterEach(async () => {
 
 async function start(allowed: string[]): Promise<string> {
   const app = express();
+  app.use(helmet());
+  app.use(publicResourcePolicy());
   app.use(corsMiddleware(allowed));
   app.use(crossSiteWriteGuard(allowed));
   app.post("/live-mic/sessions", (_req, res) => void res.json({ ok: true }));
@@ -42,6 +45,12 @@ describe("corsMiddleware", () => {
     const res = await fetch(`${base}/public/stream`, { headers: { Origin: "http://evil.example" } });
     expect(res.headers.get("access-control-allow-origin")).toBe("*");
     expect(res.headers.get("access-control-allow-credentials")).toBeNull();
+  });
+
+  it("lets other sites embed what /public serves, and nothing else", async () => {
+    const base = await start([]);
+    expect((await fetch(`${base}/public/stream`)).headers.get("cross-origin-resource-policy")).toBe("cross-origin");
+    expect((await fetch(`${base}/library/songs`)).headers.get("cross-origin-resource-policy")).toBe("same-origin");
   });
 
   it("allows a listed origin with credentials, exactly", async () => {

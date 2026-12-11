@@ -57,6 +57,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Settings",
     children: [
       { to: "/settings/station", label: "Station Settings" },
+      { to: "/settings/web-player", label: "Web Player" },
       { to: "/settings/stream", label: "Stream Settings", requires: "settings.stream" },
       { to: "/settings/queue-rules", label: "Queue Rules" },
       { to: "/settings/scratch-pad", label: "Scratch Pad" },

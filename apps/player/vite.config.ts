@@ -1,6 +1,4 @@
 import { defineConfig } from "vite";
-import react from "@vitejs/plugin-react";
-import tailwindcss from "@tailwindcss/vite";
 
 // Local dev target for the API. Override by exporting VITE_DEV_API_PROXY_TARGET
 // before running `pnpm dev` if the API is running somewhere other than :3000.
@@ -18,7 +16,20 @@ const devHlsProxyTarget = process.env.VITE_DEV_HLS_PROXY_TARGET ?? "http://local
 
 export default defineConfig({
   base: "/",
-  plugins: [react(), tailwindcss()],
+  build: {
+    // The player is ONE script with a stable address, /embed/player.js: the station's own page and every embed on
+    // another website load it by that name (so it cannot carry a content hash; Caddy serves it with a short
+    // max-age). hls.js is its only other chunk, fetched on demand, hashed and cached for good. `modulePreload` is
+    // off so the page does not fetch hls.js up front, and the styles live inside the script (a shadow root).
+    modulePreload: false,
+    rollupOptions: {
+      output: {
+        entryFileNames: "embed/player.js",
+        chunkFileNames: "embed/[name]-[hash].js",
+        assetFileNames: "embed/[name]-[hash][extname]",
+      },
+    },
+  },
   server: {
     // Fixed at 5174 (not Vite's 5173 default) to match the port docker-compose
     // maps for the player-dev service (5174:5174) — the compose `command` only

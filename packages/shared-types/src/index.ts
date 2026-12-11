@@ -22,6 +22,7 @@ export * from "./dto/now-playing.js";
 export * from "./dto/playback-directive.js";
 export * from "./dto/live-mic.js";
 export * from "./dto/station.js";
+export * from "./dto/player-theme.js";
 export * from "./dto/scratch-pad.js";
 export * from "./dto/system-status.js";
 export * from "./dto/stream-settings.js";

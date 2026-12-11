@@ -1,5 +1,19 @@
-import { HLS_PUBLIC_PATH, PublicStreamSchema, type IcecastQuality, type PublicStreamDTO } from "@spectado/shared-types";
-import { apiClient } from "./apiClient";
+import type { IcecastQuality, PublicIcecastVariantDTO, PublicStreamDTO } from "@spectado/shared-types";
+
+// Only TYPES come from @spectado/shared-types here: the player is one small script that other websites load, and a
+// runtime import would pull zod and the whole wire contract into it. The few values it needs are repeated below,
+// and GET /public/stream is checked by hand (parsePublicStream).
+
+/** The HLS output's public entry point (shared-types' HLS_PUBLIC_PATH). */
+export const HLS_PUBLIC_PATH = "/master.m3u8";
+
+/**
+ * An Icecast mount URL with a cache-busting query, so every (re)connect of a plain <audio> opens a fresh request at
+ * the live edge instead of a browser- or proxy-cached response (shared-types' liveEdgeUrl).
+ */
+export function liveEdgeUrl(url: string, now: number = Date.now()): string {
+  return `${url}${url.includes("?") ? "&" : "?"}t=${now}`;
+}
 
 /** localStorage key of the listener's Icecast quality (Low/High toggle). */
 export const QUALITY_STORAGE_KEY = "spectado-player-quality";
@@ -57,12 +71,53 @@ export function streamRefetchInterval(stream: PublicStreamDTO | undefined, faili
   return isNotBroadcasting(stream) ? STREAM_INFO_RETRY_MS : STREAM_INFO_REFETCH_MS;
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
+function parseVariant(value: unknown): PublicIcecastVariantDTO {
+  if (!isRecord(value) || typeof value.url !== "string" || value.url === "") throw new Error("bad Icecast mount");
+  return {
+    url: value.url,
+    absoluteUrl: typeof value.absoluteUrl === "string" ? value.absoluteUrl : value.url,
+    codec: (typeof value.codec === "string" ? value.codec : "") as never,
+    contentType: typeof value.contentType === "string" ? value.contentType : "",
+    bitrateKbps: typeof value.bitrateKbps === "number" ? value.bitrateKbps : 0,
+  };
+}
+
+/**
+ * `GET /public/stream` checked by hand. Throws on an answer this player does not understand (another version of
+ * the api during an upgrade), which the caller treats as a failed poll. A 0.6 answer (`mode` instead of
+ * `preferred`) is accepted, as shared-types' PublicStreamSchema does.
+ */
+export function parsePublicStream(value: unknown): PublicStreamDTO {
+  if (!isRecord(value)) throw new Error("bad stream answer");
+  const preferred = "preferred" in value ? value.preferred : value.mode;
+  if (preferred !== "HLS" && preferred !== "ICECAST" && preferred !== null) throw new Error("bad preferred output");
+  const out: PublicStreamDTO = { preferred };
+  if (isRecord(value.hls)) {
+    if (typeof value.hls.url !== "string" || value.hls.url === "") throw new Error("bad HLS address");
+    out.hls = {
+      url: value.hls.url,
+      absoluteUrl: typeof value.hls.absoluteUrl === "string" ? value.hls.absoluteUrl : value.hls.url,
+    };
+  }
+  if (isRecord(value.icecast)) {
+    out.icecast = { low: parseVariant(value.icecast.low), high: parseVariant(value.icecast.high) };
+  }
+  return out;
+}
+
 /**
  * `GET /public/stream`, parsed. `fresh`: past the browser's HTTP cache (the answer carries a short max-age), for the
  * re-reads while the stream fails -- a cached answer would still name the output that was just switched off.
  */
-export async function fetchPublicStream(fresh: boolean): Promise<PublicStreamDTO> {
-  return PublicStreamSchema.parse(await apiClient.get<unknown>("/public/stream", fresh ? { cache: "no-cache" } : {}));
+export async function fetchPublicStream(fresh: boolean, apiBase: string = "/api"): Promise<PublicStreamDTO> {
+  const res = await fetch(`${apiBase}/public/stream`, {
+    headers: { Accept: "application/json" },
+    ...(fresh ? { cache: "no-cache" as const } : {}),
+  });
+  if (!res.ok) throw new Error(`GET /public/stream failed with status ${res.status}`);
+  return parsePublicStream(await res.json());
 }
 
 /**
