@@ -153,7 +153,17 @@ so do not write "verified by hand"). Rules:
   else does.
 - A new player text goes into the dictionary (`lib/i18n.ts`), not into the markup.
 
-User help (unreleased): operator docs are Markdown in `docs/help/` (readable on GitHub, linked from README) and
+v0.9.1 (Listeners page, dialog title bar and discard question, System Status on an outage; CHANGELOG) is released on
+the owner's instruction (2026-12-12; unit tests and a route check against the local dev stack only, not tried in a
+browser, so do not write "verified by hand"). Rules:
+- Every panel popup is `components/Modal.tsx`. A form dialog passes `dirty` from `useFormDirty({...every editable
+  field})` (`lib/formDirty.ts`) and closes through `<ModalCancelButton />`; only a successful save calls `onClose`
+  directly.
+- System Status must never show the last good `GET /status` answer as current while the request fails:
+  `lib/statusFallback.ts` draws the outage (keep its component list in step with `status.routes.ts`).
+- The Listeners page (`/listeners`) and `GET /status/played` are behind `system.view`, like the listener history.
+
+User help (released in 0.9.1): operator docs are Markdown in `docs/help/` (readable on GitHub, linked from README) and
 rendered in the panel at `/manage/help` (`apps/control-panel/src/help/`, own small renderer, no Markdown dependency).
 When a panel screen or on-air behaviour changes, update its help page in the same work. A new page also needs an
 entry in `help/manifest.ts` (section + panel routes for the top-bar Help link) and in `docs/help/README.md`; keep to
