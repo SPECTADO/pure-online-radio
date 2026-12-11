@@ -27,7 +27,8 @@ screenshots
 **/.npmrc
 _prompt.txt
 
-# Not read by any image build.
+# Not read by any image build, except docs/help: the control panel bundles those pages (src/help/content.ts).
 docs
+!docs/help
 deploy
 .github

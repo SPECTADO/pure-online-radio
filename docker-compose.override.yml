@@ -101,6 +101,8 @@ services:
     volumes:
       - "./apps/control-panel:/app/apps/control-panel"
       - "./packages:/app/packages"
+      # The help pages the panel bundles (apps/control-panel/src/help/content.ts), live like the source.
+      - "./docs/help:/app/docs/help"
       - "/app/node_modules"
       - "/app/apps/control-panel/node_modules"
     ports:

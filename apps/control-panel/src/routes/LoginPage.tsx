@@ -1,5 +1,5 @@
 import { FormEvent, useState } from "react";
-import { Navigate, useLocation, useNavigate, type Location } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate, type Location } from "react-router-dom";
 import { useAuthStore } from "../lib/authStore";
 
 /** Deep link ProtectedRoute bounced us from, including its query string and hash. */
@@ -84,6 +84,13 @@ export function LoginPage() {
         >
           {submitting ? "Signing in…" : "Sign in"}
         </button>
+
+        <p className="mt-4 text-center text-sm">
+          <Link to="/help" target="_blank" rel="noopener" className="text-slate-500 underline hover:text-slate-700">
+            Help
+            <span className="sr-only"> (opens in a new tab)</span>
+          </Link>
+        </p>
       </form>
     </div>
   );

@@ -7,6 +7,17 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+### Added
+
+- User guide for station operators in `docs/help/` (getting started, how the station decides what plays, library,
+  podcasts, queue, live mic, queue rules, clock wheels, schedule, external streams, stream settings, station and web
+  player, users and permissions, reports and status, troubleshooting, glossary), linked from the README.
+- In-panel **Help** at `/manage/help` showing the same pages, with search; readable without signing in. The top bar
+  has a **Help** link that opens the page for the current screen in a new tab, and the sign-in page links to it.
+- Screenshots in the help pages (`docs/help/images/`), taken from a fictional demo install; the tooling to retake them
+  is in `scripts/help-screenshots/`. The README's control-panel screenshots now use the same images (the old
+  `screenshots/` folder is gone).
+
 ## [0.9.0] - 2026-12-10
 
 No image starts as root any more. This is step 2 of two (`docs/briefs/v0.9.0-non-root-step2.md`); 0.8.5 made the

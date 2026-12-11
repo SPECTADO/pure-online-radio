@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { helpPathForRoute } from "../help/manifest";
 import { useAuthStore } from "../lib/authStore";
 import { showToast } from "../lib/toastStore";
 import { usePopover } from "../lib/usePopover";
@@ -19,6 +20,7 @@ export function TopBar() {
   const navigate = useNavigate();
   const { isOpen, setIsOpen, ref } = usePopover<HTMLDivElement>();
   const [changingPassword, setChangingPassword] = useState(false);
+  const { pathname } = useLocation();
 
   async function handleLogout() {
     setIsOpen(false);
@@ -45,6 +47,23 @@ export function TopBar() {
         <ListenerCountChip />
         <PresenceIndicator />
         <EncoderStatusBadge />
+        {/* The help page for the page on screen, in a new tab so the work in progress here stays open. */}
+        <Link
+          to={helpPathForRoute(pathname)}
+          target="_blank"
+          rel="noopener"
+          className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+        >
+          <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className="h-4 w-4 text-slate-400">
+            <path
+              fillRule="evenodd"
+              d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zM8.94 6.94a1.5 1.5 0 012.56 1.06c0 .46-.2.74-.62 1.06l-.33.25C9.9 9.77 9.25 10.4 9.25 11.5a.75.75 0 001.5 0c0-.4.18-.62.62-.96l.33-.25C12.4 9.79 13 9.1 13 8a3 3 0 10-6 0 .75.75 0 001.5 0c0-.41.17-.79.44-1.06zM10 15a1 1 0 100-2 1 1 0 000 2z"
+              clipRule="evenodd"
+            />
+          </svg>
+          Help
+          <span className="sr-only"> (opens in a new tab)</span>
+        </Link>
         {user && (
           <div ref={ref} className="relative">
             <button

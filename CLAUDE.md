@@ -153,6 +153,15 @@ so do not write "verified by hand"). Rules:
   else does.
 - A new player text goes into the dictionary (`lib/i18n.ts`), not into the markup.
 
+User help (unreleased): operator docs are Markdown in `docs/help/` (readable on GitHub, linked from README) and
+rendered in the panel at `/manage/help` (`apps/control-panel/src/help/`, own small renderer, no Markdown dependency).
+When a panel screen or on-air behaviour changes, update its help page in the same work. A new page also needs an
+entry in `help/manifest.ts` (section + panel routes for the top-bar Help link) and in `docs/help/README.md`; keep to
+the Markdown subset the renderer supports, link pages with relative `x.md` links and name panel places in bold
+instead of linking them — `helpContent.test.ts` fails otherwise. Screenshots live in `docs/help/images/` and are taken
+only from a fictional demo install (`scripts/help-screenshots/README.md`), never from real or dev data; retake the
+affected ones when a screen changes visibly.
+
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)
 whenever the status of a feature changes.
