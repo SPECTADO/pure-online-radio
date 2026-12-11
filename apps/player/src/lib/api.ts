@@ -32,9 +32,18 @@ export async function getJson(url: string): Promise<unknown> {
  * Station links are typed by the station's staff, and the player runs on other people's websites, so nothing else
  * (javascript:, data:) is ever written into an `href`. Null = not shown.
  */
+/** "name@host.tld": one @, no whitespace, slash or colon, and a dot inside the host part. Written without a regexp. */
+function isBareEmail(value: string): boolean {
+  const at = value.indexOf("@");
+  if (at <= 0 || at !== value.lastIndexOf("@")) return false;
+  for (const c of value) if (c === "/" || c === ":" || c.trim() === "") return false;
+  const dot = value.indexOf(".", at + 2);
+  return dot !== -1 && dot < value.length - 1;
+}
+
 export function safeHref(raw: string): string | null {
   const value = raw.trim();
-  if (/^[^\s@/:]+@[^\s@/:]+\.[^\s@/:]+$/.test(value)) return `mailto:${value}`;
+  if (isBareEmail(value)) return `mailto:${value}`;
   try {
     const url = new URL(value);
     return url.protocol === "http:" || url.protocol === "https:" || url.protocol === "mailto:" ? url.href : null;

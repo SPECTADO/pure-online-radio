@@ -19,7 +19,11 @@ const escapeHtml = (value: string) =>
   value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 /** `origin` without trailing slashes ("https://radio.example.com"). */
-const base = (origin: string) => origin.replace(/\/+$/, "");
+function base(origin: string): string {
+  let end = origin.length;
+  while (end > 0 && origin[end - 1] === "/") end--;
+  return origin.slice(0, end);
+}
 
 /**
  * The embed code: one script (the whole player, cached by the browser) and the player's tag. The tag may be placed
