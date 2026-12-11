@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { LoginPage } from "./routes/LoginPage";
@@ -25,11 +26,27 @@ import { ReportsPage } from "./routes/ReportsPage";
 import { NotFoundPage } from "./routes/NotFoundPage";
 import { RequirePermission } from "./components/RequirePermission";
 
+// The help pages (docs/help/*.md) are their own chunk: the main bundle does not grow with them.
+const HelpView = lazy(() => import("./help/HelpView").then((m) => ({ default: m.HelpView })));
+
+const helpElement = (
+  <Suspense
+    fallback={
+      <div className="flex h-screen w-screen items-center justify-center bg-white text-sm text-slate-500">Loading…</div>
+    }
+  >
+    <HelpView />
+  </Suspense>
+);
+
 export function App() {
   return (
     <BrowserRouter basename="/manage">
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        {/* Outside ProtectedRoute: the help holds no secrets and is useful before the first login. */}
+        <Route path="/help" element={helpElement} />
+        <Route path="/help/:slug" element={helpElement} />
 
         <Route element={<ProtectedRoute />}>
           <Route index element={<DashboardPage />} />

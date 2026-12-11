@@ -1,0 +1,24 @@
+1|212|261|329|392|Northern Lights|The Paper Kites Club|Aurora Nights|2021|0x1e3a8a|0x22d3ee
+2|185|293|369|440|Summer Static|Mila Vance|Bright Side|2022|0xf97316|0xfde047
+3|236|220|277|329|Slow River|Harbor & Pine|Quiet Water|2019|0x065f46|0xa7f3d0
+4|198|329|415|493|Neon Heartbeat|Kite Avenue|City Pulse|2023|0xdb2777|0x7c3aed
+5|224|246|311|370|Paper Planes at Dawn|Ellis Moore|First Light|2020||
+6|170|349|440|523|Golden Hour|Sunny Days Collective|Golden Hour|2022|0xeab308|0xf97316
+7|242|196|247|293|Velvet Midnight|Luna Grey|After Dark|2018|0x111827|0x6366f1
+8|205|392|494|587|Run to the Coast|The Wandering Few|Open Roads|2021||
+9|190|261|311|392|Static Bloom|Ivy Lane|Static Bloom|2023|0x9333ea|0xf472b6
+10|228|233|293|349|Glass Houses|Oskar Bell|Reflections|2017||
+11|176|311|392|466|Weekend Radio|Mila Vance|Bright Side|2022|0x0ea5e9|0xfde047
+12|239|174|220|261|Lanterns|Harbor & Pine|Quiet Water|2019||
+13|200|370|466|554|Electric Avenue Kids|Kite Avenue|City Pulse|2023||
+14|215|277|349|415|Silver Lining|Nora Fields|Silver Lining|2016|0x64748b|0xe2e8f0
+15|182|330|392|494|Coffee & Vinyl|The Paper Kites Club|Aurora Nights|2021||
+16|232|207|261|311|Moon Over Lisbon|Luna Grey|After Dark|2018||
+17|195|440|554|659|Hello Morning|Sunny Days Collective|Wake Up Call|2024|0xfacc15|0x38bdf8
+18|226|185|233|277|Distant Shores|The Wandering Few|Open Roads|2021||
+19|188|349|415|523|Polaroid Summer|Ivy Lane|Static Bloom|2023||
+20|240|164|207|246|Evening Tide|Nora Fields|Silver Lining|2016||
+21|179|392|466|587|Sunrise Drive|Ellis Moore|First Light|2020|0xfb923c|0xfef08a
+22|208|233|277|349|Old Records|Oskar Bell|Reflections|1998||
+23|221|293|349|440|Paper Moon Waltz|Clara Winter|Ballroom Tales|1987|0x78350f|0xfcd34d
+24|193|261|329|392|Rainy Tuesday|Clara Winter|Ballroom Tales|1987||

@@ -91,54 +91,59 @@ The manager control panel (`apps/control-panel`) is where a station operator run
 on-air status and mic control, the resolved playback queue, the song/jingle/ad library, Schedule rules, Clock
 Wheels, and encoder/stream configuration.
 
+**User guide:** step-by-step help for station operators (first sign-in, library, queue, clock wheels, schedule,
+relays, stream settings, users, reports, troubleshooting) is in [`docs/help/`](docs/help/README.md). The same pages
+are built into the control panel under **Help** (`/manage/help`, readable without signing in), and the **Help** link in
+the panel's top bar opens the page for the screen you are on.
+
 <table>
 <tr>
 <td width="50%">
-<img src="screenshots/dashboard.png" alt="Dashboard">
+<img src="docs/help/images/dashboard.png" alt="Dashboard">
 <br><sub><b>Dashboard</b> — now playing, on-air/mic controls with auto-ducking volume, the upcoming queue, scratch pad jingle buttons, and quick-add search.</sub>
 </td>
 <td width="50%">
-<img src="screenshots/queue.png" alt="Queue">
+<img src="docs/help/images/queue.png" alt="Queue">
 <br><sub><b>Queue</b> — the full resolved queue (scheduled, rotation, and manual items) with per-item removal and a live "planned till" horizon.</sub>
 </td>
 </tr>
 <tr>
 <td width="50%">
-<img src="screenshots/library-songEdit.png" alt="Song editor">
+<img src="docs/help/images/song-edit.png" alt="Song editor">
 <br><sub><b>Library</b> — song metadata, tags/categories, and a waveform editor for per-track crossfade mix-in/mix-out points.</sub>
 </td>
 <td width="50%">
-<img src="screenshots/schedule-edit.png" alt="Schedule rule editor">
+<img src="docs/help/images/schedule-rule.png" alt="Schedule rule editor">
 <br><sub><b>Schedule</b> — recurring or one-off rules (day/time window, repeat interval, insertion timing) that fire an ordered list of songs/jingles/ads.</sub>
 </td>
 </tr>
 <tr>
 <td width="50%">
-<img src="screenshots/clockWheels.png" alt="Clock Wheels">
+<img src="docs/help/images/clock-wheels.png" alt="Clock Wheels">
 <br><sub><b>Clock Wheels</b> — a weekly grid showing which rotation wheel is active for each day/time slot.</sub>
 </td>
 <td width="50%">
-<img src="screenshots/clockWheels-edit.png" alt="Clock Wheel editor">
+<img src="docs/help/images/clock-wheel-edit.png" alt="Clock Wheel editor">
 <br><sub><b>Clock Wheel editor</b> — day/time windows plus ordered pick-rule steps (category/tag filter + selection strategy) that fill the rotation.</sub>
 </td>
 </tr>
 <tr>
 <td width="50%">
-<img src="screenshots/settings-queueRules.png" alt="Queue Rules settings">
+<img src="docs/help/images/queue-rules.png" alt="Queue Rules settings">
 <br><sub><b>Queue Rules</b> — planning horizon, default crossfade timing, and artist/album/song separation rules for rotation fill.</sub>
 </td>
 <td width="50%">
-<img src="screenshots/settings-streamSettings.png" alt="Stream Settings">
+<img src="docs/help/images/stream-settings.png" alt="Stream Settings">
 <br><sub><b>Stream Settings</b> — an HLS and an Icecast card (each with an Enabled switch, codec and bitrates; HLS also segment length/count and the Low-Latency HLS toggle). The listener URLs of the enabled outputs are on top.</sub>
 </td>
 </tr>
 <tr>
 <td width="50%">
-<img src="screenshots/systemStatus.png" alt="System Status">
+<img src="docs/help/images/system-status.png" alt="System Status">
 <br><sub><b>System Status</b> — per-component health and uptime, the last 24 hours of listeners, current queue depth, library/storage breakdown, and a diagram of how the web server routes requests to each module.</sub>
 </td>
 <td width="50%">
-<img src="screenshots/settings-userPermissions.png" alt="User permissions">
+<img src="docs/help/images/user-edit.png" alt="User permissions">
 <br><sub><b>Users</b> — editing a user: a permission template or a custom set of individual permissions (library, on air, live mic, settings, reports), next to the role and a password reset.</sub>
 </td>
 </tr>
@@ -218,6 +223,7 @@ elements); browsers without it can only monitor on the system default output.
 
 - [Quick install](#quick-install)
 - [Control panel](#control-panel)
+- [User guide (help for station operators)](docs/help/README.md)
 - [How it works](#how-it-works)
 - [Architecture](#architecture)
 - [Data model](#data-model)
@@ -1976,6 +1982,14 @@ audit-logged (`CommandAuditLog` in Postgres) server-side.
 ## Implementation status
 
 The project started as an infrastructure-first scaffold; every feature below has since been implemented. Current breakdown:
+
+**Unreleased: user guide / in-panel Help.** Operator documentation in [`docs/help/`](docs/help/README.md) (18 pages,
+Markdown readable on GitHub), rendered by the control panel at `/manage/help` (no sign-in needed) by a small
+dependency-free Markdown renderer (`apps/control-panel/src/help/`, lazily loaded chunk); the top bar's **Help** link
+opens the page for the current screen (`helpPathForRoute` in `help/manifest.ts`). `helpContent.test.ts` lints the pages
+(manifest, links, anchors, images, supported Markdown subset); screenshots come from a fictional demo install
+(`scripts/help-screenshots/`). Pages were fact-checked against the code; not yet clicked
+through in a browser.
 
 **v0.8.0 (security fixes) — released on the owner's instruction (2026-12-09).** Seven findings of a security review
 of the code are fixed ([Security](#security), [CHANGELOG](CHANGELOG.md)): stored XSS through the type of an
