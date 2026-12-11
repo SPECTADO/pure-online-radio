@@ -16,8 +16,9 @@ file.**
 **Upgrading: take the new compose file first**, then start: re-run `install.sh` (it keeps your `.env`), or copy
 `deploy/docker-compose.yml` over yours, then `docker compose pull && docker compose up -d`. Its one-shot
 `volume-owner` service hands every volume to uid/gid 1000:1000 (ownership only, nothing is rewritten; a library of
-60 000 files took under a second in the 0.8.5 tests) and the services start after it. No migration, no new secret,
-no new setting. What happens **with an older compose file**:
+60 000 files took under a second in the 0.8.5 tests) and the services start after it. One database migration (a
+column for the web player's colours), applied automatically on start as always; no new secret, no new environment
+variable. What happens **with an older compose file**:
 
 - *Older than 0.8.5* (you only ever pulled images): **the stack does not come up.** `garage` now runs as uid 1000,
   its volumes are still root-owned, it logs "Cannot open LMDB database: Permission denied", stays unhealthy, and the
