@@ -2,7 +2,7 @@
 spoor_id: ec8f5890-40af-403b-8627-739a862fe634
 adr: 41
 title: Web player (0.9.0) is one dependency-free custom element in one stable script, /embed/player.js, used by the page, the popup and embeds
-status: proposed
+status: accepted
 date: 2026-12-11
 deciders: [ladislav.soukup@gmail.com]
 drafted_from: [m126]
