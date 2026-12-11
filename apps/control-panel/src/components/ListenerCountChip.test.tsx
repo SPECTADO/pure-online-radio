@@ -1,6 +1,8 @@
 // TopBar listener chip (v0.5.0, v0.7.0): the number is the total of the running outputs, the tooltip names the split. Server-rendered like PresenceIndicator.test.tsx.
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import type { AuthUserDTO } from "@spectado/shared-types";
 
 // react-dom/server reads zustand stores from their *initial* state; read the live state instead.
 vi.mock("zustand", async () => {
@@ -15,6 +17,7 @@ vi.mock("zustand", async () => {
 });
 
 const { useListenerStore } = await import("../lib/listenerStore");
+const { useAuthStore } = await import("../lib/authStore");
 const { ListenerCountChip, listenerChipAriaLabel, listenerChipTooltip } = await import("./ListenerCountChip");
 
 const AT = "2026-12-08T12:00:00.000Z";
@@ -41,5 +44,28 @@ describe("ListenerCountChip", () => {
     const html = renderToStaticMarkup(<ListenerCountChip />);
     expect(html).toContain(">7</span>");
     expect(html).toContain('title="Listeners (HLS 5 + Icecast 2, all players)"');
+  });
+});
+
+describe("ListenerCountChip link", () => {
+  const userWith = (permissions: string[]) =>
+    ({ id: "u1", username: "pat", displayName: null, role: "MANAGER", permissions }) as unknown as AuthUserDTO;
+  const render = () =>
+    renderToStaticMarkup(
+      <MemoryRouter>
+        <ListenerCountChip />
+      </MemoryRouter>,
+    );
+
+  it("links to the Listeners page for a user with system.view", () => {
+    useListenerStore.setState({ count: { listeners: 3, hls: 3, icecast: 0, at: AT } });
+    useAuthStore.setState({ user: userWith(["system.view"]) });
+    expect(render()).toContain('href="/listeners"');
+  });
+
+  it("is plain text for a user without it", () => {
+    useListenerStore.setState({ count: { listeners: 3, hls: 3, icecast: 0, at: AT } });
+    useAuthStore.setState({ user: userWith([]) });
+    expect(render()).not.toContain("href=");
   });
 });

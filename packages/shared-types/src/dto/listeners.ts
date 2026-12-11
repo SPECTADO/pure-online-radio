@@ -46,8 +46,9 @@ export const ListenerCountSchema = z.preprocess(
 );
 export type ListenerCountDTO = z.infer<typeof ListenerCountSchema>;
 
-/** Longest window `GET /status/listeners/history` serves; larger `hours` values are clamped to it. */
-export const LISTENER_HISTORY_MAX_HOURS = 48;
+/** Longest window `GET /status/listeners/history` serves (30 days, the Listeners page); larger `hours` values are
+ * clamped to it. */
+export const LISTENER_HISTORY_MAX_HOURS = 30 * 24;
 /** Default window of `GET /status/listeners/history` (the System Status chart). */
 export const LISTENER_HISTORY_DEFAULT_HOURS = 24;
 
@@ -75,7 +76,7 @@ export const ListenerHistoryBucketSchema = z.object({
 });
 export type ListenerHistoryBucketDTO = z.infer<typeof ListenerHistoryBucketSchema>;
 
-/** GET /status/listeners/history (System Status chart, `system.view`). */
+/** GET /status/listeners/history (System Status and Listeners page charts, `system.view`). */
 export const ListenerHistorySchema = z.object({
   hours: z.number().int().positive(),
   /** 5 for windows up to 24 h, 10 above. */

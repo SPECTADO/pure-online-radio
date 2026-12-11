@@ -17,14 +17,17 @@ describe("historyWindow", () => {
     expect(bucketMinutesFor(24)).toBe(5);
     expect(bucketMinutesFor(25)).toBe(10);
     expect(bucketMinutesFor(48)).toBe(10);
+    expect(bucketMinutesFor(49)).toBe(60);
+    expect(bucketMinutesFor(720)).toBe(60);
   });
 });
 
 describe("ListenerHistoryQuerySchema", () => {
-  it("defaults to 24 h, clamps to 48 h and rejects nonsense", () => {
+  it("defaults to 24 h, clamps to 30 days and rejects nonsense", () => {
     expect(ListenerHistoryQuerySchema.parse({}).hours).toBe(24);
     expect(ListenerHistoryQuerySchema.parse({ hours: "6" }).hours).toBe(6);
-    expect(ListenerHistoryQuerySchema.parse({ hours: "500" }).hours).toBe(48);
+    expect(ListenerHistoryQuerySchema.parse({ hours: "720" }).hours).toBe(720);
+    expect(ListenerHistoryQuerySchema.parse({ hours: "5000" }).hours).toBe(720);
     expect(ListenerHistoryQuerySchema.safeParse({ hours: "0" }).success).toBe(false);
     expect(ListenerHistoryQuerySchema.safeParse({ hours: "abc" }).success).toBe(false);
     expect(ListenerHistoryQuerySchema.safeParse({ hours: "1.5" }).success).toBe(false);

@@ -96,6 +96,11 @@ relays, stream settings, users, reports, troubleshooting) is in [`docs/help/`](d
 are built into the control panel under **Help** (`/manage/help`, readable without signing in), and the **Help** link in
 the panel's top bar opens the page for the screen you are on.
 
+**Dialogs:** every panel popup is `apps/control-panel/src/components/Modal.tsx` (a fixed title bar with the ✕, a
+scrolling body, Escape, focus trap). A form dialog passes `dirty` from `useFormDirty({ ...every editable field })`
+(`lib/formDirty.ts`) and uses `<ModalCancelButton />`, so ✕, Cancel and Escape ask before unsaved changes are
+dropped; a successful save calls `onClose` directly and is not asked.
+
 <table>
 <tr>
 <td width="50%">
@@ -1177,7 +1182,7 @@ spec `docs/briefs/v0.4.0-multi-user.md`.
   `permissions` drive `apps/control-panel/src/lib/permissions.tsx`: `useCan(key | key[])`, `<Can perm>`,
   `gateProps(allowed, key)` and the `RequirePermission` route element. The rules:
   - **Pages** the api refuses to read are hidden from the nav and replaced by a "No permission" panel if opened by
-    URL: Stream Settings (`settings.stream`), System Status (`system.view`), Users (`users.manage`), Audit Log
+    URL: Stream Settings (`settings.stream`), System Status and Listeners (`system.view`), Users (`users.manage`), Audit Log
     (`audit.view`), Reports (`reports.view`). A nav group with no visible entry disappears. Every other page stays readable.
   - **Whole sections** the user can do nothing with are **hidden**: Quick Add (`queue.manage`), the podcast
     subscribe form (`library.podcasts.subscribe`), the voice-track recorder (`library.voicetracks.upload`), the
@@ -1480,13 +1485,19 @@ data per minute and per played item. Design and rejected alternatives:
   `source`, is read as all HLS or all Icecast); `GET /status/listeners` (any logged-in user) returns the same shape
   computed on the spot. The chip's tooltip shows the split. The panel loads it once (and after a NATS reconnect), then follows the subject
   (`apps/control-panel/src/lib/listenerStore.ts`, `ListenerCountChip`).
-- **Last 24 hours.** `GET /status/listeners/history?hours=24` (`system.view`, like `GET /status`; `hours` 1–48,
-  default 24, larger values are clamped to 48) returns the minute samples of the window in 5-minute buckets (10-minute
-  above 24 h) with `avg` (mean of the minutes' total) and `max` (highest minute peak), each bucket also with `avgHls` and
+- **Last 24 hours and 30 days.** `GET /status/listeners/history?hours=24` (`system.view`, like `GET /status`; `hours`
+  1–720, default 24, larger values are clamped to 720 = 30 days) returns the minute samples of the window in 5-minute
+  buckets (10-minute up to 48 h, hourly above) with `avg` (mean of the minutes' total) and `max` (highest minute peak), each bucket also with `avgHls` and
   `avgIcecast` (they add up to `avg`), `null` for buckets without samples, plus the window's `average` (and
   `averageHls`/`averageIcecast`), `peak`/`peakAt`, the live `current` count (with its split) and `StationSettings.timeZone`
-  (`ListenerHistorySchema` in `packages/shared-types/src/dto/listeners.ts`). The System Status page charts it under
-  Components (refreshed every minute, hour ticks in the station time zone; stretches without data are shaded).
+  (`ListenerHistorySchema` in `packages/shared-types/src/dto/listeners.ts`). The System Status page charts the last
+  24 h under Components (refreshed every minute, hour ticks in the station time zone; stretches without data are
+  shaded); the **Listeners** page (`/listeners`, `system.view`, opened by clicking the top-bar listener count) charts
+  24 h and 30 days (day ticks; refreshed every 5 minutes).
+- **What played.** `GET /status/played?hours=6` (`system.view`; `hours` 1–24, default 6) lists every
+  `PlaybackHistoryEntry` that started in the window, newest first, with the title/artist snapshots, kind, source,
+  start/end, duration and `listenersAtStart` (`PlayedHistorySchema` in `packages/shared-types/src/dto/played.ts`). The
+  Listeners page shows it below the charts, refreshed every 30 s.
 - **Minute samples.** On each minute boundary the api upserts a `ListenerSample {at (minute start, UTC), listeners,
   peak, hlsListeners, icecastListeners}`. Each source has its own sampler (`listenerSampler.ts`, typed against the
   `ListenerSource` interface in `listenerSource.ts`) and `listenerCounting.ts` combines them: `hlsListeners` is HLS's

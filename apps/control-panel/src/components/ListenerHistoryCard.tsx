@@ -2,23 +2,32 @@ import { useQuery } from "@tanstack/react-query";
 import type { ListenerHistoryDTO } from "@spectado/shared-types";
 import { apiClient, ApiError } from "../lib/apiClient";
 import { formatTimeOfDay } from "../lib/format";
-import { hourTicks, usableTimeZone } from "../lib/listenerHistory";
+import { dayTicks, hourTicks, usableTimeZone } from "../lib/listenerHistory";
 import { useTimeFormat } from "../lib/useTimeFormat";
 import { ListenerSeriesChart } from "./ListenersChart";
 
-const HOURS = 24;
-export const LISTENER_HISTORY_KEY = ["status", "listeners", "history", HOURS];
+export const listenerHistoryKey = (hours: number) => ["status", "listeners", "history", hours];
 
-/** System Status: listeners over the last 24 h (GET /status/listeners/history, `system.view`), refreshed every minute. */
-export function ListenerHistoryCard() {
+/** "24 h" up to two days, "30 days" above. */
+export function periodLabel(hours: number): string {
+  return hours <= 48 ? `${hours} h` : `${Math.round(hours / 24)} days`;
+}
+
+/**
+ * Listeners over the last `hours` (GET /status/listeners/history, `system.view`): 24 h on System Status and the
+ * Listeners page, 30 days on the Listeners page. Refreshed every minute (a day) or every 5 minutes (longer).
+ */
+export function ListenerHistoryCard({ hours = 24 }: { hours?: number }) {
   const query = useQuery({
-    queryKey: LISTENER_HISTORY_KEY,
-    queryFn: () => apiClient.get<ListenerHistoryDTO>(`/status/listeners/history?hours=${HOURS}`),
-    refetchInterval: 60_000,
+    queryKey: listenerHistoryKey(hours),
+    queryFn: () => apiClient.get<ListenerHistoryDTO>(`/status/listeners/history?hours=${hours}`),
+    refetchInterval: hours <= 48 ? 60_000 : 300_000,
   });
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-6">
-      <h2 className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400">Listeners — last 24 hours</h2>
+      <h2 className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400">
+        Listeners — last {hours <= 48 ? `${hours} hours` : `${Math.round(hours / 24)} days`}
+      </h2>
       {query.isLoading && <p className="text-sm text-slate-500">Loading…</p>}
       {query.isError && (
         <p className="text-sm text-red-700">
@@ -33,21 +42,20 @@ export function ListenerHistoryCard() {
 export function ListenerHistoryView({ history }: { history: ListenerHistoryDTO }) {
   const timeFormat = useTimeFormat();
   const timeZone = usableTimeZone(history.timeZone);
-  const ticks = hourTicks(
-    history.buckets.map((b) => b.start),
-    history.bucketMinutes,
-    timeZone,
-    3,
-    timeFormat,
-  );
+  const starts = history.buckets.map((b) => b.start);
+  const multiDay = history.hours > 48;
+  const ticks = multiDay ? dayTicks(starts, timeZone, 3) : hourTicks(starts, history.bucketMinutes, timeZone, 3, timeFormat);
+  const period = periodLabel(history.hours);
   const peakTime =
     history.peakAt &&
-    new Date(history.peakAt).toLocaleTimeString([], {
+    new Date(history.peakAt).toLocaleString([], {
       timeZone,
+      ...(multiDay ? { day: "numeric", month: "short" } : {}),
       hour: "numeric",
       minute: "2-digit",
       hour12: timeFormat === "12h",
     });
+  const bucket = history.bucketMinutes >= 60 ? `${history.bucketMinutes / 60}-hour` : `${history.bucketMinutes}-minute`;
 
   return (
     <div className="flex flex-col gap-4">
@@ -58,12 +66,12 @@ export function ListenerHistoryView({ history }: { history: ListenerHistoryDTO }
           sub={`HLS ${history.current.hls} · Icecast ${history.current.icecast}`}
         />
         <Stat
-          label="Peak (24 h)"
+          label={`Peak (${period})`}
           value={history.peak !== null ? String(history.peak) : "—"}
           sub={peakTime ? `at ${peakTime}` : null}
         />
         <Stat
-          label="Average (24 h)"
+          label={`Average (${period})`}
           value={history.average !== null ? history.average.toFixed(1) : "—"}
           sub={averageSplit(history)}
         />
@@ -71,14 +79,14 @@ export function ListenerHistoryView({ history }: { history: ListenerHistoryDTO }
       <ListenerSeriesChart
         points={history.buckets}
         ticks={ticks}
-        avgLabel={`${history.bucketMinutes}-minute average`}
-        maxLabel={`${history.bucketMinutes}-minute peak`}
+        avgLabel={`${bucket} average`}
+        maxLabel={`${bucket} peak`}
         summary={
           <>
             {timeZone ?? "browser time"} · updated {formatTimeOfDay(Date.parse(history.current.at), timeFormat)}
           </>
         }
-        ariaLabel={`Listeners over the last ${history.hours} hours; peak ${history.peak ?? "none"}`}
+        ariaLabel={`Listeners over the last ${period}; peak ${history.peak ?? "none"}`}
         emptyText="No listener data yet."
         area
         markGaps

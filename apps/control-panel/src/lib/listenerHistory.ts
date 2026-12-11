@@ -48,3 +48,21 @@ export function hourTicks(
   });
   return ticks;
 }
+
+/**
+ * X-axis ticks for a multi-day history (hourly buckets): the bucket holding each local midnight, every `everyDays`
+ * days counted back from the newest one, labelled "12 Dec" in `timeZone`. Ticks within `edge` points of either end
+ * are dropped so their labels don't run off the plot.
+ */
+export function dayTicks(starts: readonly string[], timeZone: string | undefined, everyDays: number, edge = 6): ChartTick[] {
+  const hourFmt = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "numeric", hourCycle: "h23" });
+  const dayFmt = new Intl.DateTimeFormat("en-GB", { timeZone, day: "numeric", month: "short" });
+  const midnights: ChartTick[] = [];
+  starts.forEach((iso, index) => {
+    const date = new Date(iso);
+    if (Number(hourFmt.format(date)) === 0) midnights.push({ index, label: dayFmt.format(date) });
+  });
+  return midnights
+    .filter((_tick, i) => (midnights.length - 1 - i) % everyDays === 0)
+    .filter((tick) => tick.index >= edge && tick.index <= starts.length - 1 - edge);
+}

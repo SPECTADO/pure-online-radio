@@ -44,12 +44,13 @@ The station name is at the top of the sidebar. Below it:
 | **Library** | **Songs Library**, **Jingles Library**, **Ads Library**, **Voice Track**, **Podcasts**, **Categories**. |
 | **Schedule** | **Schedule**, **External Streams**, **Clock Wheels**. |
 | **Settings** | **Station Settings**, **Web Player**, **Stream Settings**, **Queue Rules**, **Scratch Pad**, **Users**, **Audit Log**. |
+| **Listeners** | Listener charts for 24 hours and 30 days, and what played in the last 6 hours. |
 | **Reports** | Listener and play reports. |
 | **System Status** | Health of every part of the system. |
 
 **Library**, **Schedule** and **Settings** are groups: click the name to open or close them. At the bottom of the sidebar are the version number and a **GitHub** link.
 
-Some entries are hidden from users who lack the permission for them: **Stream Settings**, **Users**, **Audit Log**, **Reports** and **System Status**. A group with no visible entry disappears. Pages every user may read stay visible, but buttons a user may not use are disabled with a tooltip that names the missing permission. See [Users, permissions and the audit log](users-and-permissions.md).
+Some entries are hidden from users who lack the permission for them: **Stream Settings**, **Users**, **Audit Log**, **Listeners**, **Reports** and **System Status**. A group with no visible entry disappears. Pages every user may read stay visible, but buttons a user may not use are disabled with a tooltip that names the missing permission. See [Users, permissions and the audit log](users-and-permissions.md).
 
 While anyone is on the live mic, a red **ON AIR** box appears at the top of the sidebar on every page, with one row per presenter and a stop button. See [Live mic and the Monitor](live-mic-and-monitor.md).
 
@@ -58,7 +59,7 @@ While anyone is on the live mic, a red **ON AIR** box appears at the top of the 
 From left to right:
 
 - **Monitor** (a pill, for example **Monitor off** or **Stream · ~6 s behind**). Click it to listen to the station from the panel: **Off**, **Stream** (the real broadcast, a few seconds behind) or **Realtime** (an approximation with no delay). The mode always starts **Off** after a page reload. See [Live mic and the Monitor](live-mic-and-monitor.md).
-- **Listener count** (a headphone icon and a number). The current number of listeners, HLS plus Icecast; hover it to see the split. It appears once the first reading arrives. It includes the panel's own Stream monitor. See [Reports, listeners and system status](reports-and-status.md).
+- **Listener count** (a headphone icon and a number). The current number of listeners, HLS plus Icecast; hover it to see the split, click it to open the **Listeners** page (with the **System status** permission). It appears once the first reading arrives. It includes the panel's own Stream monitor. See [Reports, listeners and system status](reports-and-status.md).
 - **Who is online** (for example **2 online** and round initials chips). Everyone signed in to the panel. A chip is grey when online, amber when that user has the mic ready, red when on air (pulsing while talking). A small green dot marks users who can control the broadcast. Click it for the full list.
 - **Encoder status badge**. Whether the station is actually broadcasting:
 
@@ -75,6 +76,10 @@ From left to right:
 - **Your account menu** (your name, a dot, and your role). See below.
 
 When no output is running, a yellow banner on every page also says **The station is not broadcasting.** Users who may change stream settings get an **Open Stream Settings** link in it. See [Stream settings: HLS and Icecast](stream-settings.md).
+
+### Dialogs
+
+Editing and uploading happen in dialogs over the page. The title bar with the **✕** stays at the top while you scroll a long dialog. **✕**, **Cancel** and the Escape key close it; if you changed something and did not save, the dialog first asks **Close and discard them?**: click **Keep editing** to go back to your changes (Escape does the same) or **Discard changes** to close.
 
 ### Your account menu
 

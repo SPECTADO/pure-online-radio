@@ -17,6 +17,7 @@ import { formatBytes, formatTimeOfDay, formatUptime } from "../lib/format";
 import { useTimeFormat } from "../lib/useTimeFormat";
 import { describeOutputState, type OutputStateView } from "../lib/streamApply";
 import { useEncoderHeartbeat } from "../lib/useEncoderStatus";
+import { statusOutage } from "../lib/statusFallback";
 import { ListenerHistoryCard } from "../components/ListenerHistoryCard";
 import { WebRoutingDiagram } from "../components/WebRoutingDiagram";
 
@@ -38,50 +39,64 @@ export function SystemStatusPage() {
       ? { hls: !heartbeat.status.outputs.hls.running, icecast: !heartbeat.status.outputs.icecast.running }
       : undefined;
 
+  // GET /status failed while the page is open: react-query keeps the last good answer, which would show every
+  // component green. Draw what the failure says instead (lib/statusFallback.ts) and no stale numbers.
+  const outage = query.isError ? statusOutage(query.error) : null;
+  const shown = outage ? null : status;
+
   return (
     <div className="flex flex-col gap-6">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold text-slate-900">System Status</h1>
         {status && (
           <span className="text-sm text-slate-500">
-            Updated {formatTimeOfDay(new Date(status.generatedAt).getTime(), timeFormat)}
+            {outage ? "Last good answer" : "Updated"} {formatTimeOfDay(new Date(status.generatedAt).getTime(), timeFormat)}
           </span>
         )}
       </div>
 
       {query.isLoading && <p className="text-sm text-slate-500">Loading…</p>}
       {query.isError && (
-        <div className="rounded-md bg-red-50 px-4 py-3 text-sm text-red-700">
-          Couldn't load system status: {query.error instanceof ApiError ? query.error.message : "request failed"}
+        <div role="alert" className="rounded-md bg-red-50 px-4 py-3 text-sm text-red-700">
+          Couldn't load system status: {outage ? outage.summary : query.error instanceof ApiError ? query.error.message : "request failed"}
+          {outage && " Checking again every 10 seconds."}
         </div>
       )}
 
-      {status && (
+      {outage && (
         <>
-          <NoOutputWarning components={status.components} />
-          <ComponentsSection components={status.components} />
+          <ComponentsSection components={outage.components} />
+          <EncoderOutputsSection />
+          <WebRoutingDiagram components={outage.components} outputsOff={outputsOff} />
+        </>
+      )}
+
+      {shown && (
+        <>
+          <NoOutputWarning components={shown.components} />
+          <ComponentsSection components={shown.components} />
           <EncoderOutputsSection />
           <ListenerHistoryCard />
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-            {status.queue !== null ? (
-              <QueueSection queue={status.queue} />
+            {shown.queue !== null ? (
+              <QueueSection queue={shown.queue} />
             ) : (
               <UnavailableSection title="Queue" />
             )}
             <div className="lg:col-span-2">
-              {status.library || status.storage ? (
-                <LibraryAndStorageSection library={status.library} storage={status.storage} />
+              {shown.library || shown.storage ? (
+                <LibraryAndStorageSection library={shown.library} storage={shown.storage} />
               ) : (
                 <UnavailableSection title="Library & Storage" />
               )}
             </div>
           </div>
-          {status.library ? (
-            <CategoryBreakdownSection byCategory={status.library.byCategory} />
+          {shown.library ? (
+            <CategoryBreakdownSection byCategory={shown.library.byCategory} />
           ) : (
             <UnavailableSection title="Active items by category" />
           )}
-          <WebRoutingDiagram components={status.components} outputsOff={outputsOff} />
+          <WebRoutingDiagram components={shown.components} outputsOff={outputsOff} />
         </>
       )}
     </div>
@@ -136,7 +151,14 @@ function EncoderOutputsSection() {
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-6">
       <h2 className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-400">Outputs</h2>
-      {heartbeat ? <EncoderOutputs outputs={heartbeat.status.outputs} /> : <p className="text-sm text-slate-500">Waiting for the encoder…</p>}
+      {!heartbeat ? (
+        <p className="text-sm text-slate-500">Waiting for the encoder…</p>
+      ) : Date.now() - heartbeat.receivedAt > HEARTBEAT_STALE_MS ? (
+        // A stale heartbeat (encoder or the realtime link down) would show outputs that may have stopped long ago.
+        <p className="text-sm text-red-600">No fresh heartbeat from the encoder: what its outputs do is unknown.</p>
+      ) : (
+        <EncoderOutputs outputs={heartbeat.status.outputs} />
+      )}
     </section>
   );
 }

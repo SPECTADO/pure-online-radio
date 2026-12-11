@@ -9,10 +9,11 @@ import {
   triggerToFormState,
   type TriggerFormState,
 } from "../lib/scheduleTrigger";
-import { Modal } from "./Modal";
+import { Modal, ModalCancelButton } from "./Modal";
 import { ScheduleTriggerFields } from "./ScheduleTriggerFields";
 import { ScheduleItemPicker, type PickedScheduleItem } from "./ScheduleItemPicker";
 import { newId } from "../lib/id";
+import { useFormDirty } from "../lib/formDirty";
 
 const inputClass =
   "w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500";
@@ -63,6 +64,7 @@ export function ScheduleRuleModal({
       [],
   );
   const [error, setError] = useState<string | null>(null);
+  const { dirty } = useFormDirty({ name, isActive, trigger, items });
 
   const mutation = useMutation({
     mutationFn: (payload: unknown) =>
@@ -103,7 +105,7 @@ export function ScheduleRuleModal({
   }
 
   return (
-    <Modal title={rule ? `Edit "${rule.name}"` : "New schedule rule"} onClose={onClose} wide>
+    <Modal title={rule ? `Edit "${rule.name}"` : "New schedule rule"} onClose={onClose} dirty={dirty} wide>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <label>
           <span className={labelClass}>Name</span>
@@ -131,13 +133,7 @@ export function ScheduleRuleModal({
         {error && <div className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
 
         <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-          >
-            Cancel
-          </button>
+          <ModalCancelButton />
           <button
             type="submit"
             disabled={mutation.isPending}

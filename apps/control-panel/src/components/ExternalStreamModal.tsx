@@ -5,9 +5,10 @@ import { apiClient, ApiError } from "../lib/apiClient";
 import { showToast } from "../lib/toastStore";
 import { fromDatetimeLocalValue, toDatetimeLocalValue } from "../lib/format";
 import { DEFAULT_TRIGGER_FORM_STATE, triggerFormStateToPayload, triggerToFormState } from "../lib/scheduleTrigger";
-import { Modal } from "./Modal";
+import { Modal, ModalCancelButton } from "./Modal";
 import { ScheduleTriggerFields } from "./ScheduleTriggerFields";
 import { DateTimePicker } from "./DateTimePicker";
+import { useFormDirty } from "../lib/formDirty";
 
 const inputClass =
   "w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500";
@@ -26,6 +27,7 @@ export function ExternalStreamModal({ stream, onClose }: { stream?: ExternalStre
     stream?.durationMs ? String(Math.round(stream.durationMs / 60_000)) : "",
   );
   const [error, setError] = useState<string | null>(null);
+  const { dirty } = useFormDirty({ name, url, trigger, endBehavior, endAt, durationMinutes });
 
   const mutation = useMutation({
     mutationFn: (payload: unknown) =>
@@ -62,7 +64,7 @@ export function ExternalStreamModal({ stream, onClose }: { stream?: ExternalStre
   }
 
   return (
-    <Modal title={stream ? `Edit "${stream.name}"` : "New external stream"} onClose={onClose} wide>
+    <Modal title={stream ? `Edit "${stream.name}"` : "New external stream"} onClose={onClose} dirty={dirty} wide>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <div className="grid grid-cols-2 gap-4">
           <label>
@@ -120,13 +122,7 @@ export function ExternalStreamModal({ stream, onClose }: { stream?: ExternalStre
         {error && <div className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
 
         <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-          >
-            Cancel
-          </button>
+          <ModalCancelButton />
           <button
             type="submit"
             disabled={mutation.isPending}

@@ -4,11 +4,12 @@ import type { MetadataSearchResultDTO, SongDTO, StationSettingsDTO } from "@spec
 import { resolveMixPoints } from "@spectado/shared-types";
 import { apiClient, apiUrl, ApiError } from "../lib/apiClient";
 import { showToast } from "../lib/toastStore";
-import { Modal } from "./Modal";
+import { Modal, ModalCancelButton } from "./Modal";
 import { CategoryPicker } from "./CategoryPicker";
 import { WaveformEditor } from "./WaveformEditor";
 import { gateProps, useCan } from "../lib/permissions";
 import { changedRightsFields, rightsFormValues } from "../lib/songRights";
+import { useFormDirty } from "../lib/formDirty";
 
 const DEFAULT_MIX_DURATIONS_MS = { defaultMixInDurationMs: 5000, defaultMixOutDurationMs: 5000 };
 
@@ -48,6 +49,10 @@ export function SongEditModal({ song, onClose }: { song: SongDTO; onClose: () =>
   const [mixInDurationMs, setMixInDurationMs] = useState(song.mixInDurationMs);
   const [mixOutPointMs, setMixOutPointMs] = useState(song.mixOutPointMs);
   const [mixOutDurationMs, setMixOutDurationMs] = useState(song.mixOutDurationMs);
+  const { dirty, markClean } = useFormDirty({
+    ...{ title, artist, album, composer, lyricist, publisher, isrc, year, tags, categoryIds, isActive },
+    ...{ newAudioFile, newCoverArt, removeCoverArt, mixInPointMs, mixInDurationMs, mixOutPointMs, mixOutDurationMs },
+  });
 
   const stationSettingsQuery = useQuery({
     queryKey: ["settings", "station"],
@@ -82,6 +87,8 @@ export function SongEditModal({ song, onClose }: { song: SongDTO; onClose: () =>
       setAlbum(updated.album ?? "");
       setYear(updated.year === null ? "" : String(updated.year));
       setRightsBaseline(rightsFormValues(updated));
+      // Applied metadata is saved already: closing now loses nothing.
+      markClean();
       setSearchResults(null);
       void queryClient.invalidateQueries({ queryKey: ["library", "songs"] });
       showToast("success", `Applied metadata for "${updated.title}"`);
@@ -154,7 +161,7 @@ export function SongEditModal({ song, onClose }: { song: SongDTO; onClose: () =>
   }
 
   return (
-    <Modal title={`Edit "${song.title}"`} onClose={onClose} wide>
+    <Modal title={`Edit "${song.title}"`} onClose={onClose} dirty={dirty} wide>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <div className="grid grid-cols-2 gap-4">
           <label>
@@ -443,13 +450,7 @@ export function SongEditModal({ song, onClose }: { song: SongDTO; onClose: () =>
         {error && <div className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
 
         <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-          >
-            Cancel
-          </button>
+          <ModalCancelButton />
           <button
             type="submit"
             disabled={updateMutation.isPending}
