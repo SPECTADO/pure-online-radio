@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { onStation, safeHref, stationOrigin } from "./api";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getJson, onStation, safeHref, stationOrigin } from "./api";
+import { dictionaryFor } from "./i18n";
+import { fetchPublicStream } from "./stream";
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("stationOrigin", () => {
   it("is the site the player script was loaded from", () => {
@@ -33,5 +37,32 @@ describe("safeHref", () => {
     for (const bad of ["javascript:alert(1)", "JaVaScRiPt:alert(1)", "data:text/html,x", "vbscript:x", "example.com", "", "//example.com"]) {
       expect(safeHref(bad)).toBeNull();
     }
+  });
+});
+
+describe("getJson and fetchPublicStream", () => {
+  const answer = (status: number, body: unknown) =>
+    vi.fn(async () => ({ ok: status < 400, status, json: async () => body }) as Response);
+
+  it("returns the parsed body and throws on an error status", async () => {
+    vi.stubGlobal("fetch", answer(200, { a: 1 }));
+    await expect(getJson("https://r.example/api/public/station")).resolves.toEqual({ a: 1 });
+    vi.stubGlobal("fetch", answer(503, {}));
+    await expect(getJson("https://r.example/api/public/station")).rejects.toThrow("503");
+  });
+
+  it("reads the stream answer from the station's api, past the cache when asked", async () => {
+    const fetchMock = answer(200, { preferred: null });
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(fetchPublicStream(true, "https://r.example/api")).resolves.toEqual({ preferred: null });
+    expect(fetchMock).toHaveBeenCalledWith("https://r.example/api/public/stream", expect.objectContaining({ cache: "no-cache" }));
+    vi.stubGlobal("fetch", answer(500, {}));
+    await expect(fetchPublicStream(false)).rejects.toThrow("500");
+  });
+});
+
+describe("dictionaryFor", () => {
+  it("falls back to English for a language without a dictionary", () => {
+    expect(dictionaryFor("xx")).toBe(dictionaryFor("en"));
   });
 });

@@ -248,8 +248,9 @@ function SnippetGenerator() {
           value={layout}
           onChange={setLayout}
           options={[
-            { value: "bar", label: "Bar" },
+            // Same order as the two colour cards above (Window, Embed bar); Bar stays the default.
             { value: "window", label: "Window" },
+            { value: "bar", label: "Bar" },
           ]}
         />
         <Snippet code={embedSnippet(origin, layout)} />
