@@ -936,8 +936,8 @@ describe("BroadcastAudioEngine: capture warm-up (Safari)", () => {
     expect(engine.captureWarmupRemainingMs()).toBe(0);
     await engine.setInputDevice("dev-1");
     const openedAt = engine.capture!.openedAt;
-    expect(engine.captureWarmupRemainingMs(openedAt)).toBe(5_500);
-    expect(engine.captureWarmupRemainingMs(openedAt + 2_000)).toBe(3_500);
+    expect(engine.captureWarmupRemainingMs(openedAt)).toBeCloseTo(5_500, 3); // openedAt is a fractional performance.now(): no exact equality
+    expect(engine.captureWarmupRemainingMs(openedAt + 2_000)).toBeCloseTo(3_500, 3);
     expect(engine.captureWarmupRemainingMs(openedAt + 6_000)).toBe(0);
     // A device switch opens a new capture: its warm-up starts over.
     await wait(5);
