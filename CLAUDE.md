@@ -3,7 +3,7 @@
 Self-hosted online radio platform (manager control panel, public player, ffmpeg-based encoder with an HLS output and (since 0.6.0) an
 Icecast output, independent of each other since 0.7.0, Express API, Postgres/Redis/Garage (S3)/NATS/Icecast) orchestrated via Docker Compose. Stack: TypeScript 7, Prisma 7 (driver-adapter-based
 client, no schema-level `url`, connection config lives in `packages/database/prisma.config.ts`), Express 5, Vite 8 +
-React 19 + React Router 7 for the control panel, Vite 8 + React 19 for the player, Zod 4 for the shared wire
+React 19 + React Router 7 for the control panel, Vite 8 and plain TypeScript (one custom element, no framework) for the player, Zod 4 for the shared wire
 contract, `@nats-io/*` v3 NATS clients (not the old `nats`/`nats.ws`). Toolchain: Node 24, pnpm 10.34.9 (pinned in
 `packageManager` and every Dockerfile; `pnpm-workspace.yaml` holds `minimumReleaseAge` (7 days),
 `onlyBuiltDependencies` and security `overrides` — see README "Toolchain and dependency policy"). **Read `README.md` first** — architecture, setup,
@@ -103,9 +103,8 @@ image builds only, so do not write "verified by hand"). Rules from it:
 v0.8.4 (the rest of the SonarCloud findings; CHANGELOG) is released on the owner's instruction (2026-12-10; unit
 tests, production image builds and a start of each changed image only, so do not write "verified by hand"). Rules:
 - The `api` (runner stage), `nats` and `garage-init` images run as a non-root `USER`; keep it, and after a change to
-  `infra/docker/nats/` check the entrypoint can still write `/etc/nats/nats-server.conf`. The `encoder`, `webserver`
-  and `garage` images have no `USER` line yet (see v0.8.5 below): a bare one breaks upgrades of root-owned
-  volumes (`hls_output`, `caddy_data`/`caddy_config`/`listener_log`, `garage_meta`/`garage_data`).
+  `infra/docker/nats/` check the entrypoint can still write `/etc/nats/nats-server.conf`. `encoder`, `webserver` and
+  `garage` got theirs in 0.9.0 (see below).
 - SonarQube Cloud runs from CI (`.github/workflows/sonar.yml`: typecheck, `pnpm run test:coverage`, scan; settings
   and the Prisma-migrations exclusion in `sonar-project.properties`). A new workspace package with tests must be
   added to the lcov lists in both files.
@@ -114,20 +113,45 @@ v0.8.5 (no service runs as root, step 1 of 2; `docs/briefs/v0.8.5-non-root-conta
 the owner's instruction (2026-12-10; local upgrade tests from the published 0.8.4 images, no real Let's Encrypt and
 no production install, so do not write "verified by hand"). Rules:
 - Every service runs as **1000:1000** (or its image's own unprivileged user); that id is stored in volumes and
-  must never change. `encoder` and `webserver` start as root only to run `/usr/local/bin/volume-owner`
-  (`infra/docker/common/volume-owner.sh`) and then drop (`setpriv` / `su-exec`); keep the fail-open (warning, stay
-  root) until 0.9.0. A new path one of them writes must be added to its entrypoint's hand-over list.
-- `garage` gets `user: "1000:1000"` in both compose files and waits for the `volume-owner` one-shot; a new volume
-  written by a non-root service must be added to that one-shot. Do not rely on Docker copying a mount point's
-  owner into a new volume: it depends on which container is created first (hit with the SPA build one-shots).
-- Step 2 (0.9.0) is not done: `USER` lines, no root phase, `volume-owner` extended to every volume, the
-  `listener_log` tmpfs renamed with `uid=`/`gid=` options.
+  must never change. (0.8.5 did the hand-over in a root phase of the entrypoints; 0.9.0 removed it, see below.)
+- Do not rely on Docker copying a mount point's owner into a new volume: it depends on which container is created
+  first (hit with the SPA build one-shots).
 
 v0.8.6 (CI tests with coverage, SonarQube scan from CI, release-workflow retry, scan findings; CHANGELOG) is released
 on the owner's instruction (2026-12-10; unit tests and CI runs only, so do not write "verified by hand"). Rules:
 - A promise that is deliberately not awaited is written `void promise()`; pass `.map` callbacks their arguments
   explicitly when the function takes more than one. The CI scan is type-aware and reports both as bugs.
 - A test must not depend on how many addresses the machine's resolver returns for `localhost`.
+
+v0.9.0 (no image starts as root, step 2 of 2; `docs/briefs/v0.9.0-non-root-step2.md`, ADR-0040) is released on the
+owner's instruction (2026-12-10; local upgrade tests from the published 0.8.4 and 0.8.6 images, no real Let's
+Encrypt and no production install, so do not write "verified by hand"). Rules:
+- Every image has a `USER` and no entrypoint has a root phase; keep both. The only root process is the compose
+  files' `volume-owner` one-shot (`user: "0:0"`, no network, `infra/docker/common/volume-owner.sh` from the
+  webserver image). A new volume written by a service goes into that one-shot in **both** compose files, with a
+  `depends_on` on it; a new tmpfs volume gets `uid=1000,gid=1000` in its options instead; a new writable path
+  inside an image is created and owned at build time.
+- Changing the options of a volume means a new volume name (`listener_log` became `listener_log_v2`): Compose
+  keeps an existing volume's options.
+- With an older compose file the encoder and the web server stop with a message naming the directory, except the
+  listener log: the web server then logs to a private path (`LISTENER_LOG_FILE`, set by its entrypoint) and the api
+  treats HLS listeners as unknown (`hlsLogUnusable` in `listenerService.ts`: no `listenersAtStart`, no minute rows).
+  Keep that pair in step.
+- `volume-owner` must not fail on a file that vanishes while it runs (HLS segments).
+
+Also in 0.9.0: the new web player (`docs/briefs/v0.9.0-web-player.md`, README "Web player"; tried in Chrome only,
+so do not write "verified by hand"). Rules:
+- `apps/player` is one custom element (`<spectado-player>`, shadow DOM) built into one stable file,
+  `/embed/player.js`, that the page at `/`, the popup and every embed load. No framework and no runtime import from
+  `@spectado/shared-types` (types only): keep it small (about 12 kB gzipped). `hls.js/light` is a separate chunk
+  imported on the first HLS Play only.
+- The name `/embed/player.js` is in embed codes on other people's websites: never rename it, and keep its Caddy
+  block's `Access-Control-Allow-Origin: *` and one-hour cache.
+- The player may run on any origin: every address it uses is built from the station origin (`lib/api.ts`), storage
+  access is wrapped in try/catch, links go through `safeHref`, theme colours must match `#rrggbb` (api and player).
+- `/public/*` carries `Cross-Origin-Resource-Policy: cross-origin` (`publicResourcePolicy`, after helmet); nothing
+  else does.
+- A new player text goes into the dictionary (`lib/i18n.ts`), not into the markup.
 
 Check README.md's "Implementation status" section for the current real-vs-stub breakdown before assuming a feature
 works — that's the source of truth and will keep changing; update it (and this file, if the scope framing changes)

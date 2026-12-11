@@ -15,6 +15,8 @@ export const NowPlayingSchema = z.object({
   // UIs show "≈" and must not treat startedAt + durationMs as the real end; the api's ASAP external
   // streams wait for the item to change instead of cutting it. Absent = false.
   durationEstimated: z.boolean().optional(),
+  /** A podcast episode is on air (v0.9.0): `artist` is the show's name. Absent from an older encoder. */
+  isPodcast: z.boolean().optional(),
   mode: PlaybackModeSchema,
 });
 export type NowPlayingDTO = z.infer<typeof NowPlayingSchema>;

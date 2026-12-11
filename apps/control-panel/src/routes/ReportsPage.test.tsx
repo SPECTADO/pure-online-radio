@@ -43,7 +43,7 @@ function render(month: string): string {
     from: "2026-10-31T23:00:00.000Z",
     to: "2026-11-30T23:00:00.000Z",
     kinds: ["SONG"],
-    totals: { plays: 1, distinctItems: 1, totalDurationMs: 180_000, avgListenersAtStart: 3, listenerHours: 0.15 },
+    totals: { plays: 1, distinctItems: 1, totalDurationMs: 180_000, avgListenersPerPlay: 4, listenerHours: 0.15 },
     rows: [
       {
         id: "h1",
@@ -87,8 +87,8 @@ function render(month: string): string {
         year: 2001,
         plays: 1,
         totalDurationMs: 180_000,
-        listenersAtStartSum: 3,
-        avgListenersPerPlay: 3,
+        listenersSum: 4,
+        avgListenersPerPlay: 4,
         peakListeners: 4,
         itemDeleted: false,
       },

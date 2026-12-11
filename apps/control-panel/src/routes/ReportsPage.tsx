@@ -38,7 +38,7 @@ function TotalsBar({ report }: { report: AirplayReportDTO }) {
     ["Plays", String(t.plays)],
     [report.kinds.length === 1 && report.kinds[0] === "SONG" ? "Distinct songs" : "Distinct items", String(t.distinctItems)],
     ["Total duration", formatLongDuration(t.totalDurationMs)],
-    ["Avg listeners at start", num(t.avgListenersAtStart)],
+    ["Avg listeners per play", num(t.avgListenersPerPlay)],
     ["Listener-hours", String(t.listenerHours)],
   ];
   return (
@@ -88,7 +88,7 @@ function ReportTable({ report }: { report: AirplayReportDTO }) {
           r.mediaKind,
           String(r.plays),
           formatLongDuration(r.totalDurationMs),
-          String(r.listenersAtStartSum),
+          String(r.listenersSum),
           num(r.avgListenersPerPlay),
           num(r.peakListeners),
         ]);

@@ -78,7 +78,7 @@ export const ROUTING_TARGETS: readonly RoutingTarget[] = [
     label: "HLS stream files",
     detail: "/var/www/hls (hls_output volume, written by the encoder)",
     healthKey: "encoder",
-    remark: ".m3u8 hits are logged to the listener_log volume, which the api tails to count HLS listeners",
+    remark: ".m3u8 hits are logged to the listener_log_v2 volume, which the api tails to count HLS listeners",
   },
   {
     key: "icecast",
@@ -96,7 +96,7 @@ export const ROUTING_TARGETS: readonly RoutingTarget[] = [
   },
   {
     key: "player",
-    label: "Player SPA",
+    label: "Web player",
     detail: "/srv/player",
     healthKey: "player",
   },
@@ -205,10 +205,10 @@ export const WEB_ROUTES: readonly WebRoute[] = [
   },
   {
     directive: "handle",
-    matcher: "/assets/*",
-    pattern: "/assets/*",
+    matcher: "/embed/*",
+    pattern: "/embed/*",
     target: "player",
-    notes: ["immutable, 1 year", "gzip"],
+    notes: ["player.js: 1 hour", "chunks: immutable", "CORS *", "gzip"],
   },
   {
     directive: "handle",

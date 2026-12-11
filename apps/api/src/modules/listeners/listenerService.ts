@@ -1,3 +1,5 @@
+import { stat } from "node:fs/promises";
+import { dirname } from "node:path";
 import { prisma } from "@spectado/database";
 import {
   HEARTBEAT_STALE_MS,
@@ -32,7 +34,7 @@ import { LogFileTailer } from "./logTailer.js";
  * row). Single api instance.
  */
 
-/** Where Caddy writes the playlist log (Caddyfile `log hls_listeners`); the `listener_log` volume in both compose
+/** Where Caddy writes the playlist log (Caddyfile `log hls_listeners`); the `listener_log_v2` volume in both compose
  * files is mounted at this directory on the webserver (read-write) and the api (read-only). */
 export const LISTENER_LOG_FILE = "/var/log/listeners/playlists.log";
 /** How often the log file is polled for new lines. Well inside the 10 s reading and the 60 s window. */
@@ -45,11 +47,20 @@ let counting = new ListenerCounting({ hls: tracker, icecast: icecastSource });
 let lastRunning: RunningOutputs = { hls: true, icecast: false };
 let unsubscribeIcecast: (() => void) | null = null;
 let tailer: LogFileTailer | null = null;
+/**
+ * True when the webserver cannot be writing the playlist log: its directory belongs to another uid than the one
+ * this stack runs as, or its owner may not write it (a compose file older than 0.9.0 mounts that tmpfs root-owned,
+ * and since 0.9.0 nothing runs as root to hand it over; the webserver then keeps serving without the shared log). HLS listeners are unknown
+ * then, not zero: no live count for the history, and no minute rows while HLS runs.
+ */
+let hlsLogUnusable = false;
 let pollTimer: NodeJS.Timeout | null = null;
 let lastPollError: string | null = null;
 let alignTimer: NodeJS.Timeout | null = null;
 let intervalTimer: NodeJS.Timeout | null = null;
 let running = false;
+/** Bumped by every start and stop, so a start that was stopped while it awaited installs nothing. */
+let generation = 0;
 
 /** Feeds one or more newline-separated JSON log lines into the tracker. Never logs the line itself: it holds
  * client IPs and User-Agents. */
@@ -82,7 +93,7 @@ function runningNow(now: number): RunningOutputs {
  */
 function availableCount(now: number): number | null {
   const running = runningNow(now);
-  if (running.hls && !tailer?.isFollowing()) return null;
+  if (running.hls && (hlsLogUnusable || !tailer?.isFollowing())) return null;
   if (running.icecast && !icecastSource.isAvailable(now)) return null;
   return (running.hls ? tracker.activeCount(now) : 0) + (running.icecast ? icecastSource.activeCount(now) : 0);
 }
@@ -133,8 +144,13 @@ export async function listenerTick(now: number = Date.now(), running?: RunningOu
       logger.warn({ err }, "[listeners] failed to publish the listener count");
     }
   }
+  // A minute in which HLS ran but could not be counted is left out of the reports, not written as an undercount.
+  // Judged per finished minute, not by this tick: HLS may have been switched on or off since.
+  const countable = hlsLogUnusable
+    ? reading.finished.filter((s) => !reading.finishedWithHls.includes(s.at.getTime()))
+    : reading.finished;
   try {
-    await persistSamples(reading.finished);
+    await persistSamples(countable);
   } catch (err) {
     logger.error({ err }, "[listeners] failed to write listener samples");
   }
@@ -148,9 +164,22 @@ export async function listenerTick(now: number = Date.now(), running?: RunningOu
 export async function startListenerCollector(
   path: string = LISTENER_LOG_FILE,
   pollMs: number = LISTENER_LOG_POLL_MS,
+  ownUid: number | undefined = process.getuid?.(),
 ): Promise<void> {
   if (running) return;
   running = true;
+  const started = ++generation;
+  const unusable = await logDirectoryIsUnusable(path, ownUid);
+  // Stopped (shutdown) while the lookup ran: install nothing after the stop.
+  if (started !== generation) return;
+  hlsLogUnusable = unusable;
+  if (hlsLogUnusable) {
+    logger.warn(
+      { path },
+      "[listeners] the playlist log directory is not writable by this stack's user: HLS listeners are NOT counted. " +
+        "The compose file is older than 0.9.0; take the current deploy/docker-compose.yml",
+    );
+  }
   const own = new LogFileTailer({ path, onLine: (line) => ingestLines(line) });
   tailer = own;
   unsubscribeIcecast = onIcecastPoll((poll, at) => ingestIcecastPoll(poll, at));
@@ -201,8 +230,23 @@ export async function startListenerCollector(
   if (running && tailer === own) schedule();
 }
 
+/** Whether the webserver (the same uid as ours) cannot write the log's directory: it belongs to another uid, or its
+ * owner has no write bit. The mode is read rather than tried, because the api mounts the volume read-only. Root
+ * (the dev stack's api) and a platform without uids never say so; neither does a directory that is not there yet. */
+async function logDirectoryIsUnusable(path: string, ownUid: number | undefined): Promise<boolean> {
+  if (ownUid === undefined || ownUid === 0) return false;
+  try {
+    const dir = await stat(dirname(path));
+    return dir.uid !== ownUid || (dir.mode & 0o200) === 0;
+  } catch {
+    return false;
+  }
+}
+
 export function stopListenerCollector(): void {
   running = false;
+  generation++;
+  hlsLogUnusable = false;
   if (alignTimer) clearTimeout(alignTimer);
   if (intervalTimer) clearInterval(intervalTimer);
   if (pollTimer) clearTimeout(pollTimer);

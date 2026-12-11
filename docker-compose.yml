@@ -16,12 +16,15 @@ volumes:
   # Listener counting (ADR-0020): Caddy's rolling .m3u8 access-log file, written by the webserver and tailed
   # read-only by the api. tmpfs: memory only, never written to disk (the lines hold client IPs/User-Agents),
   # emptied when no container uses it. The Caddyfile's roll settings keep it at ~2 MiB; 16m is headroom.
-  listener_log:
+  # Owned by 1000:1000 (the webserver's user) from the moment it is mounted: nothing in the stack runs as
+  # root to hand it over. Named `_v2` since 0.9.0 because Compose never changes the options of an existing
+  # volume; the old `listener_log` is an empty leftover (`docker volume rm <project>_listener_log`).
+  listener_log_v2:
     driver: local
     driver_opts:
       type: tmpfs
       device: tmpfs
-      o: "size=16m,mode=0755"
+      o: "size=16m,mode=0755,uid=1000,gid=1000"
 
 services:
   postgres:
@@ -60,7 +63,7 @@ services:
       GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?set GARAGE_RPC_SECRET in .env - see .env.example}
       GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:?set GARAGE_ADMIN_TOKEN in .env - see .env.example}
     # Unprivileged since 0.8.5. The upstream image has no shell and no users, so the numeric id is set here
-    # and the volumes are prepared by `volume-owner` below (docs/briefs/v0.8.5-non-root-containers.md).
+    # and the volumes are prepared by `volume-owner` below (docs/briefs/v0.8.5-non-root-containers.md); the image itself has `USER 1000:1000` since 0.9.0.
     user: "1000:1000"
     depends_on:
       volume-owner:
@@ -78,11 +81,12 @@ services:
       retries: 12
       start_period: 5s
 
-  # One-shot, the only thing here that runs as root: hands the Garage volumes and static_assets (root-owned
-  # when an image older than 0.8.5 created them, and whenever they are new: Docker creates a volume as
-  # root) to 1000:1000, the id every service runs as. Ownership only, nothing is rewritten; a second run
-  # finds nothing to do. Garage and the SPA build one-shots wait for it. It runs the script baked into the
-  # webserver image (the Garage image has no shell). No network.
+  # One-shot, the only thing here that runs as root: hands every volume a service writes (root-owned when
+  # an image older than 0.8.5 created it, whenever it is new, since Docker creates a volume as root, and
+  # after the dev override's root `builder` encoder wrote HLS files) to 1000:1000, the id every service
+  # runs as. Ownership only, nothing is rewritten; a second run finds nothing to do. Garage, the encoder,
+  # the webserver and the SPA build one-shots wait for it. It runs the script baked into the webserver
+  # image. No network. Since 0.9.0 no image starts as root, so this is the only repair there is.
   volume-owner:
     build:
       context: .
@@ -92,10 +96,20 @@ services:
     user: "0:0"
     network_mode: none
     entrypoint:
-      ["/usr/local/bin/volume-owner", "1000:1000", "/volumes/garage_meta", "/volumes/garage_data", "/volumes/static_assets"]
+      - /usr/local/bin/volume-owner
+      - "1000:1000"
+      - /volumes/garage_meta
+      - /volumes/garage_data
+      - /volumes/hls_output
+      - /volumes/caddy_data
+      - /volumes/caddy_config
+      - /volumes/static_assets
     volumes:
       - "garage_meta:/volumes/garage_meta"
       - "garage_data:/volumes/garage_data"
+      - "hls_output:/volumes/hls_output"
+      - "caddy_data:/volumes/caddy_data"
+      - "caddy_config:/volumes/caddy_config"
       # The SPA build one-shots below run as `node` (1000) and copy their dist/ in here.
       - "static_assets:/volumes/static_assets"
 
@@ -222,7 +236,7 @@ services:
         condition: service_healthy
     volumes:
       # Read-only: the api tails Caddy's playlist log for listener counting (ADR-0020).
-      - "listener_log:/var/log/listeners:ro"
+      - "listener_log_v2:/var/log/listeners:ro"
     networks: [data, edge]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:3000/healthz"]
@@ -249,6 +263,8 @@ services:
     volumes:
       - "hls_output:/data/hls"
     depends_on:
+      volume-owner:
+        condition: service_completed_successfully
       nats:
         condition: service_healthy
       api:
@@ -290,6 +306,8 @@ services:
       dockerfile: apps/webserver/Dockerfile
       target: base
     depends_on:
+      volume-owner:
+        condition: service_completed_successfully
       control-panel-build:
         condition: service_completed_successfully
       player-build:
@@ -305,7 +323,7 @@ services:
       - "static_assets:/srv:ro"
       - "hls_output:/var/www/hls:ro"
       # Caddy writes the playlist log here; the api tails it (listener counting, ADR-0020).
-      - "listener_log:/var/log/listeners"
+      - "listener_log_v2:/var/log/listeners"
       - "caddy_data:/data"
       - "caddy_config:/config"
     environment:

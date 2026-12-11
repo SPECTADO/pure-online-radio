@@ -5,3 +5,8 @@
 FROM dxflrs/garage:v2.6.0
 
 COPY garage.toml /etc/garage.toml
+
+# Never root (the image has no passwd file, hence the numeric id: 1000:1000, the id every service of this
+# stack runs as). The image has no shell either, so it cannot repair or explain a root-owned volume: the
+# compose files' `volume-owner` one-shot hands garage_meta/garage_data over before Garage starts.
+USER 1000:1000

@@ -7,6 +7,92 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-10
+
+No image starts as root any more. This is step 2 of two (`docs/briefs/v0.9.0-non-root-step2.md`); 0.8.5 made the
+service processes unprivileged, this release removes the root start from the images. **It needs the new compose
+file.**
+
+**Upgrading: take the new compose file first**, then start: re-run `install.sh` (it keeps your `.env`), or copy
+`deploy/docker-compose.yml` over yours, then `docker compose pull && docker compose up -d`. Its one-shot
+`volume-owner` service hands every volume to uid/gid 1000:1000 (ownership only, nothing is rewritten; a library of
+60 000 files took under a second in the 0.8.5 tests) and the services start after it. No migration, no new secret,
+no new setting. What happens **with an older compose file**:
+
+- *Older than 0.8.5* (you only ever pulled images): **the stack does not come up.** `garage` now runs as uid 1000,
+  its volumes are still root-owned, it logs "Cannot open LMDB database: Permission denied", stays unhealthy, and the
+  api, the encoder and the web server wait for it. Nothing is damaged: take the new compose file and run
+  `docker compose up -d`. No manual `chown`.
+- *From 0.8.5 or 0.8.6*: everything works except **HLS listener counting**, which is off until you take the new
+  file. The web server says so in its log (`WARNING: HLS listeners are NOT counted`). While it is off, HLS listeners
+  read 0, and no per-minute listener samples are stored while HLS is on air.
+
+Also: the old `listener_log` volume is replaced by `listener_log_v2` and left behind empty
+(`docker volume rm <project>_listener_log`, optional). `docker compose exec encoder|webserver|garage` is now
+unprivileged; use `exec -u 0` for a root shell. A volume that cannot be handed over (a read-only mount, a network
+filesystem that squashes root) now stops `up` at `volume-owner` with the reason; in 0.8.5 the service fell back to
+running as root. If you mounted a host directory in place of a named volume, that directory is given to uid 1000.
+
+Tried locally, on installs created from the published 0.8.4 and 0.8.6 images with songs uploaded and HLS on air:
+0.8.4 with its old compose file (fails at Garage as described, data untouched) and then with the new one; 0.8.6
+with its own compose file (counting off, the rest works) and then with the new one (counting back); a fresh
+install; HTTPS with a certificate from Caddy's internal CA written by a root Caddy (same certificate after the
+upgrade, and a new one issued); Low-Latency HLS; the encoder and the web server on root-owned volumes (the error
+message, and the printed command fixes it); the development stack. The library checksum was identical before and
+after every upgrade. **Not tried:** a real Let's Encrypt issuance or renewal behind a public domain, and an upgrade
+of a long-running production install.
+
+### Added
+
+- **A new web player** ([README "Web player"](README.md#web-player), `docs/briefs/v0.9.0-web-player.md`). The
+  public player was rewritten as one custom element, `<spectado-player>`, in one script (`/embed/player.js`, about
+  12 kB gzipped, no framework). The station's page at `/` shows it as a card
+  centred in the page; it has a volume slider, the station's links and social icons, and marks a podcast episode.
+- **The player can be embedded in other websites**: a `<script type="module">` and the `<spectado-player>` tag, as
+  a bar (default) or a card (`layout="window"`), responsive to its container.
+- **Settings → Web Player** (permission `settings.station`): the player's colours (two schemes, *Window* and
+  *Embed bar*, four colours each) with a live preview, and a generator of the embed code and of a popup link (a
+  self-contained `<a>` that opens the player in a Tall or Wide window).
+- `GET /public/station` returns `playerTheme`; `GET /public/now-playing` returns `isPodcast` for the current item.
+
+### Security
+
+- `/api/public/*` now answers with `Cross-Origin-Resource-Policy: cross-origin` (cover art and the logo have to show
+  in a player embedded on another site); it was already readable cross-origin through CORS. Every other route keeps
+  `same-origin`. `/embed/*` is served with `Access-Control-Allow-Origin: *`.
+- **Every image has an unprivileged default user.** `encoder` (`node`), `webserver` (`caddy`) and `garage` now
+  have a `USER` (1000:1000), like `api`, `nats`, `icecast` and `garage-init` before them. The entrypoints of the
+  encoder and the web server no longer have a root phase, and `su-exec` is gone from the web server image.
+- **The only root process is the `volume-owner` one-shot** of the compose files (`user: "0:0"`, no network). It now
+  covers every volume a service writes (`garage_meta`, `garage_data`, `hls_output`, `caddy_data`, `caddy_config`),
+  and `garage`, `encoder` and `webserver` wait for it. It no longer fails when a file disappears while it runs
+  (the encoder deletes old HLS segments all the time).
+
+### Changed
+
+- The player's script is served from `/embed/` (`player.js` cached for an hour, the `hls.js` chunk for good);
+  `/assets/*` at the site root is gone. `hls.js` is downloaded only when a browser needs it for HLS (not in Safari,
+  not for Icecast), in its light build.
+- The web player was tried in Chrome only (HLS through `hls.js`, Icecast, a switch of the output while playing, an
+  embed on another origin). **Not tried:** Firefox, Safari and iOS playback, the popup link by a click.
+- The listener log tmpfs is mounted owned by uid 1000 (`uid=1000,gid=1000`) under a new volume name,
+  `listener_log_v2`: Compose does not change the options of an existing volume.
+- **A web server that cannot write the listener log keeps serving.** It writes that log to a private in-memory path
+  instead and warns at start. The api notices that the shared log directory is not writable by the stack's user
+  (another owner, or no write bit for its owner) and treats HLS listeners as unknown: no `listenersAtStart` on
+  history entries and no sample for a minute in which HLS was on air, instead of a false zero.
+- The encoder and the web server check their volumes at start and, when one is not writable, stop with a message
+  that names the directory, its owner and the fix.
+- **Reports: a play is counted by its highest listener count, not by the count at its start.** The summary view's
+  sum and average per play, and the average in the totals, now take for every play the highest count seen while it
+  was on air (the highest minute peak, or the reading at the start when that is higher or no sample covers the
+  play). The count at the start said little about a podcast episode or a relay. Reports of past months change with
+  it, since they are computed from the stored samples. In the summary CSV the column `Listeners at start (sum)` is
+  now `Listeners (sum)`; the plays view and its CSV are unchanged. In `GET /reports/airplay`,
+  `listenersAtStartSum` is now `listenersSum` and `totals.avgListenersAtStart` is `totals.avgListenersPerPlay`.
+- System Status: in the web server routing diagram, the target of a stream output that is switched off (HLS stream
+  files, Icecast streams) is grey with an "Off" tag instead of green or blue. A fault still shows in its own colour.
+
 ## [0.8.6] - 2026-12-10
 
 A maintenance release: the tests now run in CI and SonarQube Cloud gets their coverage, the release workflow
@@ -798,7 +884,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.6...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.3...v0.8.4

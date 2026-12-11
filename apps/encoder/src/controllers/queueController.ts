@@ -530,6 +530,7 @@ export class QueueController {
       // ASAP external streams wait for the item to change instead of cutting the episode.
       durationMs: onAirMs > 0 ? onAirMs : directive.durationMs,
       durationEstimated: isPodcast || (directive.durationEstimated ?? false),
+      isPodcast,
       mode: this.mode,
     });
     this.statusPublisher.publishQueueAdvanced({

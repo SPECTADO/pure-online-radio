@@ -201,6 +201,18 @@ export function buildPlayRows(
     });
 }
 
+/**
+ * The listener count of one play, for the summary and the totals: the highest count we have from the time it was
+ * on air -- the highest minute peak overlapping the play, or the reading taken when it started if that is higher
+ * or no sample covers the play. A count taken only at the start says little about a long item (a podcast
+ * episode, a relay). Null when neither is known.
+ */
+export function playListeners(row: Pick<AirplayPlayRowDTO, "listenersAtStart" | "peakListeners">): number | null {
+  if (row.peakListeners === null) return row.listenersAtStart;
+  if (row.listenersAtStart === null) return row.peakListeners;
+  return Math.max(row.peakListeners, row.listenersAtStart);
+}
+
 /** Summary group: the media item, or -- once it is deleted -- its title+artist snapshot. */
 export function summaryKey(e: HistoryEntryInput): string {
   const id = itemId(e);
@@ -231,8 +243,8 @@ export function buildSummaryRows(
     const rights = Object.fromEntries(
       RIGHTS_FIELDS.map((f) => [f, recentFirst.find((r) => r[f] !== null)?.[f] ?? null]),
     ) as Pick<AirplaySummaryRowDTO, (typeof RIGHTS_FIELDS)[number]>;
-    const known = rows.filter((r) => r.listenersAtStart !== null);
-    const listenersAtStartSum = known.reduce((sum, r) => sum + r.listenersAtStart!, 0);
+    const known = rows.map(playListeners).filter((n): n is number => n !== null);
+    const listenersSum = known.reduce((sum, n) => sum + n, 0);
     const peaks = rows.map((r) => r.peakListeners).filter((p): p is number => p !== null);
     out.push({
       key,
@@ -241,8 +253,8 @@ export function buildSummaryRows(
       ...rights,
       plays: rows.length,
       totalDurationMs: rows.reduce((sum, r) => sum + (r.durationMs ?? 0), 0),
-      listenersAtStartSum,
-      avgListenersPerPlay: known.length > 0 ? round2(listenersAtStartSum / known.length) : null,
+      listenersSum,
+      avgListenersPerPlay: known.length > 0 ? round2(listenersSum / known.length) : null,
       peakListeners: peaks.length > 0 ? Math.max(...peaks) : null,
       itemDeleted: latest.itemDeleted,
     });
@@ -257,9 +269,10 @@ export function buildTotals(playRows: readonly AirplayPlayRowDTO[], distinctItem
   let listenerHours = 0;
   for (const r of playRows) {
     totalDurationMs += r.durationMs ?? 0;
-    if (r.listenersAtStart !== null) {
+    const listeners = playListeners(r);
+    if (listeners !== null) {
       knownCount++;
-      knownSum += r.listenersAtStart;
+      knownSum += listeners;
     }
     if (r.avgListeners !== null && r.durationMs !== null) listenerHours += (r.avgListeners * r.durationMs) / HOUR_MS;
   }
@@ -267,7 +280,7 @@ export function buildTotals(playRows: readonly AirplayPlayRowDTO[], distinctItem
     plays: playRows.length,
     distinctItems,
     totalDurationMs,
-    avgListenersAtStart: knownCount > 0 ? round2(knownSum / knownCount) : null,
+    avgListenersPerPlay: knownCount > 0 ? round2(knownSum / knownCount) : null,
     listenerHours: round2(listenerHours),
   };
 }

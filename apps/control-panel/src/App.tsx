@@ -15,6 +15,7 @@ import { ClockWheelEditorPage } from "./routes/ClockWheelEditorPage";
 import { ExternalStreamsPage } from "./routes/ExternalStreamsPage";
 import { QueueRulesPage } from "./routes/QueueRulesPage";
 import { StationSettingsPage } from "./routes/StationSettingsPage";
+import { WebPlayerSettingsPage } from "./routes/WebPlayerSettingsPage";
 import { StreamSettingsPage } from "./routes/StreamSettingsPage";
 import { ScratchPadSettingsPage } from "./routes/ScratchPadSettingsPage";
 import { SystemStatusPage } from "./routes/SystemStatusPage";
@@ -45,6 +46,7 @@ export function App() {
           <Route path="external-streams" element={<ExternalStreamsPage />} />
           <Route path="settings/queue-rules" element={<QueueRulesPage />} />
           <Route path="settings/station" element={<StationSettingsPage />} />
+          <Route path="settings/web-player" element={<WebPlayerSettingsPage />} />
           <Route
             path="settings/stream"
             element={

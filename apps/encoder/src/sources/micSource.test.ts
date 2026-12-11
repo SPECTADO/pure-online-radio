@@ -196,7 +196,8 @@ describe("MicSource", () => {
     expect(fresh.source.playoutLagMs()).toBe(600 + 240);
     h.source.destroy();
     fresh.source.destroy();
-  });
+    // 10 s of audio mixed in one synchronous loop: over the default 5 s on a CI runner with coverage on.
+  }, 30_000);
 
   it("playoutLagMs: after the socket dropped only what is buffered counts; in-flight time is capped; 0 when drained", async () => {
     const h = setup();

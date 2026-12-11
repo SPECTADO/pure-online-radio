@@ -2,7 +2,8 @@
   "$schema": "https://json.schemastore.org/tsconfig",
   "extends": "../../packages/config/typescript/tsconfig.react.json",
   "compilerOptions": {
-    "rootDir": "src"
+    "rootDir": "src",
+    "jsx": "preserve"
   },
   "include": ["src"]
 }

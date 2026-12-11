@@ -24,6 +24,9 @@ export interface CountingReading {
   at: Date;
   /** Minutes that ended before this reading, to be persisted (oldest first). */
   finished: SplitMinuteSample[];
+  /** Start (ms) of every finished minute in which HLS ran at any reading: the minutes whose row depends on the
+   * HLS source. The state of the tick that reports a minute says nothing about the minute itself. */
+  finishedWithHls: number[];
 }
 
 /**
@@ -74,11 +77,13 @@ export class ListenerCounting {
       [...readings.hls.finished, ...readings.icecast.finished].map((s) => s.at.getTime()),
     );
     const finished: SplitMinuteSample[] = [];
+    const finishedWithHls: number[] = [];
     for (const m of [...finishedMinutes].sort((a, b) => a - b)) {
       // A minute with no reading of its own (the api was busy or the clock jumped) is judged by the current state.
       const ranThen = this.minuteRan.get(m) ?? running;
       const hlsSample = readings.hls.finished.find((s) => s.at.getTime() === m);
       const icecastSample = readings.icecast.finished.find((s) => s.at.getTime() === m);
+      if (ranThen.hls) finishedWithHls.push(m);
       const hlsListeners = ranThen.hls ? (hlsSample?.listeners ?? 0) : 0;
       const icecastListeners = ranThen.icecast ? (icecastSample?.listeners ?? 0) : 0;
       // No summed reading for the minute: the sum of the running outputs' own peaks (an upper bound).
@@ -96,6 +101,6 @@ export class ListenerCounting {
     for (const m of this.minuteRan.keys()) if (m < minute) this.minuteRan.delete(m);
     for (const m of this.minuteSumPeak.keys()) if (m < minute) this.minuteSumPeak.delete(m);
 
-    return { listeners: sum, hls, icecast, at: readings.hls.at, finished };
+    return { listeners: sum, hls, icecast, at: readings.hls.at, finished, finishedWithHls };
   }
 }

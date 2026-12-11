@@ -12,6 +12,19 @@ mic input, and external stream relays. The stream goes out as **HLS** (including
 bundled **Icecast** server (since 0.6.0), or both at the same time (since 0.7.0): each output is switched on or off
 on its own. Everything runs as a single Docker Compose stack.
 
+![The web player: the station's page](docs/screenshots/player-window.png)
+
+The **web player** comes in three forms, all the same small script and all in the station's colours (set in the
+panel under Settings → Web Player, which also generates the two snippets):
+
+- **The station's page** at `https://<your address>/`: the player as a card centred in the page (above).
+- **Embedded in another website**: two lines of HTML (a script and the `<spectado-player>` tag), as a bar or as the
+  card. It adapts to the width of the place it is put in.
+- **A popup window**: a plain link that opens the player in a small window of its own (wide or tall), so listening
+  goes on while the visitor browses the website.
+
+See [Web player](#web-player) for the snippets and the details.
+
 ## Streaming outputs: HLS and Icecast
 
 Since 0.7.0 the station has two **independent outputs**. Each has its own **Enabled** switch and its own codec and
@@ -217,6 +230,7 @@ elements); browsers without it can only monitor on the system default output.
 - [Security](#security)
 - [Listener counting](#listener-counting)
 - [Reporting](#reporting)
+- [Web player](#web-player)
 - [Icecast output](#icecast-output)
 - [Configuration reference](#configuration-reference)
 - [NATS subject contract](#nats-subject-contract)
@@ -333,7 +347,7 @@ is the one URL the encoder does open; see [Security](#security).
 | `apps/api`              | Express 5 + TypeScript 7 + Prisma 7           | Internal API: auth, library, scheduling, clock wheels, queue resolution, NATS command publishing, encoder-facing callback |
 | `apps/encoder`          | Node + TypeScript 7, orchestrates `ffmpeg`    | Produces the live stream (HLS, an Icecast push, both or neither); mixes queue/jingle/mic/relay audio; NATS command/status                |
 | `apps/control-panel`    | React 19 + React Router 7 + Vite 8 + Tailwind | Manager UI: library, queue, schedule, clock wheels, live mic, settings                                                    |
-| `apps/player`           | React 19 + Vite 8 + Tailwind                  | Public listener page: HLS (preferred) or Icecast playback (Low/High toggle) + now-playing metadata                                    |
+| `apps/player`           | Vite 8, plain TypeScript (a custom element)   | Public player: the page at `/`, the popup and embeds on other sites; HLS (preferred) or Icecast, now-playing metadata ([Web player](#web-player)) |
 | `apps/webserver`        | Caddy                                         | Single public entry point: static SPAs, API/HLS/Icecast/NATS-ws/live-mic-ws reverse proxy, optional automatic HTTPS               |
 | `packages/shared-types` | Zod 4 schemas                                 | Wire contract shared by api/control-panel/encoder: DTOs + NATS subjects/payloads                                          |
 | `packages/database`     | Prisma 7                                      | Schema, migrations, seed script, driver-adapter-based `PrismaClient` singleton                                            |
@@ -678,7 +692,7 @@ apps/
   api/              Express API (see apps/api/src/modules for each route group)
   encoder/          ffmpeg orchestrator (see apps/encoder/src/{core,sources,process,controllers})
   control-panel/    Manager UI (Vite + React + Tailwind)
-  player/           Public listener page (Vite + React + Tailwind)
+  player/           Public player: one custom element in one script (Vite, no framework)
   webserver/        Caddyfile (bind-mounted in dev: edit + `docker compose restart webserver`; baked into the release image) + Dockerfile
 packages/
   shared-types/     DTOs + NATS subject/payload contracts (zod), used by api/control-panel/encoder
@@ -1270,24 +1284,29 @@ they should. Added in 0.8.0 after a security review of the code; each item is co
 against the local development stack, not against a production install. To report a vulnerability, see
 [`SECURITY.md`](SECURITY.md).
 
-**No service runs as root** (since 0.8.5; brief `docs/briefs/v0.8.5-non-root-containers.md`). `api`, `nats`,
-`icecast` and `garage-init` have an unprivileged user in their image. `encoder`, `webserver` (Caddy) and `garage` run
-as uid/gid **1000:1000**; they write named volumes that installs older than 0.8.5 created root-owned (HLS segments,
-Caddy's certificates and config, the library), so those volumes are handed over first:
+**No service runs as root, and no image starts as root** (since 0.9.0; briefs
+`docs/briefs/v0.8.5-non-root-containers.md` and `v0.9.0-non-root-step2.md`). Every image has a `USER`: `api`, `nats`,
+`icecast` and `garage-init` their own unprivileged one, `encoder`, `webserver` (Caddy) and `garage` uid/gid
+**1000:1000**. Those three write named volumes (HLS segments, Caddy's certificates and config, the library), and
+Docker creates a volume root-owned, as did every image older than 0.8.5, so the compose files prepare them:
 
-- `encoder` and `webserver` still *start* as root: their entrypoint gives the volumes to 1000:1000
-  (`/usr/local/bin/volume-owner`, from `infra/docker/common/volume-owner.sh`: ownership only, nothing is rewritten,
-  a second run finds nothing to do) and then drops to that user for good. This works with any compose file. If a
-  volume cannot be handed over (a read-only mount, a volume driver that refuses `chown`), the service logs a
-  `WARNING` and keeps running as root, as it did before.
-- `garage` is the upstream image without a shell, so the compose files do it: the one-shot `volume-owner` service
-  (the only thing that runs as root, without a network) hands `garage_meta` and `garage_data` over, and `garage` has
-  `user: "1000:1000"`. With a compose file older than 0.8.5, Garage keeps running as root until you take the new
-  file (re-run `install.sh`, or copy `deploy/docker-compose.yml`).
+- The one-shot **`volume-owner`** service is the only thing that runs as root (`user: "0:0"`, no network). On every
+  `up` it hands `garage_meta`, `garage_data`, `hls_output`, `caddy_data` and `caddy_config` to 1000:1000
+  (`/usr/local/bin/volume-owner` in the webserver image, from `infra/docker/common/volume-owner.sh`: ownership only,
+  nothing is rewritten, a second run finds nothing to do) and exits; `garage`, `encoder` and `webserver` wait for it.
+  If a volume cannot be handed over (a read-only mount, a network filesystem that squashes root), it fails with the
+  reason and those services do not start.
+- The listener log is a tmpfs, so it gets its owner from its mount options (`uid=1000,gid=1000`); the volume is
+  called `listener_log_v2` because Compose never changes the options of an existing volume.
+- **This needs the compose file of 0.9.0 or later.** The images no longer repair anything themselves. With an older
+  file: `garage` fails with "Permission denied" if its volumes are still root-owned (any install that never took
+  the 0.8.5 compose file), and the api then cannot start; `encoder` and `webserver` stop with a message that says
+  what to do if their volumes are root-owned; and the web server runs **without HLS listener counting** when only
+  the listener log is root-owned (the compose files of 0.8.5 and 0.8.6), saying so in its log. Taking the new file
+  and `docker compose up -d` fixes each of these; see Troubleshooting.
 - 1000:1000 is stored in the volumes and will not change. If you replaced a named volume with a host bind mount,
-  that host directory is given to uid 1000 too.
-- 0.9.0 will put a `USER` line into these images and drop the root start. Go through 0.8.5 (or take the 0.9.0
-  compose file) first.
+  that host directory is given to uid 1000 too. `docker compose exec encoder|webserver|garage` is unprivileged; use
+  `exec -u 0` for a root shell.
 
 - **Uploaded and fetched media is never trusted for its type** (`apps/api/src/lib/safeMedia.ts`). Cover art, the
   station logo and podcast images are served from the station's own origin, so a file served as `text/html` or
@@ -1314,7 +1333,9 @@ Caddy's certificates and config, the library), so those volumes are handed over 
   to play and the queue moves on.
 - **CORS** (`apps/api/src/middleware/cors.ts`): `/api/public/*` is readable from any origin without credentials;
   every other route sends no CORS headers unless the request's origin is listed in `CORS_ALLOWED_ORIGINS` (empty by
-  default). The panel and the player are same-origin and need nothing. Before 0.8.0 the api reflected any origin
+  default). The panel and the station's own player page are same-origin and need nothing; the player embedded on
+  another website reads only `/api/public/*` (which also carries `Cross-Origin-Resource-Policy: cross-origin` since
+  0.9.0, so its images show there). Before 0.8.0 the api reflected any origin
   with credentials, which let any other site on the same registrable domain or another port of the same host act as
   the logged-in manager. A write (anything but GET/HEAD/OPTIONS) that the browser labels `Sec-Fetch-Site: same-site`
   or `cross-site` is refused with `403` unless its origin is listed, because closing CORS alone does not stop a
@@ -1430,8 +1451,8 @@ data per minute and per played item. Design and rejected alternatives:
   runs also while Icecast is off (6 small requests a minute), so switching Icecast on has a reading at once.
 - **Transport: a shared log file.** Caddy logs `.m3u8` requests (`log_name hls_listeners` in the `@m3u8` block) to a
   named logger that appends one JSON line per request to `/var/log/listeners/playlists.log`, a rolling file
-  (≤ 1 MiB, one rolled backup, rolled at least every 10 min, response headers dropped) on the **`listener_log`
-  volume**: tmpfs (memory only, 16 MiB cap, never written to disk), mounted read-write on the webserver and read-only
+  (≤ 1 MiB, one rolled backup, rolled at least every 10 min, response headers dropped) on the **`listener_log_v2`
+  volume** (`listener_log` before 0.9.0): tmpfs, owned by uid 1000 (memory only, 16 MiB cap, never written to disk), mounted read-write on the webserver and read-only
   on the api. The write is a local append, so a stopped, restarting, slow or recreated api never delays or fails a
   playlist response (measured with the api stopped: playlists 200 in ~2 ms), and there is no address for Caddy to
   resolve, so an api recreated onto a new IP keeps counting with no webserver restart. A network log writer was
@@ -1475,8 +1496,8 @@ data per minute and per played item. Design and rejected alternatives:
   (`scheduler/listenerSampleRetention.ts`).
 - **History.** When the encoder claims the next item, the current summed count is stored in
   `PlaybackHistoryEntry.listenersAtStart` — null while a running output's source is unavailable (a partial sum would
-  undercount): for HLS when the collector isn't following the log file (the `listener_log` volume isn't mounted or the
-  webserver hasn't written it yet), for Icecast when the last `/admin/stats` poll failed or is stale. With no output
+  undercount): for HLS when the collector isn't following the log file (the `listener_log_v2` volume isn't mounted, the
+  webserver hasn't written it yet, or a compose file older than 0.9.0 mounted it root-owned), for Icecast when the last `/admin/stats` poll failed or is stale. With no output
   running it is 0.
 - **Known limits.**
   - **HLS and Icecast numbers are not the same measure, and the sum is an approximation.** HLS counts a player for
@@ -1529,10 +1550,13 @@ Admin and Station manager templates) on the page and on all three api routes. De
   per-output columns are the same mean of each output's share (they add up to the average); all are empty when no
   sample covers the play (the api wasn't running).
 - **Summary view** — one row per song (media item), or per title + artist once the song was deleted: the rights
-  columns, Kind, Plays, Total duration, Listeners at start (sum), Avg listeners per play (over plays with a known
-  count) and Peak listeners. Most-played first.
-- **Totals** above the table: plays, distinct songs (items), total duration, average listeners at start and
-  listener-hours (Σ avg listeners × played hours). The table shows the first 500 rows; the CSV has all of them.
+  columns, Kind, Plays, Total duration, Listeners (sum), Avg listeners per play (over plays with a known
+  count) and Peak listeners. Most-played first. A play's listener count here is the **highest count seen while it
+  was on air** (since 0.9.0): its Peak listeners, or its Listeners at start when that is higher or no sample covers
+  the play. Until 0.9.0 it was the count at the start alone, which said little about a podcast episode or a relay.
+  The peak has minute resolution, so a play also sees the minute it started and the minute it ended in.
+- **Totals** above the table: plays, distinct songs (items), total duration, average listeners per play (the same
+  per-play count) and listener-hours (Σ avg listeners × played hours). The table shows the first 500 rows; the CSV has all of them.
 - **CSV** ("Download CSV", `GET /api/reports/airplay.csv?month=YYYY-MM&kinds=SONG,JINGLE&view=plays|summary`,
   file `airplay-YYYY-MM-plays.csv` / `airplay-YYYY-MM-summary.csv`) is shaped for Excel with a Czech locale: UTF-8
   with a BOM, `;` separator, CRLF, RFC 4180 quoting, the same English headers as the table, **decimal comma**
@@ -1546,6 +1570,84 @@ Admin and Station manager templates) on the page and on all three api routes. De
   `packages/shared-types/src/dto/reports.ts`), `GET /reports/airplay.csv` (same parameters) and
   `GET /reports/listeners?month=` (`hours[]` with `avg`/`max`/`avgHls`/`avgIcecast`). Two queries per report, aggregation in memory
   (`apps/api/src/modules/reports/`).
+
+## Web player
+
+The public player (0.9.0) is one custom element, `<spectado-player>`, in one script, `/embed/player.js` (about 12 kB
+gzipped, no framework). The station's own page at `/`, a popup window and an embed on any other website all load
+that same file. It plays HLS when HLS is on air, otherwise Icecast (see [Icecast output](#icecast-output), "Web
+player", for the playback rules; they did not change).
+
+| Form             | How a listener gets it                                                              |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| The station page | Opens `https://<your address>/`. The card, centred in the page.                     |
+| Embed            | The station (or anyone) pastes the embed code into a page of another website.       |
+| Popup            | Clicks the popup link on a website; the station page opens in a small window.       |
+
+![The player embedded in another website as a bar](docs/screenshots/player-embed.png)
+
+![The popup window, wide and tall](docs/screenshots/player-popup.png)
+
+The screenshots show a made-up station with the default colours.
+
+**Two layouts**, both responsive to the width of their container (container queries, not the browser window):
+
+| Layout   | Where                                               | What it shows                                                                                          |
+| -------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `window` | the page at `/`, the popup, `layout="window"` embed | A card: logo, name, description, cover, artist and title, Play, volume, links, Low/High. Cover on the left from 640 px. |
+| `bar`    | the default embed                                   | One row: cover, station and title, mute and volume, HIGH/LOW, a "⋯" menu with the links, Play. It drops parts as it narrows (volume slider under 640 px, the station line under 480 px, the quality pill under 300 px). |
+
+**Colours.** Settings → Web Player (permission `settings.station`) has two schemes, *Window* and *Embed bar*, of four
+colours each: Surface, Text, Accent and On accent (`#rrggbb`). Every other shade in the player is mixed from those
+four in CSS. They are stored as `StationSettings.playerTheme` (JSON, `null` = the defaults), saved through
+`PATCH /settings/station` (multipart field `playerTheme`, a JSON string) and read by the player from
+`GET /public/station`; a colour that is not `#rrggbb` is refused by the api and ignored by the player. The page shows
+the real player as a preview, drawn with the colours in the form before they are saved.
+
+**Embed code** (the same page generates it):
+
+```html
+<script type="module" src="https://radio.example.com/embed/player.js"></script>
+<spectado-player></spectado-player>
+```
+
+The tag may be placed anywhere and more than once; the script is needed once. Attributes: `layout="window"` for the
+card (default `bar`), `lang="en"` to force a language, `station="https://radio.example.com"` when the script is
+served from somewhere else than the station (by default the station is where the script came from). The player
+draws in a shadow root, so the host page's CSS does not reach it and its CSS does not leak out. Volume and the
+Low/High choice are remembered in the embedding site's `localStorage` when that is available.
+
+**Popup link**: one self-contained `<a>` that opens the player page in a small window (Tall 400 × 760 or Wide
+880 × 440; only the starting size, the page is responsive). Without JavaScript or with popups blocked it is an
+ordinary link that opens the player in a new tab. A second click reuses the open window.
+
+```html
+<a href="https://radio.example.com/" target="spectado-player" onclick="window.open(this.href,'spectado-player','popup,width=400,height=760');return false">Listen live</a>
+```
+
+**Language.** English only for now. The mechanism for more is in place (`apps/player/src/lib/i18n.ts`): the player
+takes the first of the browser's languages it has a dictionary for, else the station's default language, else
+English; `lang` on the tag overrides it. The station default has no setting yet: it comes with the second
+dictionary.
+
+**How it is served.** `handle /embed/*` in the Caddyfile: `Access-Control-Allow-Origin: *` (a module script from
+another origin needs it), `player.js` cached for one hour (its name is fixed, embed codes carry it), the `hls.js`
+chunk under a hashed name cached for good. `hls.js` (its *light* build, about 115 kB gzipped) is fetched only on the
+first Play of an HLS stream in a browser without native HLS; Safari and Icecast listeners never download it. The
+api answers `/public/*` with `Cross-Origin-Resource-Policy: cross-origin` so that cover art and the logo show on
+other websites; every other route keeps helmet's `same-origin`.
+
+**Polling.** `/public/now-playing` every 5 s while playing and every 15 s otherwise (not at all in a hidden tab that
+is not playing), `/public/station` every 5 minutes, `/public/stream` as before. The embedding site's visitors
+therefore reach your station's api even before they press Play.
+
+Code: `apps/player/src/ui/player.ts` (the element), `ui/styles.ts`, `audio/engine.ts` (HLS and Icecast engines),
+`lib/` (stream choice, theme, language, addresses); the panel page is
+`apps/control-panel/src/routes/WebPlayerSettingsPage.tsx` with the generator in `lib/playerSnippets.ts`.
+
+**Not tried:** Firefox, Safari and iOS playback of the new player, and an embed on a site with a strict
+Content-Security-Policy (such a site has to allow the station's origin in `script-src`, `connect-src`, `img-src`
+and `media-src`).
 
 ## Icecast output
 
@@ -1712,7 +1814,7 @@ is greyed out).
   route. Built by `buildPublicStream()` (`packages/shared-types/src/dto/public-stream.ts`); a 0.6 answer
   (`{ mode, hls }` or `{ mode, icecast }`) is read as the same shape with `preferred` = its mode.
 - **Web player.** Reads `GET /public/stream` on load, every 30 s (also in a background tab) and when the tab comes
-  back, and plays the `preferred` output with the matching engine (`apps/player/src/components/AudioElement.tsx`): HLS
+  back, and plays the `preferred` output with the matching engine (`apps/player/src/audio/engine.ts`; until 0.9.0 `components/AudioElement.tsx`): HLS
   exactly as before, or Icecast as a plain `<audio>` on the chosen mount. With no output running (`preferred` null) it
   attaches nothing, shows "The station is not broadcasting right now." and re-reads every 10 s instead of 30, so sound
   comes back soon after an output is switched on. Icecast Play sets the mount URL with a cache-busting `?t=`
@@ -1727,7 +1829,8 @@ is greyed out).
   quality change swaps the source while playing. A codec or bitrate change in the answer alone does not reconnect
   anyone (by the time the answer carries it the encoder has already applied it: the mount dropped, and the reconnect
   picked the new codec up). Play pressed before the first answer starts as soon as it arrives. The answer is validated
-  (`PublicStreamSchema`); if it fails or does not parse on the first load (an api older than 0.6), the player plays
+  (`parsePublicStream` in `apps/player/src/lib/stream.ts`, the player's own small check of the `PublicStreamSchema`
+  shape, so that the script carries no schema library); if it fails or does not parse on the first load (an api older than 0.6), the player plays
   HLS, and later a failed poll keeps the last answer.
 - **Listener URLs** (Stream Settings): a read-only card with copy buttons showing the absolute URLs of every *saved*
   enabled output — `/master.m3u8` and/or `/stream/low` and `/stream/high` with codec and bitrate — on
@@ -2195,7 +2298,7 @@ switching in hls.js and Safari on a slow connection. LL-HLS and the Icecast push
   `Intl.DateTimeFormat` must accept it); an unknown name answers 400. The airplay report computes month
   boundaries in this zone.
 - **Listener counting (0.5.0)** — Caddy's `.m3u8` access log written to a rolling file on the shared tmpfs
-  `listener_log` volume and tailed by the api's collector, salted-hash client
+  `listener_log_v2` volume and tailed by the api's collector, salted-hash client
   keys (no IPs/User-Agents stored), the live count on `GET /status/listeners` and `radio.control.listeners` every
   10 s, the TopBar headphone chip, per-minute `ListenerSample` rows (distinct + peak, pruned after 25 months) and
   `PlaybackHistoryEntry.listenersAtStart` — see [Listener counting](#listener-counting). Verified by tests
@@ -2693,14 +2796,25 @@ switching in hls.js and Safari on a slow connection. LL-HLS and the Icecast push
 
 ## Troubleshooting
 
-**A log says `WARNING: could not hand ... over to 1000:1000; ... keeps running as root`, or "permission denied" on a
-volume after an upgrade to 0.8.5 or later.** Since 0.8.5 the services run as uid/gid 1000:1000 and take over the
-volumes older versions wrote as root (README "Security"). The warning means `chown` was refused: a read-only
-mount, a network filesystem that squashes root, or a container started without the `CHOWN` capability. The
-service still works, as root. To finish the hand-over, fix the cause and restart the service, or do it once by hand,
-for example `docker run --rm -v <project>_hls_output:/v alpine chown -R 1000:1000 /v`. Garage failing with
-"Cannot open LMDB database: Permission denied" means it runs as 1000 while its volumes are still root-owned: the
-`volume-owner` one-shot of the compose file did not run (`docker compose logs volume-owner`).
+**After an upgrade to 0.9.0 or later the stack does not come up: `garage` is unhealthy and its log says "Cannot
+open LMDB database: Permission denied".** The compose file is older than 0.8.5. Since 0.9.0 Garage runs as uid 1000
+and its volumes are still root-owned; the `volume-owner` service that hands them over is in the newer compose file.
+Take it (re-run `install.sh`, or copy `deploy/docker-compose.yml` over yours; `.env` stays) and run
+`docker compose up -d`. Nothing was changed in the volumes; no manual `chown` is needed.
+
+**The web server logs `WARNING: HLS listeners are NOT counted` (and the api `the playlist log directory does not
+belong to this stack's user`).** The compose file is from 0.8.5 or 0.8.6: it mounts the listener log tmpfs
+root-owned, and since 0.9.0 nothing runs as root to hand it over. Everything else works; HLS listeners read 0 live,
+`listenersAtStart` is empty and no per-minute samples are stored while HLS is on air (Icecast listeners are not
+recorded for those minutes either, a partial figure would undercount). Take the current compose file and run
+`docker compose up -d`; the old `listener_log` volume is then an empty leftover (`docker volume rm`).
+
+**`volume-owner` exits with `could not hand ... over to 1000:1000`, or the encoder or web server stops with `ERROR:
+... cannot write to ...`.** A volume could not be given to uid 1000: a read-only mount, a network filesystem that
+squashes root, or (for the `ERROR`) a compose file without the `volume-owner` service. The message names the
+directory and its owner. Fix the mount, or hand the directory over once on the host or with
+`docker run --rm -u 0 -v <project>_<volume>:/v alpine chown -R 1000:1000 /v`, then `docker compose up -d`. Unlike
+0.8.5 to 0.8.6, a service no longer falls back to running as root.
 
 **Everyone was logged out after upgrading to 0.4.0.** Expected, once: tokens now carry a session version (`sv`)
 and older ones are refused. Log in again.
@@ -3171,7 +3285,7 @@ panel's own Stream monitor, which count too; any client counts for 60 s after it
 
 **The listener count stays at 0 although the stream plays.** Check that the api logged `[listeners] following
 Caddy's playlist log` (it logs `playlist log not found yet` while the file is missing, and `listenersAtStart` stays
-null meanwhile), that both the webserver and the api mount the `listener_log` volume at `/var/log/listeners`
+null meanwhile), that both the webserver and the api mount the `listener_log_v2` volume at `/var/log/listeners`
 (`docker compose exec api ls -l /var/log/listeners` shows `playlists.log` growing while someone listens), and that
 the `log hls_listeners` block in the Caddyfile still comes **before** the plain stdout `log` — Caddy makes the last
 `log` block the default logger. Playlist requests not showing in `docker compose logs webserver` is expected: they go

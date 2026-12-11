@@ -1,5 +1,5 @@
 import { prisma } from "@spectado/database";
-import { type StationLinkDTO, type StationSettingsDTO } from "@spectado/shared-types";
+import { parsePlayerTheme, type StationLinkDTO, type StationSettingsDTO } from "@spectado/shared-types";
 
 /** There's only ever one station -- app enforces a single row via
  * findFirst-or-create, same pattern as the single GLOBAL SeparationRule. */
@@ -19,6 +19,7 @@ export function toStationSettingsDTO(row: {
   queuePlanningHorizonMinutes: number;
   defaultMixInDurationMs: number;
   defaultMixOutDurationMs: number;
+  playerTheme: unknown;
   updatedAt: Date;
 }): StationSettingsDTO {
   return {
@@ -31,6 +32,7 @@ export function toStationSettingsDTO(row: {
     queuePlanningHorizonMinutes: row.queuePlanningHorizonMinutes,
     defaultMixInDurationMs: row.defaultMixInDurationMs,
     defaultMixOutDurationMs: row.defaultMixOutDurationMs,
+    playerTheme: parsePlayerTheme(row.playerTheme),
     updatedAt: row.updatedAt.toISOString(),
   };
 }

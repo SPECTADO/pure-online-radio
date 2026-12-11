@@ -7,6 +7,7 @@ import {
   fetchPublicStream,
   isNotBroadcasting,
   isStreamFailurePause,
+  parsePublicStream,
   parseStoredQuality,
   pickStreamSource,
   streamRefetchInterval,
@@ -123,5 +124,23 @@ describe("re-reading the stream info while the played stream fails", () => {
     await fetchPublicStream(false);
     expect(fetchMock.mock.calls[1]![1]).not.toHaveProperty("cache");
     expect(String(fetchMock.mock.calls[1]![0])).toMatch(/\/public\/stream$/);
+  });
+});
+
+describe("parsePublicStream", () => {
+  it("accepts the api's answers as they are", () => {
+    expect(parsePublicStream(icecast)).toEqual(icecast);
+    expect(parsePublicStream(hls)).toEqual(hls);
+    expect(parsePublicStream({ preferred: null })).toEqual({ preferred: null });
+  });
+
+  it("upgrades a 0.6 answer (mode instead of preferred)", () => {
+    expect(parsePublicStream({ mode: "HLS", hls: hls.hls })).toEqual(hls);
+  });
+
+  it("refuses an answer it does not understand", () => {
+    for (const bad of [null, "x", {}, { preferred: "DASH" }, { preferred: "HLS", hls: { url: "" } }, { preferred: "ICECAST", icecast: { low: {}, high: {} } }]) {
+      expect(() => parsePublicStream(bad)).toThrow();
+    }
   });
 });
