@@ -855,12 +855,20 @@ a domain whose DNS points at the host with ports 80/443 reachable from the inter
 curl -fsSL https://raw.githubusercontent.com/SPECTADO/pure-online-radio/main/deploy/install.sh | sh
 ```
 
-[`deploy/install.sh`](deploy/install.sh) asks a few questions (install directory, domain or plain-HTTP address, ports,
-admin login, image tag), **generates every secret**, and writes two files into the install directory:
+[`deploy/install.sh`](deploy/install.sh) asks a few questions (install directory, where to keep the settings, how the
+site is served, ports, where the data lives, admin login, image tag), **generates every secret**, and writes into the
+install directory either
 
-- `docker-compose.yml` — the stack (a copy of `deploy/docker-compose.yml`)
-- `.env` — your answers + the generated secrets (`chmod 600`). **Back it up**: the secrets are applied to the data
-  volumes on first start and cannot simply be regenerated.
+- `docker-compose.yml` — the stack (a copy of `deploy/docker-compose.yml`) — and
+  `.env` — your answers + the generated secrets (`chmod 600`). `docker compose` reads it on its own. It is a **hidden
+  file** (macOS Finder and `ls` do not show it): copy and back it up together with the compose file; or
+- only `docker-compose.yml`, with every setting and secret written into it (`--settings compose`, the old
+  `--single-file`; `chmod 600`). One file is the whole install — nothing hidden to lose. Its header has a
+  `# setting: KEY=value` block that the script reads back on the next run: change a value there and re-run the script.
+
+**Back up whichever holds the secrets**: they are applied to the data on first start and cannot simply be
+regenerated. Switching an existing install between the two is a re-run with `--settings env|compose`; the values are
+kept (going to `compose`, an old `.env` is renamed to `old-env-<date>.txt`, not deleted).
 
 Then `cd <dir> && docker compose up -d` (or answer "y" to "Start the stack now?"). The first start runs the DB
 migrations, creates the admin user and bootstraps the object storage on its own — there is no manual seed step. Open
@@ -870,14 +878,42 @@ Non-interactive use (all options: `sh install.sh --help`):
 
 ```bash
 sh install.sh --yes --dir /opt/radio --domain radio.example.com --email you@example.com --start
-sh install.sh --yes --dir /opt/radio --domain "" --public-url http://192.168.1.10:8080 --http-port 8080 --https-port 8443
+sh install.sh --yes --dir /opt/radio --domain "" --public-url http://192.168.1.10:8080 --http-port 8080
+sh install.sh --yes --dir /opt/radio --behind-proxy --public-url https://radio.example.com --data-dir /srv/radio-data
 ```
 
 | Situation                              | What to answer                                                                                              |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Public server, own domain              | `--domain radio.example.com` → Caddy gets and renews a Let's Encrypt certificate, HTTP redirects to HTTPS    |
 | LAN / test machine                     | no domain; public URL = how users reach it, e.g. `http://192.168.1.10` (plain HTTP)                         |
-| Behind your own TLS proxy (Traefik, …) | no domain; public URL = the external `https://…` origin; point the proxy at the HTTP port (WebSockets on)   |
+| Behind your own TLS proxy (Traefik, …) | "plain HTTP behind your own TLS proxy" (`--behind-proxy`); public URL = the external `https://…` origin; point the proxy at the HTTP port (WebSockets on) |
+| Behind Cloudflare                      | as above; the script detects Cloudflare from the address (or `--cloudflare`) and lists what to check — see below |
+
+Without a domain nothing serves HTTPS, so the HTTPS port is **not opened** on the host
+(`WEBSERVER_HTTPS_PUBLISH=127.0.0.1::443`, a random loopback port): 443 stays free for a proxy on the same machine.
+
+**Behind a proxy** the station sees the proxy's address, not the listener's: HLS listener counts can come out low
+(listeners are told apart by address + User-Agent) and the login rate limits are shared by everyone behind the same
+proxy address. **Behind Cloudflare** also check: Icecast (`/stream/low|high`) is an endless audio download through
+Cloudflare — its self-serve terms restrict serving audio/video through the proxy and long connections can be cut, so
+prefer the HLS output and test Icecast if you use it; SSL/TLS mode "Flexible" (the origin is plain HTTP) or a
+Cloudflare Tunnel; Cloudflare reaches an HTTP origin only on ports 80, 8080, 8880, 2052, 2082, 2086, 2095 (a Tunnel
+on any); WebSockets on; request bodies up to 100 MB on Free/Pro (library uploads go up to 200 MB); no "Cache
+Everything" on `/hls/*`.
+
+### Data in a host directory
+
+By default the database and the media library live in the Docker volumes `pg_data`, `garage_meta` and `garage_data`.
+To keep them where your backups already look, answer the script's "Data directory" question (or `--data-dir DIR`):
+it creates `DIR/postgres`, `DIR/garage-meta` and `DIR/garage-data` and records them as `PG_DATA_DIR`,
+`GARAGE_META_DIR` and `GARAGE_DATA_DIR` (absolute paths; without `install.sh`, set those three yourself). Only for a
+**new** install: the script refuses a non-empty directory and refuses to change it on a re-run, because nothing is
+moved — the stack would start with an empty database and library. To move an existing install: stop it
+(`docker compose stop`), copy the volumes' contents into the three directories keeping ownership (e.g.
+`docker run --rm -v <project>_pg_data:/from -v DIR/postgres:/to alpine cp -a /from/. /to/`, the same for both Garage
+volumes), set the three variables, `docker compose up -d`. Back the directory up with the stack stopped, or use
+`pg_dump` for the database (a copy of a running Postgres directory may not open). The directory must allow `chown`
+(the containers hand it to their own users: Postgres to uid 70, Garage to 1000), so no NFS with root squashing.
 
 ### Portainer (and other "paste a compose file" tools)
 
@@ -886,10 +922,10 @@ Two equivalent ways — pick one:
 1. **Compose + variables.** Stacks → Add stack → Web editor: paste `docker-compose.yml`. Under _Environment variables_
    use **Load variables from .env file** and pick the `.env` the script generated (or type the variables in by hand —
    the header of the compose file lists every required one with the command that generates it).
-2. **One self-contained file.** Run the script with `--single-file`: every value is written _into_
-   `docker-compose.yml`, so that one file is everything you paste — no variables to load. It now contains secrets, so
-   treat it like a password file. (`.env` is still written next to it; it is only the record the script reuses on the
-   next run.)
+2. **One self-contained file.** Choose "inside docker-compose.yml" (`--settings compose`, or `--single-file`): every
+   value is written _into_ `docker-compose.yml`, so that one file is everything you paste — no variables to load. It
+   contains secrets, so treat it like a password file. No `.env` is written; the script's next run reads the values
+   back from the `# setting:` block at the top of that file.
 
 You can also skip the script entirely: download `deploy/docker-compose.yml`, set the required variables listed at its
 top (note the fixed formats of the Garage S3 key) and deploy.
@@ -903,7 +939,7 @@ cd <dir> && docker compose pull && docker compose up -d
 `IMAGE_TAG` in `.env` selects what you run: `latest` (newest release, the default), a pinned release such as `0.1.0` or
 `0.1`, or `edge` (newest `main` build). Database migrations are applied automatically on start. To also pick up a
 changed compose file, re-run `install.sh` in the same directory first — it refreshes `docker-compose.yml` and **keeps**
-every value already in `.env` (including any variables you added yourself). In Portainer: update the stack with
+every value already in `.env` or in the compose file's settings block (including any variables you added yourself). In Portainer: update the stack with
 "Re-pull image and redeploy".
 
 **Upgrading from 0.6.x to 0.7.0 (independent outputs).** Nothing is required and nothing changes on air; no `.env`
@@ -942,7 +978,8 @@ Optional: `ICECAST_MAX_LISTENERS` (default `1000`). Going back is the same three
 ### Things to know
 
 - **Volumes hold everything**: `pg_data` (database), `garage_meta`/`garage_data` (media library), `caddy_data`
-  (certificates). Back those up; never `docker compose down -v`.
+  (certificates). Back those up; never `docker compose down -v`. The first three can be host directories instead
+  (see [Data in a host directory](#data-in-a-host-directory)).
 - **Secrets are fixed at first start.** Changing `POSTGRES_PASSWORD`, the S3 key or the Garage secrets afterwards does
   not update an initialized volume — see the "Rotated a password…" entry under [Troubleshooting](#troubleshooting).
   Postgres/Redis passwords are embedded in connection URLs, so keep them URL-safe (the generated hex ones are).
@@ -951,8 +988,8 @@ Optional: `ICECAST_MAX_LISTENERS` (default `1000`). Going back is the same three
   to `false` (or remove it): the seed runs on every start, and while it is `true` each start resets the password,
   re-activates the account, restores role ADMIN and logs that admin out everywhere. See
   [Users and permissions](#users-and-permissions).
-- **Ports.** Only the `webserver` (Caddy) publishes ports: `WEBSERVER_HOST_PORT` (80) and `WEBSERVER_HTTPS_PORT` (443,
-  always bound — change it if taken, even without a domain). Everything else stays on internal networks. The bundled
+- **Ports.** Only the `webserver` (Caddy) publishes ports: `WEBSERVER_HOST_PORT` (80) and `WEBSERVER_HTTPS_PORT` (443;
+  without a domain `install.sh` sets `WEBSERVER_HTTPS_PUBLISH=127.0.0.1::443` so nothing is opened on the host). Everything else stays on internal networks. The bundled
   `icecast` service publishes nothing in a deployment; listeners reach it only through Caddy's `/stream/low` and
   `/stream/high`. (The dev stack maps its status pages to `127.0.0.1:8100`, loopback only.)
 - **Icecast secrets.** `ICECAST_SOURCE_PASSWORD` and `ICECAST_ADMIN_PASSWORD` are optional (generated by
@@ -1971,7 +2008,9 @@ effect from `.env` unless you add them to the service's `environment:` in `docke
 | `COOKIE_SECURE`                                                               | api                            | Optional `true`/`false` override for the auth cookies' `Secure` flag (default: follows `PUBLIC_BASE_URL`'s scheme)                                                                          |
 | `CORS_ALLOWED_ORIGINS`                                                        | api                            | Optional, 0.8.0 (empty by default): other origins allowed to call the manager api with the login cookies, comma-separated exact origins (`https://tools.example.com`). `/api/public/*` is readable from any origin regardless. See [Security](#security) |
 | `WEBSERVER_HOST_PORT`                                                         | webserver                      | Host port Caddy binds to for HTTP (default `80`) — change if that port is already taken locally                                                                                             |
-| `WEBSERVER_HTTPS_PORT`                                                        | webserver                      | Host port Caddy binds to for HTTPS (default `443`) — only serves anything when `SITE_ADDRESS` is set, but is **always bound**, so it must be free (or changed, e.g. `8443`) locally too |
+| `WEBSERVER_HTTPS_PORT`                                                        | webserver                      | Host port Caddy binds to for HTTPS (default `443`) — only serves anything when `SITE_ADDRESS` is set, but is bound unless `WEBSERVER_HTTPS_PUBLISH` replaces it, so it must be free (or changed, e.g. `8443`) locally too |
+| `WEBSERVER_HTTPS_PUBLISH`                                                     | webserver                      | Optional: the whole HTTPS port mapping, replacing `WEBSERVER_HTTPS_PORT`. `127.0.0.1::443` = no HTTPS port on the host (a random loopback port); `install.sh` sets it whenever there is no `SITE_ADDRESS` |
+| `PG_DATA_DIR`, `GARAGE_META_DIR`, `GARAGE_DATA_DIR`                           | postgres, garage, volume-owner (deploy only) | Optional absolute host directories instead of the `pg_data`, `garage_meta` and `garage_data` volumes. Set before the first start; data already in the volumes is not moved. See [Data in a host directory](#data-in-a-host-directory) |
 | `SITE_ADDRESS`                                                                | webserver                      | Unset = plain HTTP on any hostname (local/LAN). A real public domain = automatic Let's Encrypt HTTPS for that domain. See Deployment                                                        |
 | `ACME_EMAIL`                                                                  | webserver                      | Optional Let's Encrypt contact email (expiry/renewal-problem notices); only relevant alongside `SITE_ADDRESS`                                                                               |
 
@@ -2881,7 +2920,8 @@ out.
 `PUBLIC_BASE_URL` to match (e.g. `http://localhost:8000`) — don't edit `docker-compose.yml`'s port mapping directly,
 compose merges list fields across `-f` files by concatenation rather than replacement, so a second `ports:` entry
 doesn't remove the first. Same for **port 443** (`Bind for 0.0.0.0:443 failed: port is already allocated`): the HTTPS port is
-published even in plain-HTTP mode, so set `WEBSERVER_HTTPS_PORT=8443` (or any free port).
+published even in plain-HTTP mode unless `WEBSERVER_HTTPS_PUBLISH=127.0.0.1::443` (what `install.sh` writes without a
+domain) moves it to a random loopback port, so set that or `WEBSERVER_HTTPS_PORT=8443` (or any free port).
 
 **API container unhealthy / `NatsError: Authorization Violation`.** Check that every service reading a given NATS
 password uses the _same_ env var name as `infra/docker/nats/nats-server.conf.template` expects

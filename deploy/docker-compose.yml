@@ -25,6 +25,13 @@
 #                               Unset = plain HTTP (LAN, or behind your own TLS reverse proxy).
 #   ACME_EMAIL (unset)          Let's Encrypt contact email, only with SITE_ADDRESS
 #   WEBSERVER_HOST_PORT (80), WEBSERVER_HTTPS_PORT (443)     host ports
+#   WEBSERVER_HTTPS_PUBLISH (unset)   the whole HTTPS port mapping instead of WEBSERVER_HTTPS_PORT;
+#                               127.0.0.1::443 = do not open an HTTPS port (plain HTTP, e.g. behind your
+#                               own TLS proxy; install.sh sets it whenever there is no SITE_ADDRESS)
+#   PG_DATA_DIR, GARAGE_META_DIR, GARAGE_DATA_DIR (unset)   absolute host directories for the database and
+#                               the media storage instead of the pg_data/garage_meta/garage_data volumes
+#                               (e.g. for your backups). Set them before the FIRST start: data already in
+#                               the volumes is not moved
 #   IMAGE_TAG (latest)          pin a release, e.g. 0.1.0; `edge` = newest main build
 #   IMAGE_REGISTRY (ghcr.io/spectado/pure-online-radio)      for forks / mirrors
 #   SEED_ADMIN_USERNAME (admin), SEED_ADMIN_RESET_PASSWORD (false; `true` = on the next start set the admin's
@@ -83,7 +90,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-radio}
     volumes:
-      - "pg_data:/var/lib/postgresql/data"
+      # PG_DATA_DIR set (an absolute host path) = a host directory instead of the pg_data volume.
+      - "${PG_DATA_DIR:-pg_data}:/var/lib/postgresql/data"
     networks: [data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-radio}"]
@@ -118,8 +126,9 @@ services:
       volume-owner:
         condition: service_completed_successfully
     volumes:
-      - "garage_meta:/var/lib/garage/meta"
-      - "garage_data:/var/lib/garage/data"
+      # GARAGE_META_DIR / GARAGE_DATA_DIR set (absolute host paths) = host directories instead of the volumes.
+      - "${GARAGE_META_DIR:-garage_meta}:/var/lib/garage/meta"
+      - "${GARAGE_DATA_DIR:-garage_data}:/var/lib/garage/data"
     networks: [data]
     healthcheck:
       test: ["CMD", "/garage", "status"]
@@ -148,8 +157,8 @@ services:
       - /volumes/caddy_data
       - /volumes/caddy_config
     volumes:
-      - "garage_meta:/volumes/garage_meta"
-      - "garage_data:/volumes/garage_data"
+      - "${GARAGE_META_DIR:-garage_meta}:/volumes/garage_meta"
+      - "${GARAGE_DATA_DIR:-garage_data}:/volumes/garage_data"
       - "hls_output:/volumes/hls_output"
       - "caddy_data:/volumes/caddy_data"
       - "caddy_config:/volumes/caddy_config"
@@ -332,4 +341,7 @@ services:
     networks: [edge]
     ports:
       - "${WEBSERVER_HOST_PORT:-80}:80"
-      - "${WEBSERVER_HTTPS_PORT:-443}:443"
+      # WEBSERVER_HTTPS_PUBLISH replaces the whole HTTPS mapping. Plain HTTP (no SITE_ADDRESS) serves nothing
+      # on 443, so install.sh sets it to 127.0.0.1::443 there: a random loopback port, leaving the host's 443
+      # free (e.g. for your own TLS proxy on the same machine).
+      - "${WEBSERVER_HTTPS_PUBLISH:-${WEBSERVER_HTTPS_PORT:-443}:443}"
