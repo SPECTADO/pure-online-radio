@@ -23,6 +23,12 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
   (`--cloudflare`/`--no-cloudflare`) and lists what to check there (Icecast through Cloudflare, SSL mode, origin
   ports, WebSockets, upload size, caching).
 
+- Real client address behind your own proxy: `TRUSTED_PROXIES` (webserver; comma-separated IPs/CIDRs or
+  `private_ranges`) makes Caddy take the client from `X-Forwarded-For`, read right to left past trusted hops
+  (`trusted_proxies_strict`), and pass it to the api as the only `X-Forwarded-For` entry. The rate limits, the audit
+  log and the HLS listener count then see the listener, not the proxy. Unset = unchanged. `install.sh` asks for it
+  with the proxy question (`--trusted-proxies`; default `private_ranges`, plus Cloudflare's ranges for Cloudflare).
+
 ### Changed
 
 - Without a domain the HTTPS port is no longer opened on the host: `install.sh` writes

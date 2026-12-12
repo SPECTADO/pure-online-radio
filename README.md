@@ -892,14 +892,40 @@ sh install.sh --yes --dir /opt/radio --behind-proxy --public-url https://radio.e
 Without a domain nothing serves HTTPS, so the HTTPS port is **not opened** on the host
 (`WEBSERVER_HTTPS_PUBLISH=127.0.0.1::443`, a random loopback port): 443 stays free for a proxy on the same machine.
 
-**Behind a proxy** the station sees the proxy's address, not the listener's: HLS listener counts can come out low
-(listeners are told apart by address + User-Agent) and the login rate limits are shared by everyone behind the same
-proxy address. **Behind Cloudflare** also check: Icecast (`/stream/low|high`) is an endless audio download through
+**Behind a proxy**, see [Behind a proxy: the real client address](#behind-a-proxy-the-real-client-address).
+**Behind Cloudflare** also check: Icecast (`/stream/low|high`) is an endless audio download through
 Cloudflare — its self-serve terms restrict serving audio/video through the proxy and long connections can be cut, so
 prefer the HLS output and test Icecast if you use it; SSL/TLS mode "Flexible" (the origin is plain HTTP) or a
 Cloudflare Tunnel; Cloudflare reaches an HTTP origin only on ports 80, 8080, 8880, 2052, 2082, 2086, 2095 (a Tunnel
 on any); WebSockets on; request bodies up to 100 MB on Free/Pro (library uploads go up to 200 MB); no "Cache
 Everything" on `/hls/*`.
+
+### Behind a proxy: the real client address
+
+Behind your own proxy every request reaches Caddy from the proxy. Unless told otherwise the station then sees the
+proxy's address for everyone: HLS listeners are told apart by address + User-Agent, so the count comes out low; the
+login and api rate limits are shared by everyone; the audit log records the proxy for failed logins.
+
+`TRUSTED_PROXIES` (webserver) fixes that: the addresses your proxy connects from, comma-separated IPs/CIDRs, or
+`private_ranges` (every private IPv4/IPv6 range). `install.sh` asks for it with the proxy question (`--trusted-proxies`;
+default `private_ranges`, for Cloudflare its published ranges plus `private_ranges`, since a Cloudflare Tunnel connects
+from `cloudflared`). The webserver's entrypoint turns it into Caddy's `trusted_proxies` with `trusted_proxies_strict`:
+for a request from a trusted address the client is read from `X-Forwarded-For` **right to left**, skipping trusted
+hops, so a value the visitor put at the left is never taken. Caddy hands that client to the api as the only
+`X-Forwarded-For` entry (the api trusts exactly one hop) and writes it to the playlist log the listener count reads.
+From any other address nothing changes. Unset = today's behaviour.
+
+- **Only list addresses that only your proxy uses.** Whatever connects from a trusted address can claim any client
+  address. `private_ranges` is convenient for a proxy on the same host (Docker hands a same-host connection over from
+  a private gateway address) or on the LAN, but it trusts every LAN machine that can reach the station directly; name
+  the proxy's own address when that matters.
+- The proxy must set or append `X-Forwarded-For` (Traefik, nginx with `proxy_add_x_forwarded_for`, Caddy, HAProxy with
+  `option forwardfor` and Cloudflare do).
+- Check it: `docker compose logs webserver` prints `Trusting X-Forwarded-For from: …` on start; a failed login in
+  **Settings → Audit Log** shows the client address it recorded.
+- Cloudflare's ranges change rarely (<https://www.cloudflare.com/ips/>); re-run `install.sh --trusted-proxies …` or
+  edit the value when they do.
+- An invalid entry stops the webserver with a message naming it.
 
 ### Data in a host directory
 
@@ -1564,8 +1590,8 @@ data per minute and per played item. Design and rejected alternatives:
   - **Icecast unavailable while Icecast runs** (down, wrong admin password): its share is 0, minutes are still
     written, and `listenersAtStart` is null — the same as HLS with no log file.
   - **Reverse proxy / CDN in front of Caddy:** every request then comes from the proxy's address, so all listeners
-    with the same User-Agent collapse into one, unless Caddy's [`trusted_proxies`](https://caddyserver.com/docs/caddyfile/options#trusted-proxies)
-    is configured so `client_ip` is taken from `X-Forwarded-For` (see Troubleshooting).
+    with the same User-Agent collapse into one, unless `TRUSTED_PROXIES` lists the proxy so `client_ip` is taken from
+    `X-Forwarded-For` (see [Behind a proxy: the real client address](#behind-a-proxy-the-real-client-address)).
   - **NAT:** clients behind one public address with the same User-Agent (same browser on a shared office or home
     network) count as one listener.
   - **Api restart:** the state is in memory. After a restart the live count starts from zero and climbs back within
@@ -2012,6 +2038,7 @@ effect from `.env` unless you add them to the service's `environment:` in `docke
 | `CORS_ALLOWED_ORIGINS`                                                        | api                            | Optional, 0.8.0 (empty by default): other origins allowed to call the manager api with the login cookies, comma-separated exact origins (`https://tools.example.com`). `/api/public/*` is readable from any origin regardless. See [Security](#security) |
 | `WEBSERVER_HOST_PORT`                                                         | webserver                      | Host port Caddy binds to for HTTP (default `80`) — change if that port is already taken locally                                                                                             |
 | `WEBSERVER_HTTPS_PORT`                                                        | webserver                      | Host port Caddy binds to for HTTPS (default `443`) — only serves anything when `SITE_ADDRESS` is set, but is bound unless `WEBSERVER_HTTPS_PUBLISH` replaces it, so it must be free (or changed, e.g. `8443`) locally too |
+| `TRUSTED_PROXIES`                                                             | webserver                      | Optional: the addresses your own proxy in front connects from (comma-separated IPs/CIDRs, or `private_ranges`). Caddy then takes the real client from `X-Forwarded-For` (strict, right to left) for the api, the rate limits, the audit log and the HLS listener count. Unset = the connecting address. See [Behind a proxy: the real client address](#behind-a-proxy-the-real-client-address) |
 | `WEBSERVER_HTTPS_PUBLISH`                                                     | webserver                      | Optional: the whole HTTPS port mapping, replacing `WEBSERVER_HTTPS_PORT`. `127.0.0.1::443` = no HTTPS port on the host (a random loopback port); `install.sh` sets it whenever there is no `SITE_ADDRESS` |
 | `PG_DATA_DIR`, `GARAGE_META_DIR`, `GARAGE_DATA_DIR`                           | postgres, garage, volume-owner (deploy only) | Optional absolute host directories instead of the `pg_data`, `garage_meta` and `garage_data` volumes. Set before the first start; data already in the volumes is not moved. See [Data in a host directory](#data-in-a-host-directory) |
 | `SITE_ADDRESS`                                                                | webserver                      | Unset = plain HTTP on any hostname (local/LAN). A real public domain = automatic Let's Encrypt HTTPS for that domain. See Deployment                                                        |
@@ -3345,10 +3372,9 @@ the same id.
 
 **The listener count looks too low (stuck at 1–2) behind a reverse proxy, CDN or tunnel.** Caddy keys listeners on
 the address it sees; behind another proxy that is the proxy's address, so everyone with the same browser collapses
-into one listener. Tell Caddy to trust the proxy so `client_ip` comes from `X-Forwarded-For`: add a global
-`servers { trusted_proxies static <proxy CIDR> }` block to `apps/webserver/Caddyfile` (for the published image, mount
-your edited copy over `/etc/caddy/Caddyfile`). Only trust addresses you control — a trusted proxy lets clients
-choose their own `client_ip`. The opposite symptom (a count that looks too high) is usually test clients or the
+into one listener. Set `TRUSTED_PROXIES` to the addresses the proxy connects from (or `private_ranges`) and
+`docker compose up -d webserver`; see [Behind a proxy: the real client address](#behind-a-proxy-the-real-client-address).
+Only trust addresses you control — a trusted address can claim any `client_ip`. The opposite symptom (a count that looks too high) is usually test clients or the
 panel's own Stream monitor, which count too; any client counts for 60 s after its last playlist fetch.
 
 **The listener count stays at 0 although the stream plays.** Check that the api logged `[listeners] following

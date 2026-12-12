@@ -39,7 +39,8 @@ export function createApp(): Express {
   const app = express();
 
   // Exactly one reverse-proxy hop (Caddy, apps/webserver/Caddyfile) sits in front of the api and
-  // sets X-Forwarded-For. Trusting one hop makes req.ip the real client address, which the rate
+  // sets X-Forwarded-For (to its resolved client, which is the real client behind a proxy listed in the
+  // webserver's TRUSTED_PROXIES). Trusting one hop makes req.ip the real client address, which the rate
   // limiters key on. Must be set before them. A client that reaches the api without that hop could
   // fake XFF, so nothing else may expose it: the dev override publishes the port on 127.0.0.1 only,
   // and the Vite dev proxies set `xfwd` so they append the real peer address like Caddy does.

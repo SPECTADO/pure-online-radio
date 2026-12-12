@@ -38,6 +38,26 @@ else
 fi
 
 mkdir -p /etc/caddy/generated
+
+# Trusted proxies (README "Behind a proxy: the real client address"): the addresses of your own proxy in front
+# of this server, comma- or space-separated IPs/CIDRs, or `private_ranges`. The Caddyfile imports the file
+# written here. Anything else is refused, since the Caddyfile substitutes no text from it unchecked.
+TRUSTED_PROXIES_FILE=/etc/caddy/generated/trusted-proxies.caddy
+_ranges=""
+for _r in $(printf '%s' "${TRUSTED_PROXIES:-}" | tr ',' ' '); do
+  if [ "$_r" = private_ranges ] || printf '%s' "$_r" | grep -Eq '^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$'; then
+    _ranges="$_ranges $_r"
+  else
+    echo "ERROR: TRUSTED_PROXIES: '$_r' is not an IP address, a CIDR range or private_ranges." >&2
+    exit 1
+  fi
+done
+if [ -n "$_ranges" ]; then
+  printf 'trusted_proxies static%s\ntrusted_proxies_strict\n' "$_ranges" > "$TRUSTED_PROXIES_FILE"
+  echo "Trusting X-Forwarded-For from:$_ranges" >&2
+else
+  : > "$TRUSTED_PROXIES_FILE"
+fi
 envsubst '${PUBLIC_BASE_URL}' < /etc/caddy/templates/env-config.js.template > /etc/caddy/generated/env-config.js
 
 exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile

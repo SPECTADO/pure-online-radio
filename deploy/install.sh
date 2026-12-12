@@ -36,6 +36,8 @@ DATA_DIR_SET=0
 CREATE_DATA_DIR=""   # yes | no  (no = the Docker host is another machine: do not touch DIR here)
 PROXY=""         # yes | no  (plain HTTP behind someone else's TLS proxy)
 CLOUDFLARE=""    # yes | no  ("" = detect / ask)
+TRUSTED=""       # TRUSTED_PROXIES: addresses of that proxy (comma-separated IPs/CIDRs or private_ranges)
+TRUSTED_SET=0
 START=""
 ASSUME_YES=0
 
@@ -51,6 +53,10 @@ Usage: install.sh [options]
                         Traefik, nginx, ...). Implies --domain ""; give the proxy's address as --public-url
   --cloudflare / --no-cloudflare
                         that proxy is / is not Cloudflare (default: detected from the public address)
+  --trusted-proxies LIST
+                        addresses your proxy connects from (comma-separated IPs/CIDRs, or private_ranges):
+                        the station then takes the real client address from X-Forwarded-For. Default behind
+                        a proxy: private_ranges (plus Cloudflare's ranges for Cloudflare); "" = none
   --public-url URL      origin users will open when no --domain is set
                         (default: http://localhost[:port]; e.g. http://192.168.1.10:8080,
                         or https://radio.example.com behind a proxy)
@@ -90,6 +96,7 @@ while [ $# -gt 0 ]; do
     --behind-proxy) PROXY=yes; DOMAIN=""; DOMAIN_SET=1; shift ;;
     --cloudflare) CLOUDFLARE=yes; shift ;;
     --no-cloudflare) CLOUDFLARE=no; shift ;;
+    --trusted-proxies) need_arg "$@"; TRUSTED=$2; TRUSTED_SET=1; shift 2 ;;
     --public-url) need_arg "$@"; BASE_URL=$2; shift 2 ;;
     --http-port) need_arg "$@"; HTTP_PORT=$2; shift 2 ;;
     --https-port) need_arg "$@"; HTTPS_PORT=$2; shift 2 ;;
@@ -157,8 +164,9 @@ rand_hex() { # rand_hex BYTES -> 2*BYTES lowercase hex chars
 }
 
 # --- Cloudflare detection (only used to pick a default answer and to warn) ---------------------
-# Cloudflare's published IPv4 ranges (https://www.cloudflare.com/ips-v4/). A proxied ("orange cloud")
+# Cloudflare's published ranges (https://www.cloudflare.com/ips-v4/ and /ips-v6/). A proxied ("orange cloud")
 # record and a Cloudflare Tunnel both resolve to these.
+CLOUDFLARE_V6="2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32"
 CLOUDFLARE_V4="173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22"
 
 ip2int() { # a.b.c.d -> integer
@@ -242,6 +250,7 @@ if [ -n "$PREV" ]; then
   keep ADMIN_USER SEED_ADMIN_USERNAME
   keep ADMIN_PASSWORD SEED_ADMIN_PASSWORD
   keep TAG IMAGE_TAG
+  [ "$TRUSTED_SET" -eq 1 ] || TRUSTED=$(existing TRUSTED_PROXIES)
   PG_DATA_DIR=$(existing PG_DATA_DIR)
   GARAGE_META_DIR=$(existing GARAGE_META_DIR)
   GARAGE_DATA_DIR=$(existing GARAGE_DATA_DIR)
@@ -320,6 +329,22 @@ if [ "$PROXY" = yes ] || [ -n "$CLOUDFLARE" ]; then
     ask_yn CLOUDFLARE "Is the proxy in front Cloudflare (proxied record or Cloudflare Tunnel)?" "$_cf"
   fi
 fi
+
+# Trusted proxies: asked with the proxy question. The default covers a proxy on this host or the LAN
+# (private addresses: Docker hands a same-host connection over from a private gateway address) and, for
+# Cloudflare, its edge (a Tunnel connects from cloudflared, which is private again).
+if [ "$PROXY" = yes ] && [ "$TRUSTED_SET" -eq 0 ]; then
+  if [ "$CLOUDFLARE" = yes ]; then _def_trusted="$(printf '%s' "$CLOUDFLARE_V4 $CLOUDFLARE_V6" | tr ' ' ','),private_ranges"
+  else _def_trusted="private_ranges"; fi
+  tell ""
+  tell "The station takes a visitor's real address from the proxy's X-Forwarded-For header, but only from"
+  tell "addresses you trust: list the ones your proxy connects from (comma-separated IPs/CIDRs;"
+  tell "private_ranges = any private address, e.g. a proxy on this host or the LAN). Anything that can connect"
+  tell "from a trusted address can claim any client address. \"none\" = do not trust any."
+  ask TRUSTED "Trusted proxy addresses" "$_def_trusted"
+  [ "$TRUSTED" != none ] || TRUSTED=""
+fi
+case "$TRUSTED" in *[!0-9A-Fa-z:./,_]*) die "--trusted-proxies takes comma-separated IPs/CIDRs or private_ranges, got: $TRUSTED" ;; esac
 
 # --- data directory -----------------------------------------------------------------------------
 if [ "$UPGRADE" -eq 1 ]; then
@@ -425,7 +450,7 @@ fi
 
 # --- the values ---------------------------------------------------------------------------------
 # Variables this script does not manage (anything else already recorded) are carried over untouched.
-MANAGED="PUBLIC_BASE_URL SITE_ADDRESS ACME_EMAIL WEBSERVER_HOST_PORT WEBSERVER_HTTPS_PORT WEBSERVER_HTTPS_PUBLISH IMAGE_TAG PG_DATA_DIR GARAGE_META_DIR GARAGE_DATA_DIR SEED_ADMIN_USERNAME SEED_ADMIN_PASSWORD POSTGRES_PASSWORD REDIS_PASSWORD S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY GARAGE_RPC_SECRET GARAGE_ADMIN_TOKEN API_NATS_PASSWORD ENCODER_NATS_PASSWORD CONTROL_PANEL_NATS_PASSWORD JWT_SECRET ENCODER_CALLBACK_TOKEN ICECAST_SOURCE_PASSWORD ICECAST_ADMIN_PASSWORD"
+MANAGED="TRUSTED_PROXIES PUBLIC_BASE_URL SITE_ADDRESS ACME_EMAIL WEBSERVER_HOST_PORT WEBSERVER_HTTPS_PORT WEBSERVER_HTTPS_PUBLISH IMAGE_TAG PG_DATA_DIR GARAGE_META_DIR GARAGE_DATA_DIR SEED_ADMIN_USERNAME SEED_ADMIN_PASSWORD POSTGRES_PASSWORD REDIS_PASSWORD S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY GARAGE_RPC_SECRET GARAGE_ADMIN_TOKEN API_NATS_PASSWORD ENCODER_NATS_PASSWORD CONTROL_PANEL_NATS_PASSWORD JWT_SECRET ENCODER_CALLBACK_TOKEN ICECAST_SOURCE_PASSWORD ICECAST_ADMIN_PASSWORD"
 EXTRA=""
 if [ -n "$SRC" ]; then
   _pat=$(printf '%s' "$MANAGED" | tr ' ' '|')
@@ -445,6 +470,9 @@ umask 077
     echo "# 127.0.0.1 instead; it leaves 443 free for a proxy on this machine). Remove this line with a domain."
     echo "WEBSERVER_HTTPS_PUBLISH=127.0.0.1::443"
   fi
+  echo "# Your own proxy in front: the addresses it connects from (IPs/CIDRs, comma-separated, or private_ranges)."
+  echo "# The real client address is then taken from its X-Forwarded-For header."
+  if [ -n "$TRUSTED" ]; then echo "TRUSTED_PROXIES=$TRUSTED"; else echo "# TRUSTED_PROXIES="; fi
   echo
   echo "# --- Data: database and media storage in host directories (unset = Docker volumes) ---"
   if [ -n "$PG_DATA_DIR" ]; then echo "PG_DATA_DIR=$PG_DATA_DIR"; else echo "# PG_DATA_DIR="; fi
@@ -570,8 +598,14 @@ if [ "$PROXY" = yes ]; then
 Behind your proxy:
   - Point it at http://<this host>:$HTTP_PORT, with WebSockets allowed (live mic, live panel updates).
     This server serves plain HTTP only; port 443 is not opened here.
-  - The station sees the proxy's address, not the listener's: HLS listener counts can come out low,
-    and the login rate limits are shared by everyone behind the same proxy address.
+$( if [ -n "$TRUSTED" ]; then
+  echo "  - Real client addresses are taken from X-Forwarded-For when the request comes from: $TRUSTED"
+  echo "    Your proxy must set or append that header (Traefik, nginx and Cloudflare do). If the web server's"
+  echo "    log shows the proxy's address as the client, add the address it connects from."
+else
+  echo "  - No trusted proxy: the station sees the proxy's address, not the listener's (HLS listener counts"
+  echo "    come out low, login rate limits are shared). Set TRUSTED_PROXIES to fix that."
+fi )
 EOF
 fi
 if [ "$CLOUDFLARE" = yes ]; then

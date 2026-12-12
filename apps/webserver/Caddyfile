@@ -10,6 +10,17 @@
 	# would delete the token outright and fail to parse, not merely produce
 	# an empty argument.
 	email {$ACME_EMAIL}
+
+	# Real client address behind your own proxy (TRUSTED_PROXIES, README "Behind a proxy: the real client
+	# address"). The entrypoint writes this file from TRUSTED_PROXIES: `trusted_proxies static <ranges>` plus
+	# `trusted_proxies_strict`, or nothing when it is unset. A request from a trusted address then gets its
+	# client from X-Forwarded-For read right to left, skipping trusted hops (strict: a value the client put at
+	# the left cannot win), and {client_ip} below and in the access log is that client. From any other address
+	# {client_ip} is the peer itself, exactly as without this. A glob, so a missing file (an image older than
+	# this Caddyfile, dev stack not rebuilt) is not an error.
+	servers {
+		import /etc/caddy/generated/trusted-proxies*.caddy
+	}
 }
 
 # Internal-only loopback server, purely so the *.m4s handle block below can
@@ -134,7 +145,14 @@ http://127.0.0.1:9991 {
 	handle /api/* {
 		encode gzip
 		uri strip_prefix /api
-		reverse_proxy api:3000
+		reverse_proxy api:3000 {
+			# The api trusts exactly one hop (`trust proxy` 1, apps/api/src/app.ts) and reads the client from
+			# the last X-Forwarded-For entry. Caddy's own header appends the PEER behind a trusted proxy, which
+			# would make every request come from the proxy; {client_ip} is the resolved client (the peer when
+			# TRUSTED_PROXIES is unset, so then nothing changes). Replaces, never appends: what the client sent
+			# never reaches the api.
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	# --- NATS websocket (realtime status for the control panel, subscribe-only credential) ---
@@ -146,6 +164,8 @@ http://127.0.0.1:9991 {
 	handle /realtime/* {
 		forward_auth api:3000 {
 			uri /realtime/authorize
+			# Same as /api/* above.
+			header_up X-Forwarded-For {client_ip}
 		}
 		uri strip_prefix /realtime
 		reverse_proxy nats:9222

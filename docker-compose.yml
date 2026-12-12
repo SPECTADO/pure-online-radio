@@ -357,6 +357,8 @@ services:
       # example.invalid is IANA-reserved specifically for "obviously fake,
       # never resolves/delivers" placeholders like this one.
       ACME_EMAIL: ${ACME_EMAIL:-admin@example.invalid}
+      # Behind your own proxy: its addresses (README "Behind a proxy: the real client address").
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
     networks: [edge]
     ports:
       - "${WEBSERVER_HOST_PORT:-80}:80"

@@ -47,6 +47,10 @@
 #                               install.sh) for the bundled Icecast server. Unset = random passwords on
 #                               every start, so the Icecast output cannot be used; HLS is not affected.
 #   ICECAST_MAX_LISTENERS (1000)   most listeners on each of the two mounts
+#   TRUSTED_PROXIES (unset)     behind your own proxy: its addresses (IPs/CIDRs, comma-separated, or
+#                               private_ranges). Caddy then takes the real client from X-Forwarded-For, for the
+#                               login rate limits, the audit log and the HLS listener count. Only list
+#                               addresses that only your proxy uses: those can claim any client address
 #
 # Secrets are applied to the data volumes on FIRST start. Changing POSTGRES_PASSWORD, the S3 key or
 # the Garage secrets later does not update an initialized volume -- see the README troubleshooting
@@ -338,6 +342,9 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}
       SITE_ADDRESS: ${SITE_ADDRESS:-http://:80}
       ACME_EMAIL: ${ACME_EMAIL:-admin@example.invalid}
+      # Your own proxy in front (IPs/CIDRs, comma-separated, or private_ranges): Caddy then takes the client
+      # from its X-Forwarded-For. Unset = every request comes from whoever connects.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
     networks: [edge]
     ports:
       - "${WEBSERVER_HOST_PORT:-80}:80"
