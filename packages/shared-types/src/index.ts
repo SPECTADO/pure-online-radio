@@ -31,6 +31,7 @@ export * from "./dto/monitor.js";
 export * from "./dto/presence.js";
 export * from "./dto/listeners.js";
 export * from "./dto/reports.js";
+export * from "./dto/played.js";
 
 export * from "./nats/subjects.js";
 export * from "./nats/messages.js";

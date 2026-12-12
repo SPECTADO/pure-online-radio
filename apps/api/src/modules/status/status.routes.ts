@@ -6,6 +6,8 @@ import {
   ListenerHistoryQuerySchema,
   ListenerHistorySchema,
   MonitorSnapshotResponseSchema,
+  PlayedHistoryQuerySchema,
+  PlayedHistorySchema,
   SystemStatusSchema,
   type CategoryLibraryStatsDTO,
   type ComponentStatusDTO,
@@ -13,6 +15,7 @@ import {
   type LibraryStatsDTO,
   type ListenerHistoryDTO,
   type MonitorSnapshotResponseDTO,
+  type PlayedHistoryDTO,
   type QueueStatsDTO,
   STREAM_OUTPUT_KEYS,
   type StreamOutputKey,
@@ -328,9 +331,9 @@ statusRoutes.get("/listeners", authOnly(), (_req, res) => {
 });
 
 /**
- * The System Status listener chart: the last `hours` (default 24, clamped to 48) of ListenerSample minutes in
- * 5-minute (10-minute above 24 h) buckets with avg/max, the window's mean and peak, and the live count.
- * `system.view`, like the rest of the System Status data (GET /status).
+ * The listener charts (System Status: 24 h; Listeners page: 24 h and 30 days): the last `hours` (default 24, clamped
+ * to 30 days) of ListenerSample minutes in buckets (bucketMinutesFor) with avg/max, the window's mean and peak, and
+ * the live count. `system.view`, like the rest of the System Status data (GET /status).
  */
 statusRoutes.get("/listeners/history", allow("system.view"), async (req, res, next) => {
   const parsed = ListenerHistoryQuerySchema.safeParse(req.query);
@@ -361,6 +364,61 @@ statusRoutes.get("/listeners/history", allow("system.view"), async (req, res, ne
     };
     res.setHeader("Cache-Control", "no-store");
     res.json(ListenerHistorySchema.parse(body));
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * The Listeners page's "played" list: every playback-history entry that started in the last `hours` (default 6,
+ * clamped to 24), newest first, with the title and artist as they were when it played. `system.view`, like the
+ * listener history next to it.
+ */
+statusRoutes.get("/played", allow("system.view"), async (req, res, next) => {
+  const parsed = PlayedHistoryQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: "invalid query", issues: parsed.error.issues });
+    return;
+  }
+  try {
+    const { hours } = parsed.data;
+    const from = new Date(Date.now() - hours * 3_600_000);
+    const [{ timeZone }, entries] = await Promise.all([
+      ensureStationSettings(),
+      prisma.playbackHistoryEntry.findMany({
+        where: { startedAt: { gte: from } },
+        orderBy: [{ startedAt: "desc" }, { id: "desc" }],
+        select: {
+          id: true,
+          mediaKind: true,
+          source: true,
+          titleSnapshot: true,
+          artistSnapshot: true,
+          startedAt: true,
+          endedAt: true,
+          durationMs: true,
+          listenersAtStart: true,
+        },
+      }),
+    ]);
+    const body: PlayedHistoryDTO = {
+      hours,
+      from: from.toISOString(),
+      timeZone,
+      items: entries.map((e) => ({
+        id: e.id,
+        mediaKind: e.mediaKind,
+        source: e.source,
+        title: e.titleSnapshot,
+        artist: e.artistSnapshot,
+        startedAt: e.startedAt.toISOString(),
+        endedAt: e.endedAt ? e.endedAt.toISOString() : null,
+        durationMs: e.durationMs !== null ? Math.max(0, e.durationMs) : null,
+        listenersAtStart: e.listenersAtStart,
+      })),
+    };
+    res.setHeader("Cache-Control", "no-store");
+    res.json(PlayedHistorySchema.parse(body));
   } catch (err) {
     next(err);
   }

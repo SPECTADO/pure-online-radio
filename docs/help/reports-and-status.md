@@ -6,7 +6,8 @@ How many people are listening, the monthly airplay report for collecting societi
 
 | What | Permission |
 | --- | --- |
-| The listener count in the top bar | None: every logged-in user sees it. |
+| The listener count in the top bar | None: every logged-in user sees it. Clicking it opens **Listeners** only with **System status**. |
+| **Listeners** (listener charts for 24 hours and 30 days, what played in the last 6 hours) | **System status** (`system.view`). |
 | **Reports** (airplay report, listeners over the month, CSV download) | **Reports** (`reports.view`), in the *System* group. The **Admin** and **Station manager** templates include it. |
 | **System Status** | **System status** (`system.view`), in the *System* group. The **Admin**, **Station manager** and **Program director** templates include it. |
 
@@ -16,7 +17,7 @@ Without the permission the entry is missing from the sidebar, and opening the pa
 
 ### The listener count in the top bar
 
-The headphone icon in the top bar shows how many players are receiving the stream right now. It appears once the first reading arrives and updates about every 10 seconds. Hover it to see the split, for example "Listeners (HLS 3 + Icecast 1, all players)".
+The headphone icon in the top bar shows how many players are receiving the stream right now. It appears once the first reading arrives and updates about every 10 seconds. Hover it to see the split, for example "Listeners (HLS 3 + Icecast 1, all players)". Click it to open the **Listeners** page (see [The Listeners page](#the-listeners-page)).
 
 The number is the **sum of the outputs that are running**. The two outputs count differently:
 
@@ -34,6 +35,16 @@ Things to know:
 - **Behind a reverse proxy, CDN or tunnel** every HLS listener may appear to come from one address, so the count is far too low until the server is configured to trust that proxy. See [Troubleshooting and FAQ](troubleshooting.md#listener-count-shows-0-too-few-or-too-many).
 
 Once a minute the station stores the minute's listener figures (total, peak and the HLS / Icecast split). Reports and the listener charts are built from these minute figures, which are kept for 25 months.
+
+## The Listeners page
+
+Click the listener count in the top bar, or open **Listeners** in the sidebar. The page has three parts:
+
+- **Listeners — last 24 hours**: the same chart as on System Status (5-minute averages and peaks, hour marks in the station time zone), with **Now**, **Peak (24 h)** and **Average (24 h)**.
+- **Listeners — last 30 days**: hourly averages and peaks over the last 30 days, with day marks, **Peak (30 days)** with its date and time, and **Average (30 days)**. Stretches without data (the server was down) are shaded.
+- **Played — last 6 hours**: everything that went on air in the last 6 hours, newest first: the start time, the kind (**Song**, **Jingle**, **Ad**, **Voice track**, **Podcast**, **Relay**, **Live**), the title and artist as they were when it played, where it came from (**Rotation**, **Schedule**, **Added by hand**, **Relay**, **Live mic**), how long it played (**playing** for the item on air now) and the listener count when it started. The list refreshes every 30 seconds.
+
+For a whole month, the rights details and a CSV for collecting societies, use **Reports** below.
 
 ## Reports
 
@@ -90,7 +101,17 @@ The chart shows, for every hour of the month in the station time zone, the **Hou
 
 ## System Status
 
-Open **System Status** in the sidebar. The page refreshes itself every 10 seconds; the time of the last update is in the top right corner. It is the first place to look when something is wrong (see [Troubleshooting and FAQ](troubleshooting.md#start-with-system-status)).
+Open **System Status** in the sidebar. The page refreshes itself every 10 seconds; the time of the last update is in the top right corner.
+
+If the page cannot get the status while it is open, a red box says why, and the cards show what the panel can tell without the server's answer (the time in the corner is then the last good answer):
+
+| What the box says | What is marked **Down** |
+| --- | --- |
+| "The web server does not answer" | **Web server (Caddy)** and **API**: nothing reaches the server from your browser. |
+| "The API does not answer (HTTP 502)" or 503 / 504 | **API**: the web server answers for it, the API itself does not. |
+| "The API answers with an error" | **API**, and **Database (Postgres)** and **Redis** as possibly down: the API checks every sign-in against both, so one of them being down is the usual cause. |
+
+Every other part is shown as **Unknown**, since only the API can check it. The page keeps trying every 10 seconds and shows the full status again as soon as the API answers. It is the first place to look when something is wrong (see [Troubleshooting and FAQ](troubleshooting.md#start-with-system-status)).
 
 ![The System Status page with a card per component and the HLS and Icecast outputs.](images/system-status.png)
 
@@ -126,7 +147,7 @@ What HLS and Icecast are doing **right now**, as the encoder reports it:
 | **Not running** | Enabled, but it could not start (the reason is shown, for example a missing Icecast source password). |
 | **Off** | Switched off. |
 
-"Waiting for the encoder…" means no report has arrived yet. This section is the truth about what listeners get; the saved settings on **Settings → Stream Settings** may differ until someone uses **Apply and Restart**. See [Stream settings: HLS and Icecast](stream-settings.md).
+"Waiting for the encoder…" means no report has arrived yet; "No fresh heartbeat from the encoder" means the reports stopped (the encoder or the panel's live connection is down), so what the outputs do is unknown. This section is the truth about what listeners get; the saved settings on **Settings → Stream Settings** may differ until someone uses **Apply and Restart**. See [Stream settings: HLS and Icecast](stream-settings.md).
 
 ### Listeners — last 24 hours
 

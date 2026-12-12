@@ -148,6 +148,7 @@ export const ROUTE_PERMISSIONS: ReadonlyArray<readonly [method: string, path: st
   ["GET", "/status/monitor", AUTH],
   ["GET", "/status/listeners", AUTH],
   ["GET", "/status/listeners/history", all("system.view")],
+  ["GET", "/status/played", all("system.view")],
 
   // User management (users.routes.ts refines: only an ADMIN may touch ADMINs, change roles or grant
   // users.manage; others grant only keys they hold; no self-lockout; at least one active ADMIN remains).

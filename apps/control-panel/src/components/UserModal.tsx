@@ -15,7 +15,8 @@ import { apiClient, ApiError } from "../lib/apiClient";
 import { useAuthStore } from "../lib/authStore";
 import { showToast } from "../lib/toastStore";
 import { applyTemplate, canChangeRole, canTakeOverUser, isPermissionEditable, matchingTemplate } from "../lib/userPermissions";
-import { Modal } from "./Modal";
+import { Modal, ModalCancelButton } from "./Modal";
+import { useFormDirty } from "../lib/formDirty";
 
 const inputClass =
   "w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500 disabled:bg-slate-50 disabled:text-slate-500";
@@ -37,6 +38,7 @@ export function UserModal({ user, onClose }: { user?: UserDTO; onClose: () => vo
   const [permissions, setPermissions] = useState<Permission[]>(user?.permissions ?? []);
   const [isActive, setIsActive] = useState(user?.isActive ?? true);
   const [error, setError] = useState<string | null>(null);
+  const { dirty } = useFormDirty({ username, displayName, password, role, permissions, isActive });
 
   const roleEditable = canChangeRole(actor) && !isSelf;
   // Resetting the password of (or reactivating) a user holding keys you could not grant would let you
@@ -102,7 +104,7 @@ export function UserModal({ user, onClose }: { user?: UserDTO; onClose: () => vo
   }
 
   return (
-    <Modal title={user ? `Edit "${user.username}"` : "New user"} onClose={onClose} wide>
+    <Modal title={user ? `Edit "${user.username}"` : "New user"} onClose={onClose} dirty={dirty} wide>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <div className="grid grid-cols-2 gap-4">
           <label>
@@ -258,13 +260,7 @@ export function UserModal({ user, onClose }: { user?: UserDTO; onClose: () => vo
         {error && <div className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
 
         <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-          >
-            Cancel
-          </button>
+          <ModalCancelButton />
           <button
             type="submit"
             disabled={mutation.isPending}

@@ -1,7 +1,8 @@
 import { type FormEvent, useState } from "react";
 import { useUploadQueueStore } from "../lib/uploadQueueStore";
-import { Modal } from "./Modal";
+import { Modal, ModalCancelButton } from "./Modal";
 import { CategoryPicker } from "./CategoryPicker";
+import { useFormDirty } from "../lib/formDirty";
 
 const inputClass =
   "w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500";
@@ -17,6 +18,7 @@ export function SongUploadModal({ onClose }: { onClose: () => void }) {
   const [tags, setTags] = useState("");
   const [categoryIds, setCategoryIds] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const { dirty } = useFormDirty({ files, coverArt, title, artist, album, tags, categoryIds });
 
   const isBatch = files.length > 1;
 
@@ -76,7 +78,7 @@ export function SongUploadModal({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Modal title="Upload songs" onClose={onClose} wide>
+    <Modal title="Upload songs" onClose={onClose} dirty={dirty} wide>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <label>
           <span className={labelClass}>Audio file(s)</span>
@@ -163,13 +165,7 @@ export function SongUploadModal({ onClose }: { onClose: () => void }) {
         {error && <div className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
 
         <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-          >
-            Cancel
-          </button>
+          <ModalCancelButton />
           <button
             type="submit"
             className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"

@@ -23,6 +23,7 @@ import { SystemStatusPage } from "./routes/SystemStatusPage";
 import { UsersPage } from "./routes/UsersPage";
 import { AuditPage } from "./routes/AuditPage";
 import { ReportsPage } from "./routes/ReportsPage";
+import { ListenersPage } from "./routes/ListenersPage";
 import { NotFoundPage } from "./routes/NotFoundPage";
 import { RequirePermission } from "./components/RequirePermission";
 
@@ -94,6 +95,14 @@ export function App() {
             element={
               <RequirePermission perm="reports.view">
                 <ReportsPage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="listeners"
+            element={
+              <RequirePermission perm="system.view">
+                <ListenersPage />
               </RequirePermission>
             }
           />

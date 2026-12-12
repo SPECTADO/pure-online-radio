@@ -29,6 +29,7 @@ const NAV_TOP: NavLeaf[] = [
 
 // Rendered after NAV_GROUPS -- always the last entries in the sidebar.
 const NAV_BOTTOM: NavLeaf[] = [
+  { to: "/listeners", label: "Listeners", requires: "system.view" },
   { to: "/reports", label: "Reports", requires: "reports.view" },
   { to: "/system-status", label: "System Status", requires: "system.view" },
 ];

@@ -7,13 +7,14 @@ import { useAudioPreviewStore } from "../lib/audioPreviewStore";
 import { useAddToQueue } from "../lib/useAddToQueue";
 import { rowActionButton, rowActionButtonDanger } from "../lib/buttonStyles";
 import { ComingSoon } from "../components/ComingSoon";
-import { Modal } from "../components/Modal";
+import { Modal, ModalCancelButton } from "../components/Modal";
 import { PreviewButton } from "../components/PreviewButton";
 import { SongUploadModal } from "../components/SongUploadModal";
 import { SongEditModal } from "../components/SongEditModal";
 import { formatDateTime, formatDuration } from "../lib/format";
 import { useTimeFormat } from "../lib/useTimeFormat";
 import { gateProps, useCan } from "../lib/permissions";
+import { useFormDirty } from "../lib/formDirty";
 
 const selectClass =
   "rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500";
@@ -58,10 +59,11 @@ function BatchCategoryModal({
 }) {
   const [categoryId, setCategoryId] = useState("");
   const [action, setAction] = useState<BatchCategoryAction>("add");
+  const { dirty } = useFormDirty({ categoryId });
   const assignableCategories = categories.filter((c) => c.name !== ALL_CATEGORY_NAME);
 
   return (
-    <Modal title="Add/remove category" onClose={onClose}>
+    <Modal title="Add/remove category" onClose={onClose} dirty={dirty}>
       <div className="flex flex-col gap-4">
         <div className="flex gap-2">
           <button
@@ -95,13 +97,7 @@ function BatchCategoryModal({
       </div>
 
       <div className="mt-4 flex justify-end gap-2">
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-        >
-          Cancel
-        </button>
+        <ModalCancelButton />
         <button
           type="button"
           disabled={!categoryId || pending}

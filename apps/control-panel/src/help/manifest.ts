@@ -46,7 +46,7 @@ export const HELP_PAGES: HelpPageMeta[] = [
     routes: ["/settings/station", "/settings/web-player", "/settings/scratch-pad"],
   },
   { slug: "users-and-permissions", section: "Administration", routes: ["/settings/users", "/settings/audit"] },
-  { slug: "reports-and-status", section: "Administration", routes: ["/reports", "/system-status"] },
+  { slug: "reports-and-status", section: "Administration", routes: ["/reports", "/listeners", "/system-status"] },
   { slug: "troubleshooting", section: "Reference", routes: [] },
   { slug: "glossary", section: "Reference", routes: [] },
 ];

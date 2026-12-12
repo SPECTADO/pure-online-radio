@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hourLabel, hourTicks, usableTimeZone } from "./listenerHistory";
+import { dayTicks, hourLabel, hourTicks, usableTimeZone } from "./listenerHistory";
 
 /** 5-minute bucket starts from `fromIso`, `count` of them. */
 function starts(fromIso: string, count: number, minutes = 5): string[] {
@@ -40,5 +40,25 @@ describe("hourLabel / usableTimeZone", () => {
     expect(usableTimeZone("Europe/Prague")).toBe("Europe/Prague");
     expect(usableTimeZone("Not/AZone")).toBeUndefined();
     expect(usableTimeZone(null)).toBeUndefined();
+  });
+});
+
+describe("dayTicks", () => {
+  // 30 days of hourly buckets ending 2026-12-12 23:00 UTC.
+  const end = Date.UTC(2026, 11, 12, 23);
+  const starts = Array.from({ length: 720 }, (_v, i) => new Date(end - (719 - i) * 3_600_000).toISOString());
+
+  it("ticks each local midnight, newest day kept, every n days back", () => {
+    const daily = dayTicks(starts, "UTC", 1);
+    expect(daily.at(-1)?.label).toBe("12 Dec");
+    expect(daily.length).toBe(29); // the first midnight is within the edge
+    const weekly = dayTicks(starts, "UTC", 7);
+    expect(weekly.map((t) => t.label)).toEqual(["14 Nov", "21 Nov", "28 Nov", "5 Dec", "12 Dec"]);
+  });
+
+  it("follows the station's zone, not UTC", () => {
+    const prague = dayTicks(starts, "Europe/Prague", 1);
+    // Midnight in Prague is 23:00 UTC the day before.
+    expect(new Date(starts[prague.at(-1)!.index]!).getUTCHours()).toBe(23);
   });
 });

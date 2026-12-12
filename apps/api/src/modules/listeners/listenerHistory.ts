@@ -11,9 +11,10 @@ export interface HistorySample {
   icecastListeners: number;
 }
 
-/** 5-minute buckets up to a day (288 points), 10-minute ones above (at most 288 for 48 h). */
+/** 5-minute buckets up to a day (288 points), 10-minute ones up to 48 h (288), hourly ones above (720 for 30 days). */
 export function bucketMinutesFor(hours: number): number {
-  return hours <= 24 ? 5 : 10;
+  if (hours <= 24) return 5;
+  return hours <= 48 ? 10 : 60;
 }
 
 /**

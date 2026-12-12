@@ -7,6 +7,12 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-12
+
+A small panel update: a Listeners page, dialogs that keep their title bar and ask before dropping unsaved changes,
+and a System Status page that shows an outage instead of the last good answer. No database migration, no new
+secret, no new environment variable, no compose file change: `docker compose pull && docker compose up -d`.
+
 ### Added
 
 - User guide for station operators in `docs/help/` (getting started, how the station decides what plays, library,
@@ -17,6 +23,21 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 - Screenshots in the help pages (`docs/help/images/`), taken from a fictional demo install; the tooling to retake them
   is in `scripts/help-screenshots/`. The README's control-panel screenshots now use the same images (the old
   `screenshots/` folder is gone).
+- **Listeners** page (`/listeners`, `system.view`; also in the sidebar): listeners over the last 24 hours and the last
+  30 days, and what played in the last 6 hours (new `GET /status/played`). The top-bar listener count links to it for
+  users with `system.view`. `GET /status/listeners/history` now serves up to 30 days (hourly buckets above 48 h).
+
+### Changed
+
+- Every panel dialog keeps its title bar (title and ✕) fixed while the body scrolls. A form dialog with unsaved
+  changes asks before ✕, **Cancel** or Escape closes it (**Keep editing** / **Discard changes**).
+
+### Fixed
+
+- System Status no longer keeps showing the last good (all green) status when `GET /status` fails: with no answer
+  the web server and the API are marked down, with a 502–504 the API, with another server error the API and,
+  as possibly down, the database and Redis (they back every request's login check); every other component is
+  Unknown. The Outputs card no longer shows a stale encoder heartbeat as current.
 
 ## [0.9.0] - 2026-12-10
 
@@ -896,7 +917,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.4...v0.8.5
