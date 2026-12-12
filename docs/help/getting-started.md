@@ -8,7 +8,7 @@ The control panel lives at `/manage/` on your station's address, for example `ht
 
 The first admin account is created automatically on the first start of the stack. Its username and password come from the installation:
 
-- **Installed with the install script:** the script asked for an **Admin username** (default `admin`) and an **Admin password**. If you left the password empty, it generated one. It printed both at the end (`Admin login: ...`) and saved them in the `.env` file in the install directory as `SEED_ADMIN_USERNAME` and `SEED_ADMIN_PASSWORD`.
+- **Installed with the install script:** the script asked for an **Admin username** (default `admin`) and an **Admin password**. If you left the password empty, it generated one. It printed both at the end (`Admin login: ...`) and saved them as `SEED_ADMIN_USERNAME` and `SEED_ADMIN_PASSWORD` in the install directory: in the `.env` file (a hidden file), or, if you chose to keep the settings inside `docker-compose.yml`, in the `# setting:` lines at the top of that file.
 - **Installed from the compose file by hand (for example in Portainer):** they are the `SEED_ADMIN_USERNAME` (default `admin`) and `SEED_ADMIN_PASSWORD` values you set.
 
 To sign in:

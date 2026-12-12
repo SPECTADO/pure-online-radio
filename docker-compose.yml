@@ -360,4 +360,5 @@ services:
     networks: [edge]
     ports:
       - "${WEBSERVER_HOST_PORT:-80}:80"
-      - "${WEBSERVER_HTTPS_PORT:-443}:443"
+      # WEBSERVER_HTTPS_PUBLISH replaces the whole mapping: 127.0.0.1::443 = a random loopback port, nothing on 443.
+      - "${WEBSERVER_HTTPS_PUBLISH:-${WEBSERVER_HTTPS_PORT:-443}:443}"

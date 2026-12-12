@@ -7,6 +7,26 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+### Added
+
+- `install.sh` asks where to keep the settings and secrets: in `.env` (a hidden file, now said so) or inside
+  `docker-compose.yml` with no `.env` at all (`--settings env|compose`; `--single-file` is the same as `compose`). In
+  the second case the script reads its values back from a `# setting: KEY=value` block at the top of the compose file.
+  A re-run keeps the mode an install uses; switching moves the values (an old `.env` is renamed, not deleted).
+- `install.sh` can keep the database and the media storage in a host directory (`--data-dir`, new installs only):
+  `PG_DATA_DIR`, `GARAGE_META_DIR` and `GARAGE_DATA_DIR` in `deploy/docker-compose.yml` replace the `pg_data`,
+  `garage_meta` and `garage_data` volumes when set. README "Data in a host directory".
+- `install.sh` asks how the site is served: HTTPS with Let's Encrypt, plain HTTP behind your own TLS proxy
+  (`--behind-proxy`), or plain HTTP on a LAN. Behind a proxy it detects Cloudflare from the public address
+  (`--cloudflare`/`--no-cloudflare`) and lists what to check there (Icecast through Cloudflare, SSL mode, origin
+  ports, WebSockets, upload size, caching).
+
+### Changed
+
+- Without a domain the HTTPS port is no longer opened on the host: `install.sh` writes
+  `WEBSERVER_HTTPS_PUBLISH=127.0.0.1::443` (new, both compose files; replaces the whole HTTPS mapping), so 443 stays free
+  for a proxy on the same machine. The HTTPS port is asked only together with a domain.
+
 ## [0.9.1] - 2026-12-12
 
 A small panel update: a Listeners page, dialogs that keep their title bar and ask before dropping unsaved changes,
