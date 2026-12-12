@@ -33,6 +33,7 @@ TAG=""
 SETTINGS=""      # env | compose  (where the values live; "" = ask, or what the existing install uses)
 DATA_DIR=""
 DATA_DIR_SET=0
+CREATE_DATA_DIR=""   # yes | no  (no = the Docker host is another machine: do not touch DIR here)
 PROXY=""         # yes | no  (plain HTTP behind someone else's TLS proxy)
 CLOUDFLARE=""    # yes | no  ("" = detect / ask)
 START=""
@@ -58,6 +59,8 @@ Usage: install.sh [options]
   --data-dir DIR        keep the database and the media storage in this host directory (DIR/postgres,
                         DIR/garage-meta, DIR/garage-data) instead of Docker volumes, e.g. for your backups.
                         New installs only. --data-dir "" = Docker volumes (the default)
+  --no-create-data-dir  do not create or check --data-dir on THIS machine: Docker runs on another one
+                        (the path must then be absolute; Docker creates the folders there on first start)
   --admin-user NAME     first admin's username (default: admin)
   --admin-password PW   first admin's password (default: generated)
   --tag TAG             image tag (default: latest; `edge` = newest main build, or a release like 0.1.0)
@@ -91,6 +94,7 @@ while [ $# -gt 0 ]; do
     --http-port) need_arg "$@"; HTTP_PORT=$2; shift 2 ;;
     --https-port) need_arg "$@"; HTTPS_PORT=$2; shift 2 ;;
     --data-dir) need_arg "$@"; DATA_DIR=$2; DATA_DIR_SET=1; shift 2 ;;
+    --no-create-data-dir) CREATE_DATA_DIR=no; shift ;;
     --admin-user) need_arg "$@"; ADMIN_USER=$2; shift 2 ;;
     --admin-password) need_arg "$@"; ADMIN_PASSWORD=$2; shift 2 ;;
     --tag) need_arg "$@"; TAG=$2; shift 2 ;;
@@ -320,7 +324,7 @@ fi
 # --- data directory -----------------------------------------------------------------------------
 if [ "$UPGRADE" -eq 1 ]; then
   if [ "$DATA_DIR_SET" -eq 1 ]; then
-    if [ -n "$DATA_DIR" ]; then _want="$(cd "$DATA_DIR" 2>/dev/null && pwd || echo "$DATA_DIR")/postgres"; else _want=""; fi
+    if [ -n "$DATA_DIR" ]; then _want="$(cd "$DATA_DIR" 2>/dev/null && pwd || echo "${DATA_DIR%/}")/postgres"; else _want=""; fi
     if [ "$_want" != "$PG_DATA_DIR" ]; then
       die "--data-dir cannot change where an existing install keeps its data: nothing would be moved, and the
   stack would start with an empty database and library. Keep it as it is ($( [ -n "$PG_DATA_DIR" ] && dirname "$PG_DATA_DIR" || echo "Docker volumes" )), or
@@ -336,18 +340,29 @@ else
   fi
   if [ -n "$DATA_DIR" ]; then
     case "$DATA_DIR" in *[[:space:]\"\'\$\#\\\`\{\}:]*) die "the data directory may not contain whitespace, a colon or any of \" ' \$ # \\ \` { }" ;; esac
-    mkdir -p "$DATA_DIR"
-    DATA_DIR=$(cd "$DATA_DIR" && pwd)
+    ask_yn CREATE_DATA_DIR "Create it on this machine? Answer n when Docker runs on another machine" y
+    if [ "$CREATE_DATA_DIR" = yes ]; then
+      mkdir -p "$DATA_DIR"
+      DATA_DIR=$(cd "$DATA_DIR" && pwd)
+    else
+      DATA_DIR=${DATA_DIR%/}
+      case "$DATA_DIR" in /?*) ;; *) die "a data directory on another machine must be an absolute path (/srv/radio-data), got: $DATA_DIR" ;; esac
+    fi
     PG_DATA_DIR="$DATA_DIR/postgres"
     GARAGE_META_DIR="$DATA_DIR/garage-meta"
     GARAGE_DATA_DIR="$DATA_DIR/garage-data"
-    for _d in "$PG_DATA_DIR" "$GARAGE_META_DIR" "$GARAGE_DATA_DIR"; do
-      if [ -d "$_d" ] && [ -n "$(ls -A "$_d" 2>/dev/null)" ]; then
-        die "$_d is not empty. Its data was made with other secrets and would not open with new ones. Choose
+    if [ "$CREATE_DATA_DIR" = yes ]; then
+      for _d in "$PG_DATA_DIR" "$GARAGE_META_DIR" "$GARAGE_DATA_DIR"; do
+        if [ -d "$_d" ] && [ -n "$(ls -A "$_d" 2>/dev/null)" ]; then
+          die "$_d is not empty. Its data was made with other secrets and would not open with new ones. Choose
   an empty directory, or re-run install.sh in the old install directory (where its .env or compose file is)."
-      fi
-      mkdir -p "$_d"
-    done
+        fi
+        mkdir -p "$_d"
+      done
+    else
+      say "Not creating $DATA_DIR here. On the Docker host it must be empty or missing (Docker creates the"
+      say "folders on the first start) and allow chown."
+    fi
   fi
 fi
 

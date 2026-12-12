@@ -906,7 +906,10 @@ Everything" on `/hls/*`.
 By default the database and the media library live in the Docker volumes `pg_data`, `garage_meta` and `garage_data`.
 To keep them where your backups already look, answer the script's "Data directory" question (or `--data-dir DIR`):
 it creates `DIR/postgres`, `DIR/garage-meta` and `DIR/garage-data` and records them as `PG_DATA_DIR`,
-`GARAGE_META_DIR` and `GARAGE_DATA_DIR` (absolute paths; without `install.sh`, set those three yourself). Only for a
+`GARAGE_META_DIR` and `GARAGE_DATA_DIR` (absolute paths; without `install.sh`, set those three yourself). When Docker
+runs on another machine than the script, answer "n" to "Create it on this machine?" (or `--no-create-data-dir`): the
+path must then be absolute, the script neither creates nor checks it, and Docker creates the folders on the Docker
+host at the first start (it must be empty or missing there). Only for a
 **new** install: the script refuses a non-empty directory and refuses to change it on a re-run, because nothing is
 moved — the stack would start with an empty database and library. To move an existing install: stop it
 (`docker compose stop`), copy the volumes' contents into the three directories keeping ownership (e.g.

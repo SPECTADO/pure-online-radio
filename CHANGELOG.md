@@ -15,7 +15,9 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
   A re-run keeps the mode an install uses; switching moves the values (an old `.env` is renamed, not deleted).
 - `install.sh` can keep the database and the media storage in a host directory (`--data-dir`, new installs only):
   `PG_DATA_DIR`, `GARAGE_META_DIR` and `GARAGE_DATA_DIR` in `deploy/docker-compose.yml` replace the `pg_data`,
-  `garage_meta` and `garage_data` volumes when set. README "Data in a host directory".
+  `garage_meta` and `garage_data` volumes when set. When Docker runs on another machine, `--no-create-data-dir`
+  (or "n" to "Create it on this machine?") records the absolute path without creating or checking it locally.
+  README "Data in a host directory".
 - `install.sh` asks how the site is served: HTTPS with Let's Encrypt, plain HTTP behind your own TLS proxy
   (`--behind-proxy`), or plain HTTP on a LAN. Behind a proxy it detects Cloudflare from the public address
   (`--cloudflare`/`--no-cloudflare`) and lists what to check there (Icecast through Cloudflare, SSL mode, origin
