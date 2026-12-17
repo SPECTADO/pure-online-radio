@@ -9,6 +9,14 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ### Added
 
+- Two-step login and passkeys. Every user can add an authenticator app (OTP) and passkeys on the new **Account
+  security** page (user menu). Any of them turns the second step after the password on; a passkey also logs in alone.
+  10 single-use recovery codes, and browsers that can be trusted for 30 days. Nobody's login changes until they opt in.
+- **Require two-step login for everyone** (Settings → Users, ADMIN only, off by default): applies at each user's next
+  login, which then asks for the setup. **Reset two-step login** for a user who lost theirs. README "Two-step login
+  and passkeys".
+- New packages: `@simplewebauthn/server`, `@simplewebauthn/browser`, `uqr`. One additive migration, no new variable.
+
 - `install.sh` asks where to keep the settings and secrets: in `.env` (a hidden file, now said so) or inside
   `docker-compose.yml` with no `.env` at all (`--settings env|compose`; `--single-file` is the same as `compose`). In
   the second case the script reads its values back from a `# setting: KEY=value` block at the top of the compose file.
@@ -31,9 +39,22 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ### Changed
 
+- `POST /auth/login` answers `{status: "ok", user}`, `{status: "secondFactor", methods}` or `{status: "setupRequired"}`
+  instead of the user, and a wrong current password is a `400` with the code `wrongPassword` (it was a `401`, which
+  the panel took for an expired session). Relevant only to scripts that call the api.
+- Changing your own password no longer prolongs the login: this browser stays logged in until its login would have
+  ended anyway.
+- `SEED_ADMIN_RESET_PASSWORD=true` also removes the admin's two-step login.
 - Without a domain the HTTPS port is no longer opened on the host: `install.sh` writes
   `WEBSERVER_HTTPS_PUBLISH=127.0.0.1::443` (new, both compose files; replaces the whole HTTPS mapping), so 443 stays free
   for a proxy on the same machine. The HTTPS port is asked only together with a domain.
+
+### Fixed
+
+- The response time of a login no longer shows whether a username exists (the hash compared for an unknown one was
+  cheaper than a real one).
+- A write conflict that Postgres reports only when a transaction commits is retried like any other instead of ending
+  in a `500` (user management, second factors).
 
 ## [0.9.1] - 2026-12-12
 

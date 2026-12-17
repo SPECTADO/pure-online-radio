@@ -11,6 +11,7 @@ describe("helpPathForRoute", () => {
     ["/clock-wheels/abc-123", "/help/clock-wheels"],
     ["/settings/scratch-pad", "/help/station-and-web-player"],
     ["/settings/audit", "/help/users-and-permissions"],
+    ["/account/security", "/help/account-security"],
     ["/system-status", "/help/reports-and-status"],
   ])("%s -> %s", (pathname, expected) => {
     expect(helpPathForRoute(pathname)).toBe(expected);

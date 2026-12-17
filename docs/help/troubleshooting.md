@@ -190,9 +190,15 @@ You cannot reset your own password there; use **Change password** in the user me
 The server's operator resets the first admin account (the one created at install time):
 
 1. In the server's `.env`, set `SEED_ADMIN_RESET_PASSWORD=true` and set `SEED_ADMIN_PASSWORD` to the new password.
-2. Run `docker compose up -d`. On start the admin's password is reset, the account is re-activated and made an admin again.
+2. Run `docker compose up -d`. On start the admin's password is reset, the account is re-activated and made an admin again, and its two-step login is removed.
 3. Log in with the new password.
 4. Set `SEED_ADMIN_RESET_PASSWORD=false` again. While it is `true`, every start resets the password and logs the admin out.
+
+### I cannot get past the second step of the login
+
+Use a recovery code, or ask a user manager for **Reset two-step login** in **Settings → Users**. An app code is refused when the phone's clock is wrong: set it to automatic time. See [Account security](account-security.md).
+
+If it happens to several users at once, ask the server's operator what changed: a new `JWT_SECRET` makes every authenticator app setup unusable, and a new station address makes every passkey unusable. Recovery codes keep working in both cases.
 
 ### Someone still shows as online after closing the panel
 

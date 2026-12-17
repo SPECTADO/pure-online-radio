@@ -163,6 +163,23 @@ browser, so do not write "verified by hand"). Rules:
   `lib/statusFallback.ts` draws the outage (keep its component list in step with `status.routes.ts`).
 - The Listeners page (`/listeners`) and `GET /status/played` are behind `system.view`, like the listener history.
 
+v0.10.0 (two-step login and passkeys, `docs/briefs/v0.10.0-account-security.md`, ADR-0046; README "Two-step login and
+passkeys") is built on `feat/account-security`, not released. Rules:
+- A session starts only in `completeLogin` (`modules/auth/session.ts`); before that the browser holds at most the
+  `pending_login` cookie. A password change goes through `renewSessionCookies`, which keeps the login's `sid` and so
+  its deadline: nothing may prolong a running login, or the station-wide requirement never reaches it.
+- The login state store (`loginState.ts`, Redis) fails closed (503), unlike the revocation list. Count an attempt
+  before checking a code.
+- `hasSecondFactor` (a dead factor counts) decides whether the second step is on; `hasUsableFactor` decides whether
+  somebody could still log in (last-factor rule, switching the requirement on). Do not swap them. The panel mirrors
+  the last-factor rule in `removalBlocked` (`lib/twoFactor.ts`).
+- What depends on "first" or "last" factor runs in `inSerializableTransaction`.
+- WebAuthn's domain and origin come only from `PUBLIC_BASE_URL`; an attestation with certificates is refused before
+  the library sees it (it would fetch addresses from them).
+- An OTP secret or recovery codes never go through react-query, storage, a log or an audit row.
+- A wrong current password is a `400 wrongPassword`, never a 401 (the panel takes a 401 for an expired session).
+- `DUMMY_HASH` and `BCRYPT_COST` (`modules/auth/passwordHash.ts`) must have the same cost.
+
 User help (released in 0.9.1): operator docs are Markdown in `docs/help/` (readable on GitHub, linked from README) and
 rendered in the panel at `/manage/help` (`apps/control-panel/src/help/`, own small renderer, no Markdown dependency).
 When a panel screen or on-air behaviour changes, update its help page in the same work. A new page also needs an
