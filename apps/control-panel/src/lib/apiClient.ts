@@ -63,7 +63,16 @@ export function apiUrl(path: string): string {
 // Paths that must never trigger a refresh-and-retry: /auth/login 401s mean
 // "bad credentials", not "stale access token", and /auth/refresh is the
 // refresh call itself -- retrying it on its own 401 would recurse forever.
-const REFRESH_EXEMPT_PATHS = new Set(["/auth/login", "/auth/refresh"]);
+// The same goes for every step of a two-step login (v0.10.0): they run before any session exists, so a 401 there is
+// "wrong code" or "login expired", never an expired access token. /auth/passkeys* (own-account routes, with an s) is
+// deliberately NOT exempt: those need a session like any other call.
+const REFRESH_EXEMPT_PATHS = new Set(["/auth/login", "/auth/refresh", "/auth/passkey", "/auth/passkey/options"]);
+
+/** Whether a 401 on `path` is an answer to show, not a stale access token to refresh. */
+export function isRefreshExempt(path: string): boolean {
+  const bare = path.split("?")[0] ?? path;
+  return REFRESH_EXEMPT_PATHS.has(bare) || bare.startsWith("/auth/login/");
+}
 
 // Shared in-flight refresh so concurrent 401s (e.g. several queries firing
 // at once after the access token expires) trigger a single /auth/refresh
@@ -124,7 +133,7 @@ async function request<T>(path: string, init?: RequestInit, isRetry = false): Pr
   // The access token cookie is short-lived (15m default) but the refresh
   // token lasts days -- on a 401, silently mint a new access token and
   // retry once instead of surfacing a spurious "logged out".
-  if (res.status === 401 && !isRetry && !REFRESH_EXEMPT_PATHS.has(path)) {
+  if (res.status === 401 && !isRetry && !isRefreshExempt(path)) {
     const refreshed = await refreshAccessToken();
     if (refreshed === "ok") {
       return request<T>(path, init, true);
@@ -134,7 +143,7 @@ async function request<T>(path: string, init?: RequestInit, isRetry = false): Pr
     if (refreshed === "expired") {
       onSessionExpired?.();
     }
-  } else if (res.status === 401 && isRetry && !REFRESH_EXEMPT_PATHS.has(path)) {
+  } else if (res.status === 401 && isRetry && !isRefreshExempt(path)) {
     // The retry after a successful refresh still 401'd: the session is really gone.
     onSessionExpired?.();
   }

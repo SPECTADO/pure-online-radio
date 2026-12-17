@@ -96,6 +96,17 @@ export function TopBar() {
                 >
                   Change password
                 </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsOpen(false);
+                    void navigate("/account/security");
+                  }}
+                  className={menuItemClass}
+                >
+                  Account security
+                </button>
                 <button type="button" role="menuitem" onClick={handleLogoutEverywhere} className={menuItemClass}>
                   Log out everywhere
                 </button>

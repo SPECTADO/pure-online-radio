@@ -2,6 +2,7 @@ export * from "./dto/common.js";
 export * from "./auth/permissions.js";
 export * from "./dto/auth.js";
 export * from "./dto/users.js";
+export * from "./dto/account-security.js";
 export * from "./dto/audit.js";
 export * from "./dto/category.js";
 export * from "./dto/batch.js";

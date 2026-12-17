@@ -3,14 +3,11 @@ import jwt from "jsonwebtoken";
 import { prisma } from "@spectado/database";
 import { AuthUserSchema, effectivePermissions, type AuthUserDTO, type Role } from "@spectado/shared-types";
 import { config } from "../../config/env.js";
+import { BCRYPT_COST, DUMMY_HASH } from "./passwordHash.js";
 import { isSessionRevoked, newSessionId, sessionExpiresAt } from "./sessionRevocation.js";
 
 export class InvalidCredentialsError extends Error {}
 export class UnchangedPasswordError extends Error {}
-
-// Valid bcrypt hash (cost 10) of a random string; compared against when the user is unknown or
-// inactive so response time doesn't reveal which usernames exist.
-const DUMMY_HASH = "$2a$10$nYU4yWynuNZystVHLaEdQeLiKMIN4saJpAwmthfhFIvb1fMt3DQJG";
 
 /** The logged-in user as every request sees it (`req.user`): re-read from the DB on each request by
  * requireAuth, never taken from the JWT. `permissions` is the effective set (ADMIN = every key). */
@@ -79,7 +76,7 @@ export async function changePassword(userId: string, currentPassword: string, ne
   if (await bcrypt.compare(newPassword, user.passwordHash)) {
     throw new UnchangedPasswordError("the new password must differ from the current one");
   }
-  const passwordHash = await bcrypt.hash(newPassword, 12);
+  const passwordHash = await bcrypt.hash(newPassword, BCRYPT_COST);
   const updated = await prisma.user.update({
     where: { id: userId },
     data: { passwordHash, sessionVersion: { increment: 1 } },
@@ -93,6 +90,7 @@ export async function revokeAllSessions(userId: string): Promise<void> {
   await prisma.user.update({ where: { id: userId }, data: { sessionVersion: { increment: 1 } } });
 }
 
+/** Checks username and password, nothing else: whether that is enough for a session is decided by the login route. */
 export async function authenticate(username: string, password: string): Promise<RequestUser> {
   const user = await prisma.user.findUnique({ where: { username } });
   const passwordMatches = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
@@ -100,12 +98,20 @@ export async function authenticate(username: string, password: string): Promise<
     throw new InvalidCredentialsError("invalid username or password");
   }
 
-  await prisma.user.update({
-    where: { id: user.id },
-    data: { lastLoginAt: new Date() },
-  });
-
   return toRequestUser(user);
+}
+
+/** Asks for the current password again before a change of one's own second factors. */
+export async function checkCurrentPassword(userId: string, password: string): Promise<boolean> {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
+  const matches = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
+  return !!user && matches;
+}
+
+/** The user as they are now, unless deactivated or gone: for a login that starts without a password. */
+export async function loadActiveUser(userId: string): Promise<RequestUser | null> {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: AUTHZ_USER_SELECT });
+  return user?.isActive ? toRequestUser(user) : null;
 }
 
 /**

@@ -27,6 +27,7 @@ import { queueRoutes } from "./modules/queue/queue.routes.js";
 import { realtimeRoutes } from "./modules/realtime/realtime.routes.js";
 import { scheduleRoutes } from "./modules/schedule/schedule.routes.js";
 import { scratchPadRoutes } from "./modules/settings/scratchPad.routes.js";
+import { securityRoutes } from "./modules/settings/security.routes.js";
 import { separationRulesRoutes } from "./modules/settings/separationRules.routes.js";
 import { stationRoutes } from "./modules/settings/station.routes.js";
 import { streamSettingsRoutes } from "./modules/settings/streamSettings.routes.js";
@@ -104,6 +105,7 @@ export function createApp(): Express {
   mountRoutes(app, "/settings/station", stationRoutes);
   mountRoutes(app, "/settings/scratch-pad", scratchPadRoutes);
   mountRoutes(app, "/settings/stream", streamSettingsRoutes);
+  mountRoutes(app, "/settings/security", securityRoutes);
   mountRoutes(app, "/external-streams", externalStreamsRoutes);
   mountRoutes(app, "/live-mic", liveMicRoutes);
   mountRoutes(app, "/internal", internalRoutes);

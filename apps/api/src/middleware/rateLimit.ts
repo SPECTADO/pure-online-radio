@@ -36,8 +36,8 @@ export const loginRateLimit = rateLimit({
 export const LOGIN_IP_FAILURE_LIMIT = 50;
 
 /**
- * Second throttle for POST /auth/login, keyed on the IP alone: the IP+username limiter above lets one
- * client rotate usernames forever, and every failure writes an `auth.loginFailed` audit row (kept 90 days).
+ * Second throttle for POST /auth/login and every later login step, keyed on the IP alone: the IP+username limiter
+ * above lets one client rotate usernames forever, and every failure writes an `auth.loginFailed` audit row (kept 90 days).
  * Past this limit the request is refused before the handler, so no audit row is written either. High
  * enough that a shared office NAT is not locked out by a few mistyped passwords.
  */
@@ -51,15 +51,30 @@ export const loginIpRateLimit = rateLimit({
   message: { error: "too many login attempts, try again later" },
 });
 
-/** Brute-force throttle for POST /auth/change-password (which checks the current password): like login,
- * 10 failed attempts per 15 min, keyed by the logged-in user (it runs after the auth guard). Stops a
- * stolen session from being used to guess the password. */
-export const changePasswordRateLimit = rateLimit({
+/**
+ * Throttle for the requests that start a login step (WebAuthn options, the QR code of a setup): each one writes a
+ * short-lived entry to Redis, and one of them needs no login at all. Counts every request, and is generous enough for
+ * an office behind one address.
+ */
+export const loginOptionsRateLimit = rateLimit({
+  windowMs: 5 * 60_000,
+  limit: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `ip:${req.ip ? ipKeyGenerator(req.ip) : "unknown"}`,
+  message: { error: "too many login attempts, try again later" },
+});
+
+/** Brute-force throttle for every own-account route that checks the current password (the password change and the
+ * second factors): 10 failed attempts per 15 min, keyed by the logged-in user (it runs after the auth guard). Stops a
+ * stolen session from being used to guess the password. One instance for all of them, so switching routes gives no
+ * extra guesses. */
+export const currentPasswordRateLimit = rateLimit({
   windowMs: 15 * 60_000,
   limit: 10,
   standardHeaders: true,
   legacyHeaders: false,
   skipSuccessfulRequests: true,
   keyGenerator: (req) => `user:${req.user?.id ?? (req.ip ? ipKeyGenerator(req.ip) : "unknown")}`,
-  message: { error: "too many password change attempts, try again later" },
+  message: { error: "too many wrong passwords, try again later" },
 });

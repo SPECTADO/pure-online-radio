@@ -10,9 +10,10 @@ async function main() {
   // it has now. Unset/anything else = the original behaviour (resync to SEED_ADMIN_PASSWORD).
   //
   // A reset is also the documented lockout recovery (README Troubleshooting, ADR-0014): it sets the
-  // password, re-activates the account, restores role ADMIN and bumps sessionVersion, which logs that
-  // account out everywhere. Set SEED_ADMIN_RESET_PASSWORD back to false afterwards in a deploy --
-  // otherwise every `up` resets the password and logs the admin out again.
+  // password, re-activates the account, restores role ADMIN, removes its second factors (OTP, passkeys, recovery
+  // codes, trusted browsers: a locked-out admin may have lost those too) and bumps sessionVersion, which logs that
+  // account out everywhere. With SEED_ADMIN_RESET_PASSWORD=false none of this is touched. Set it back to false
+  // afterwards in a deploy -- otherwise every `up` resets the password and logs the admin out again.
   const resetPassword = process.env.SEED_ADMIN_RESET_PASSWORD !== "false";
 
   // "change-me" (the .env.example value, and the fallback above) is a published password. In production it is
@@ -29,16 +30,34 @@ async function main() {
 
   const passwordHash = await bcrypt.hash(password, 12);
 
-  await prisma.user.upsert({
-    where: { username },
-    update: resetPassword
-      ? { passwordHash, role: "ADMIN", isActive: true, sessionVersion: { increment: 1 } }
-      : {},
-    create: {
-      username,
-      passwordHash,
-      role: "ADMIN",
-    },
+  // The factor rows go in the same transaction as the password: a half reset would leave an admin who knows the new
+  // password but still faces the old second step.
+  await prisma.$transaction(async (tx) => {
+    const existing = resetPassword ? await tx.user.findUnique({ where: { username }, select: { id: true } }) : null;
+    if (existing) {
+      await tx.passkey.deleteMany({ where: { userId: existing.id } });
+      await tx.recoveryCode.deleteMany({ where: { userId: existing.id } });
+      await tx.trustedDevice.deleteMany({ where: { userId: existing.id } });
+    }
+    await tx.user.upsert({
+      where: { username },
+      update: resetPassword
+        ? {
+            passwordHash,
+            role: "ADMIN",
+            isActive: true,
+            totpSecretEnc: null,
+            totpEnabledAt: null,
+            totpLastStep: null,
+            sessionVersion: { increment: 1 },
+          }
+        : {},
+      create: {
+        username,
+        passwordHash,
+        role: "ADMIN",
+      },
+    });
   });
 
   await prisma.category.upsert({

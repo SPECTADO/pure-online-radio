@@ -14,6 +14,8 @@ import { canGrantPermission, effectivePermissions, type Permission, type Role } 
  *    only when it could grant every key that user holds NOW (0.8.1). Before, it could strip, switch off or
  *    log out a peer user manager or anyone holding keys it lacks (and take a presenter off air that way),
  *    and stripping the keys first made the password reset above pass.
+ *  - Resetting someone's second factor (OTP, passkeys, recovery codes) follows the password reset rules exactly,
+ *    since it opens the same door: the account then needs the password alone.
  *  - Nobody may deactivate themselves, drop their own ADMIN role or remove their own `users.manage`
  *    (lockout protection), or reset their own password here (that is /auth/change-password, which asks
  *    for the current password).
@@ -151,6 +153,32 @@ export function checkRevokeSessions(
     const refused = ungrantable(actor, effectivePermissions(target.role, target.permissions));
     if (refused.length > 0) {
       return { status: 403, error: "you can only log out a user whose permissions you could grant yourself", keys: refused };
+    }
+  }
+  return null;
+}
+
+/** Resetting another user's second factor (v0.10.0): the same rules as a password reset. An ADMIN's only by an ADMIN;
+ * a non-ADMIN's only for a user whose every key it could grant itself; never one's own (the account page asks for the
+ * current password there). */
+export function checkResetTwoFactor(
+  actor: PolicyActor,
+  target: Pick<PolicyTarget, "id" | "role" | "permissions">,
+): PolicyViolation | null {
+  if (target.role === "ADMIN" && actor.role !== "ADMIN") {
+    return { status: 403, error: "only an admin can reset the two-factor sign-in of an admin user" };
+  }
+  if (actor.id === target.id) {
+    return { status: 400, error: "manage your own two-factor sign-in on your account page" };
+  }
+  if (actor.role !== "ADMIN") {
+    const refused = ungrantable(actor, effectivePermissions(target.role, target.permissions));
+    if (refused.length > 0) {
+      return {
+        status: 403,
+        error: "you can only reset the two-factor sign-in of a user whose permissions you could grant yourself",
+        keys: refused,
+      };
     }
   }
   return null;

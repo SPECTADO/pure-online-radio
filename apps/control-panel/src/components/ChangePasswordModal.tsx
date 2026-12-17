@@ -1,7 +1,8 @@
 import { type FormEvent, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { PASSWORD_MAX_BYTES, PASSWORD_MIN_LENGTH, passwordByteLength, type AuthUserDTO } from "@spectado/shared-types";
-import { apiClient, ApiError } from "../lib/apiClient";
+import { apiClient } from "../lib/apiClient";
+import { describeSecurityError } from "../lib/twoFactor";
 import { useAuthStore } from "../lib/authStore";
 import { showToast } from "../lib/toastStore";
 import { Modal, ModalCancelButton } from "./Modal";
@@ -28,7 +29,8 @@ export function ChangePasswordModal({ onClose }: { onClose: () => void }) {
       onClose();
     },
     onError: (err) => {
-      setError(err instanceof ApiError ? err.message : "Request failed");
+      // A wrong current password is a 400 "wrongPassword" (it was a 401, which the panel took for an expired session).
+      setError(describeSecurityError(err).message);
     },
   });
 

@@ -8,7 +8,7 @@ const config = vi.hoisted(() => ({ jwt: { secret: "test-secret", accessTtl: "30m
 vi.mock("../../config/env.js", () => ({ config }));
 vi.mock("../../lib/audit.js", () => ({ auditRequest: vi.fn() }));
 vi.mock("../../middleware/rateLimit.js", () => ({
-  changePasswordRateLimit: [], loginIpRateLimit: [], loginRateLimit: [],
+  currentPasswordRateLimit: [], loginIpRateLimit: [], loginOptionsRateLimit: [], loginRateLimit: [],
 }));
 vi.mock("../liveMic/stopLiveSessions.js", () => ({ stopLiveSessionsOf: vi.fn() }));
 vi.mock("../presence/presenceStore.js", () => ({ dropUserPresence: vi.fn() }));

@@ -15,6 +15,8 @@ import type { RouteAccess } from "./middleware/routeAccess.js";
  * - PATCH /settings/station: changed programming fields need `rules.manage`, station fields `settings.station`.
  * - POST /live-mic/{session (replaceSessionId),stop,session/:id/stop} on someone else's session need `live.manageOthers`.
  * - POST/PATCH /users: anti-escalation and lockout rules (modules/users/userPolicy.ts).
+ * - POST /users/:id/reset-two-factor: the same rules as a password reset.
+ * - PATCH /settings/security: ADMIN only.
  */
 const PUBLIC: RouteAccess = { kind: "public" };
 const AUTH: RouteAccess = { kind: "authOnly" };
@@ -32,6 +34,31 @@ export const ROUTE_PERMISSIONS: ReadonlyArray<readonly [method: string, path: st
   ["GET", "/auth/me", AUTH],
   ["POST", "/auth/change-password", AUTH],
   ["POST", "/auth/logout-everywhere", AUTH],
+
+  // The second login step and passkeys (v0.10.0). Public, because there is no session yet: each step checks the
+  // pending login (httpOnly cookie + Redis) that only a correct password creates, or a signed passkey challenge.
+  ["GET", "/auth/config", PUBLIC],
+  ["POST", "/auth/login/code", PUBLIC],
+  ["POST", "/auth/login/passkey/options", PUBLIC],
+  ["POST", "/auth/login/passkey", PUBLIC],
+  ["POST", "/auth/passkey/options", PUBLIC],
+  ["POST", "/auth/passkey", PUBLIC],
+  ["POST", "/auth/login/setup/totp", PUBLIC],
+  ["POST", "/auth/login/setup/totp/confirm", PUBLIC],
+  ["POST", "/auth/login/setup/passkey/options", PUBLIC],
+  ["POST", "/auth/login/setup/passkey", PUBLIC],
+  // One's own second factors; every change that matters also checks the current password.
+  ["GET", "/auth/security", AUTH],
+  ["POST", "/auth/totp/setup", AUTH],
+  ["POST", "/auth/totp/confirm", AUTH],
+  ["POST", "/auth/totp/disable", AUTH],
+  ["POST", "/auth/passkeys/options", AUTH],
+  ["POST", "/auth/passkeys", AUTH],
+  ["PATCH", "/auth/passkeys/:id", AUTH],
+  ["POST", "/auth/passkeys/:id/remove", AUTH],
+  ["POST", "/auth/recovery-codes", AUTH],
+  ["DELETE", "/auth/trusted-devices/:id", AUTH],
+  ["DELETE", "/auth/trusted-devices", AUTH],
 
   ["GET", "/realtime/nats-credentials", AUTH],
   // Caddy's forward_auth for the NATS websocket; checks the session cookies itself (0.8.1).
@@ -119,6 +146,8 @@ export const ROUTE_PERMISSIONS: ReadonlyArray<readonly [method: string, path: st
   ["GET", "/settings/stream", all("settings.stream")],
   ["PATCH", "/settings/stream", all("settings.stream")],
   ["POST", "/settings/stream/apply", all("settings.stream")],
+  ["GET", "/settings/security", all("users.manage")],
+  ["PATCH", "/settings/security", all("users.manage")],
 
   ["GET", "/external-streams", AUTH],
   ["GET", "/external-streams/:id", AUTH],
@@ -156,6 +185,7 @@ export const ROUTE_PERMISSIONS: ReadonlyArray<readonly [method: string, path: st
   ["POST", "/users", all("users.manage")],
   ["PATCH", "/users/:id", all("users.manage")],
   ["POST", "/users/:id/logout-everywhere", all("users.manage")],
+  ["POST", "/users/:id/reset-two-factor", all("users.manage")],
 
   ["GET", "/audit", all("audit.view")],
 

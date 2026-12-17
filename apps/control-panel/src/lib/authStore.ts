@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { AuthUserDTO } from "@spectado/shared-types";
+import type { AuthUserDTO, LoginResponseDTO } from "@spectado/shared-types";
 import { apiClient, ApiError, setOnForbidden, setOnSessionExpired } from "./apiClient";
 import { natsClient } from "./natsClient";
 import { leavePresence } from "./presenceStore";
@@ -15,7 +15,11 @@ interface AuthState {
   error: string | null;
 
   hydrate: () => Promise<void>;
-  login: (username: string, password: string) => Promise<void>;
+  /** The first step. Only `status: "ok"` logs in; `secondFactor` / `setupRequired` leave the user unset (the api set
+   * only a pending-login cookie) and the login page carries on with the answer. */
+  login: (username: string, password: string) => Promise<LoginResponseDTO>;
+  /** A two-step login ended with session cookies: remember the user (the login page then leaves). */
+  finishLogin: (user: AuthUserDTO) => void;
   logout: () => Promise<void>;
   /** Bumps the server-side session version: every session of this user, on every device, ends. */
   logoutEverywhere: () => Promise<void>;
@@ -56,10 +60,10 @@ export const useAuthStore = create<AuthState>((set) => ({
   login: async (username: string, password: string) => {
     set({ error: null });
     try {
-      // The API's /auth/login response body *is* the AuthUserDTO (in addition
-      // to setting the httpOnly cookies), so no follow-up /auth/me call is needed.
-      const user = await apiClient.post<AuthUserDTO>("/auth/login", { username, password });
-      set({ user, hasHydrated: true, error: null });
+      const response = await apiClient.post<LoginResponseDTO>("/auth/login", { username, password });
+      // No follow-up /auth/me call is needed: an `ok` answer carries the user next to the httpOnly cookies.
+      if (response.status === "ok") set({ user: response.user, hasHydrated: true, error: null });
+      return response;
     } catch (err) {
       const message =
         err instanceof ApiError ? err.message : "Unable to reach the server. Please try again.";
@@ -67,6 +71,8 @@ export const useAuthStore = create<AuthState>((set) => ({
       throw err;
     }
   },
+
+  finishLogin: (user: AuthUserDTO) => set({ user, hasHydrated: true, error: null }),
 
   logout: async () => {
     // Leave the online list while the session cookie still works (afterwards the DELETE would 401).
