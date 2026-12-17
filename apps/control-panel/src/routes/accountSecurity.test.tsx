@@ -25,9 +25,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AccountSecurityDTO, AuthConfigDTO, AuthUserDTO, SecuritySettingsDTO, UserDTO } from "@spectado/shared-types";
 import { useAuthStore } from "../lib/authStore";
 import { ACCOUNT_SECURITY_KEY, AUTH_CONFIG_KEY, SECURITY_SETTINGS_KEY } from "../lib/twoFactorApi";
+import { LoginSetup } from "../components/LoginSetup";
+import { PasswordPromptModal } from "../components/PasswordPromptModal";
 import { QrCode } from "../components/QrCode";
 import { RecoveryCodesView } from "../components/RecoveryCodesView";
 import { SecondStepForm } from "../components/SecondStepForm";
+import { TotpEnroll } from "../components/TotpEnroll";
 import { USERS_KEY } from "../components/UserModal";
 import { AccountSecurityPage } from "./AccountSecurityPage";
 import { LoginPage } from "./LoginPage";
@@ -123,6 +126,35 @@ describe("SecondStepForm", () => {
     expect(html).toContain('role="alert"');
     expect(html).toContain("reset your");
     expect(html).toContain("two-step login");
+  });
+});
+
+describe("setting a factor up", () => {
+  const nothing = () => undefined;
+  const setup = { secret: "ABCDEFGHIJKL", otpauthUrl: "otpauth://totp/Radio:alice?secret=ABCDEFGHIJKL" };
+
+  it("a required setup offers the passkey only where it can work, and always a way back", () => {
+    const html = (usable: boolean) =>
+      page(<LoginSetup username="alice" passkeyUsable={usable} onDone={nothing} onBack={nothing} onExpired={nothing} />);
+    expect(html(true)).toContain("Fingerprint, face or PIN");
+    expect(html(false)).not.toContain("Fingerprint, face or PIN");
+    expect(html(false)).toContain("Authenticator app (OTP)");
+    expect(html(false)).toContain("Back to sign in");
+  });
+
+  it("the OTP step shows the QR code and the secret in groups, and waits for six digits", () => {
+    const html = page(<TotpEnroll setup={setup} confirm={async () => undefined} onDone={nothing} />);
+    expect(html).toContain("<svg");
+    expect(html).toContain("ABCD EFGH IJKL");
+    expect(html).toMatch(/<button type="submit" disabled=""[^>]*>Turn on/);
+  });
+
+  it("the password prompt names the action and cannot be sent empty", () => {
+    const html = page(
+      <PasswordPromptModal title="Turn off" description="Why" confirmLabel="Turn it off" danger onSubmit={async () => undefined} onClose={nothing} />,
+    );
+    expect(html).toContain('autoComplete="current-password"');
+    expect(html).toMatch(/<button type="submit" disabled=""[^>]*bg-red-600[^>]*>Turn it off/);
   });
 });
 

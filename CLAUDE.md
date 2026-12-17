@@ -178,7 +178,7 @@ passkeys") is built on `feat/account-security`, not released. Rules:
   the library sees it (it would fetch addresses from them).
 - An OTP secret or recovery codes never go through react-query, storage, a log or an audit row.
 - A wrong current password is a `400 wrongPassword`, never a 401 (the panel takes a 401 for an expired session).
-- `DUMMY_HASH` and `BCRYPT_COST` (`modules/auth/passwordHash.ts`) must have the same cost.
+- `DUMMY_HASH` (`modules/auth/passwordHash.ts`) is made at start with `BCRYPT_COST`; never put a hash into the code.
 
 User help (released in 0.9.1): operator docs are Markdown in `docs/help/` (readable on GitHub, linked from README) and
 rendered in the panel at `/manage/help` (`apps/control-panel/src/help/`, own small renderer, no Markdown dependency).
