@@ -38,7 +38,8 @@ export function registerAccountSecurityRoutes(router: Router): void {
   }));
 
   router.post("/totp/setup", authOnly(), accountRateLimit, currentPasswordRateLimit, authHandler(async (req, res) => {
-    const user = await confirmPassword(req, res);
+    await assertCurrentPassword(req, res);
+    const user = req.user!;
     res.json(await startTotpSetup(user, setupOwner(user)));
   }));
   // Also replaces an existing OTP: a new phone, or a secret that can no longer be read.
@@ -52,13 +53,15 @@ export function registerAccountSecurityRoutes(router: Router): void {
     res.json({ recoveryCodes } satisfies FactorAddedDTO);
   }));
   router.post("/totp/disable", authOnly(), accountRateLimit, currentPasswordRateLimit, authHandler(async (req, res) => {
-    const user = await confirmPassword(req, res);
+    await assertCurrentPassword(req, res);
+    const user = req.user!;
     if (await removeTotp(user.id)) await audit(req, res, "auth.totpDisabled");
     res.status(204).end();
   }));
 
   router.post("/passkeys/options", authOnly(), accountRateLimit, currentPasswordRateLimit, authHandler(async (req, res) => {
-    const user = await confirmPassword(req, res);
+    await assertCurrentPassword(req, res);
+    const user = req.user!;
     await assertRoomForPasskey(prisma, user.id);
     res.json(await registrationOptions(user, await stationName(), "register", setupOwner(user)));
   }));
@@ -81,14 +84,16 @@ export function registerAccountSecurityRoutes(router: Router): void {
     res.json(toPasskeyDTO(row));
   }));
   router.post("/passkeys/:id/remove", authOnly(), accountRateLimit, currentPasswordRateLimit, authHandler(async (req, res) => {
-    const user = await confirmPassword(req, res);
+    await assertCurrentPassword(req, res);
+    const user = req.user!;
     if (!(await removePasskey(user.id, idParam(req)))) throw passkeyNotFound();
     await audit(req, res, "auth.passkeyRemoved", { passkeyId: idParam(req) });
     res.status(204).end();
   }));
 
   router.post("/recovery-codes", authOnly(), accountRateLimit, currentPasswordRateLimit, authHandler(async (req, res) => {
-    const user = await confirmPassword(req, res);
+    await assertCurrentPassword(req, res);
+    const user = req.user!;
     const recoveryCodes = await regenerateRecoveryCodes(user.id);
     if (!recoveryCodes) throw new AuthError(409, "set up a second factor first");
     await audit(req, res, "auth.recoveryCodesRegenerated");
@@ -117,7 +122,9 @@ const setupOwner = (user: RequestUser) => `${user.id}:${user.sessionVersion}`;
 /** 400, not 401: the panel takes a 401 for an expired session and sends the user to the login page. */
 const wrongPassword = () => new AuthError(400, "current password is incorrect", "wrongPassword");
 
-async function confirmPassword(req: Request, res: Response): Promise<RequestUser> {
+/** Throws `400 wrongPassword` unless the body's `currentPassword` is the logged-in user's. Returns nothing: the user is
+ * `req.user`, so nothing derived from the password check flows on. */
+async function assertCurrentPassword(req: Request, res: Response): Promise<void> {
   const { currentPassword } = parseBody(CurrentPasswordRequestSchema, req);
   const user = req.user!;
   if (!(await checkCurrentPassword(user.id, currentPassword))) {
@@ -125,7 +132,6 @@ async function confirmPassword(req: Request, res: Response): Promise<RequestUser
     await audit(req, res, "auth.passwordCheckFailed", { route: String((req.route as { path?: unknown }).path) });
     throw wrongPassword();
   }
-  return user;
 }
 
 async function audit(req: Request, res: Response, action: string, meta: Record<string, unknown> = {}): Promise<void> {
