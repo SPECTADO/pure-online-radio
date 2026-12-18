@@ -78,3 +78,38 @@ export const currentPasswordRateLimit = rateLimit({
   keyGenerator: (req) => `user:${req.user?.id ?? (req.ip ? ipKeyGenerator(req.ip) : "unknown")}`,
   message: { error: "too many wrong passwords, try again later" },
 });
+
+/** Requests per user per 5 min to the own-account routes (/auth/me, Account security, Log out everywhere). */
+export const ACCOUNT_REQUEST_LIMIT = 120;
+
+/**
+ * Ceiling for every logged-in /auth/* route, counting all requests, keyed by the user (it runs after the auth guard).
+ * The routes that check a password or a code have their own, much lower, failure limits on top; this one bounds what
+ * a stolen session can do with the rest (audit rows, Redis entries, bcrypt work) and is far above what the panel
+ * sends: a tab reads /auth/me on load, on focus (at most every 5 s) and every 10 minutes.
+ */
+export const accountRateLimit = rateLimit({
+  windowMs: 5 * 60_000,
+  limit: ACCOUNT_REQUEST_LIMIT,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `user:${req.user?.id ?? (req.ip ? ipKeyGenerator(req.ip) : "unknown")}`,
+  message: { error: "too many requests, try again later" },
+});
+
+/** Requests per IP per 5 min to the session routes that need no login (refresh, logout, the login page's config). */
+export const SESSION_REQUEST_LIMIT = 300;
+
+/**
+ * Ceiling for /auth/refresh, /auth/logout and /auth/config, counting all requests, keyed on the IP. Each refresh
+ * reads the user and the revocation list, so an unlimited loop is load nobody needs. High enough for an office of
+ * panel tabs behind one address; a refused refresh does not log anyone out (the panel logs out only on 401/403).
+ */
+export const sessionRateLimit = rateLimit({
+  windowMs: 5 * 60_000,
+  limit: SESSION_REQUEST_LIMIT,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `ip:${req.ip ? ipKeyGenerator(req.ip) : "unknown"}`,
+  message: { error: "too many requests, try again later" },
+});

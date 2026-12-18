@@ -15,6 +15,9 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 - **Require two-step login for everyone** (Settings → Users, ADMIN only, off by default): applies at each user's next
   login, which then asks for the setup. **Reset two-step login** for a user who lost theirs. README "Two-step login
   and passkeys".
+- Rate limits on every `/auth/*` route: 120 requests per user per 5 minutes for the logged-in ones (Account security,
+  `/auth/me`, Log out everywhere), 300 per address per 5 minutes for refresh, logout and the login page's settings. The
+  failure limits of the password and code steps stay as they were.
 - New packages: `@simplewebauthn/server`, `@simplewebauthn/browser`, `uqr`. One additive migration, no new variable.
 
 - `install.sh` asks where to keep the settings and secrets: in `.env` (a hidden file, now said so) or inside

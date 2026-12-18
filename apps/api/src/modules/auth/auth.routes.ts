@@ -3,7 +3,7 @@ import { ChangePasswordRequestSchema } from "@spectado/shared-types";
 import { auditRequest } from "../../lib/audit.js";
 import { config } from "../../config/env.js";
 import { logger } from "../../logger.js";
-import { currentPasswordRateLimit } from "../../middleware/rateLimit.js";
+import { accountRateLimit, currentPasswordRateLimit, sessionRateLimit } from "../../middleware/rateLimit.js";
 import {
   InvalidCredentialsError,
   UnchangedPasswordError,
@@ -36,7 +36,7 @@ registerAccountSecurityRoutes(authRoutes);
  * session version (every OTHER session of yours is logged out) and re-issues this browser's cookies with
  * the new version, so the caller stays logged in, for as long as this login would have lasted anyway.
  */
-authRoutes.post("/change-password", authOnly(), currentPasswordRateLimit, async (req, res, next) => {
+authRoutes.post("/change-password", authOnly(), accountRateLimit, currentPasswordRateLimit, async (req, res, next) => {
   const parsed = ChangePasswordRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "invalid request body", issues: parsed.error.issues });
@@ -71,7 +71,7 @@ authRoutes.post("/change-password", authOnly(), currentPasswordRateLimit, async 
 
 /** "Log out everywhere": bumps your session version (all your tokens, on every device, stop working)
  * and clears this browser's cookies. */
-authRoutes.post("/logout-everywhere", authOnly(), async (req, res, next) => {
+authRoutes.post("/logout-everywhere", authOnly(), accountRateLimit, async (req, res, next) => {
   try {
     await revokeAllSessions(req.user!.id);
     // "Everywhere" includes the air: a live-mic session has its own token, which the session version does not reach.
@@ -86,7 +86,7 @@ authRoutes.post("/logout-everywhere", authOnly(), async (req, res, next) => {
   }
 });
 
-authRoutes.post("/refresh", publicRoute(), async (req, res) => {
+authRoutes.post("/refresh", publicRoute(), sessionRateLimit, async (req, res) => {
   const refreshToken = req.cookies?.refresh_token as string | undefined;
   if (!refreshToken) {
     res.status(401).json({ error: "missing refresh token" });
@@ -119,7 +119,7 @@ authRoutes.post("/refresh", publicRoute(), async (req, res) => {
  * the refresh token expires. Public (an expired access token must still be able to log out); a token that does not
  * verify, or one from before 0.8.1 without a session id, just has its cookies cleared.
  */
-authRoutes.post("/logout", publicRoute(), async (req, res) => {
+authRoutes.post("/logout", publicRoute(), sessionRateLimit, async (req, res) => {
   let sid: string | undefined;
   for (const [cookie, typ] of [
     ["refresh_token", "refresh"],
@@ -148,6 +148,6 @@ authRoutes.post("/logout", publicRoute(), async (req, res) => {
 
 // requireAuth (inside authOnly) already re-read the user from the DB on this request; permissions are
 // the effective set (ADMIN expanded to every key). The panel refetches this on focus to pick up changes.
-authRoutes.get("/me", authOnly(), (req, res) => {
+authRoutes.get("/me", authOnly(), accountRateLimit, (req, res) => {
   res.json(toAuthUserDTO(req.user!));
 });

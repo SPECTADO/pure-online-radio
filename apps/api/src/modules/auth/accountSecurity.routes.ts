@@ -8,7 +8,7 @@ import {
   type FactorAddedDTO,
 } from "@spectado/shared-types";
 import { auditRequest } from "../../lib/audit.js";
-import { currentPasswordRateLimit } from "../../middleware/rateLimit.js";
+import { accountRateLimit, currentPasswordRateLimit } from "../../middleware/rateLimit.js";
 import { authOnly } from "../../middleware/routeAccess.js";
 import { checkCurrentPassword, type RequestUser } from "./auth.service.js";
 import { AuthError, authHandler, parseBody } from "./authErrors.js";
@@ -33,16 +33,16 @@ import { removeTrustedDevices } from "./trustedDevices.js";
  * Another user's passkey or trusted browser is a 404 like one that does not exist.
  */
 export function registerAccountSecurityRoutes(router: Router): void {
-  router.get("/security", authOnly(), authHandler(async (req, res) => {
+  router.get("/security", authOnly(), accountRateLimit, authHandler(async (req, res) => {
     res.json(await accountSecurity(req, req.user!));
   }));
 
-  router.post("/totp/setup", authOnly(), currentPasswordRateLimit, authHandler(async (req, res) => {
+  router.post("/totp/setup", authOnly(), accountRateLimit, currentPasswordRateLimit, authHandler(async (req, res) => {
     const user = await confirmPassword(req, res);
     res.json(await startTotpSetup(user, setupOwner(user)));
   }));
   // Also replaces an existing OTP: a new phone, or a secret that can no longer be read.
-  router.post("/totp/confirm", authOnly(), authHandler(async (req, res) => {
+  router.post("/totp/confirm", authOnly(), accountRateLimit, authHandler(async (req, res) => {
     const { code } = parseBody(TotpConfirmRequestSchema, req);
     const user = req.user!;
     const { secretEnc, step } = await checkTotpSetup(user.id, setupOwner(user), code);
@@ -51,19 +51,19 @@ export function registerAccountSecurityRoutes(router: Router): void {
     await audit(req, res, "auth.totpEnabled");
     res.json({ recoveryCodes } satisfies FactorAddedDTO);
   }));
-  router.post("/totp/disable", authOnly(), currentPasswordRateLimit, authHandler(async (req, res) => {
+  router.post("/totp/disable", authOnly(), accountRateLimit, currentPasswordRateLimit, authHandler(async (req, res) => {
     const user = await confirmPassword(req, res);
     if (await removeTotp(user.id)) await audit(req, res, "auth.totpDisabled");
     res.status(204).end();
   }));
 
-  router.post("/passkeys/options", authOnly(), currentPasswordRateLimit, authHandler(async (req, res) => {
+  router.post("/passkeys/options", authOnly(), accountRateLimit, currentPasswordRateLimit, authHandler(async (req, res) => {
     const user = await confirmPassword(req, res);
     await assertRoomForPasskey(prisma, user.id);
     res.json(await registrationOptions(user, await stationName(), "register", setupOwner(user)));
   }));
   // No password here: the challenge exists only because it was given for the options.
-  router.post("/passkeys", authOnly(), authHandler(async (req, res) => {
+  router.post("/passkeys", authOnly(), accountRateLimit, authHandler(async (req, res) => {
     const { name, response } = parseBody(PasskeyRegisterRequestSchema, req);
     const user = req.user!;
     const passkey = await verifyRegistration(response, "register", setupOwner(user));
@@ -71,7 +71,7 @@ export function registerAccountSecurityRoutes(router: Router): void {
     await audit(req, res, "auth.passkeyAdded", { name });
     res.json({ recoveryCodes } satisfies FactorAddedDTO);
   }));
-  router.patch("/passkeys/:id", authOnly(), authHandler(async (req, res) => {
+  router.patch("/passkeys/:id", authOnly(), accountRateLimit, authHandler(async (req, res) => {
     const { name } = parseBody(PasskeyRenameRequestSchema, req);
     const where = { id: idParam(req), userId: req.user!.id };
     const { count } = await prisma.passkey.updateMany({ where, data: { name } });
@@ -80,14 +80,14 @@ export function registerAccountSecurityRoutes(router: Router): void {
     await audit(req, res, "auth.passkeyRenamed", { passkeyId: row.id, name });
     res.json(toPasskeyDTO(row));
   }));
-  router.post("/passkeys/:id/remove", authOnly(), currentPasswordRateLimit, authHandler(async (req, res) => {
+  router.post("/passkeys/:id/remove", authOnly(), accountRateLimit, currentPasswordRateLimit, authHandler(async (req, res) => {
     const user = await confirmPassword(req, res);
     if (!(await removePasskey(user.id, idParam(req)))) throw passkeyNotFound();
     await audit(req, res, "auth.passkeyRemoved", { passkeyId: idParam(req) });
     res.status(204).end();
   }));
 
-  router.post("/recovery-codes", authOnly(), currentPasswordRateLimit, authHandler(async (req, res) => {
+  router.post("/recovery-codes", authOnly(), accountRateLimit, currentPasswordRateLimit, authHandler(async (req, res) => {
     const user = await confirmPassword(req, res);
     const recoveryCodes = await regenerateRecoveryCodes(user.id);
     if (!recoveryCodes) throw new AuthError(409, "set up a second factor first");
@@ -95,12 +95,12 @@ export function registerAccountSecurityRoutes(router: Router): void {
     res.json({ recoveryCodes } satisfies FactorAddedDTO);
   }));
 
-  router.delete("/trusted-devices/:id", authOnly(), authHandler(async (req, res) => {
+  router.delete("/trusted-devices/:id", authOnly(), accountRateLimit, authHandler(async (req, res) => {
     if ((await removeTrustedDevices(req.user!.id, idParam(req))) === 0) throw new AuthError(404, "trusted browser not found");
     await audit(req, res, "auth.trustedDeviceRemoved", { deviceId: idParam(req) });
     res.status(204).end();
   }));
-  router.delete("/trusted-devices", authOnly(), authHandler(async (req, res) => {
+  router.delete("/trusted-devices", authOnly(), accountRateLimit, authHandler(async (req, res) => {
     const count = await removeTrustedDevices(req.user!.id);
     if (count > 0) await audit(req, res, "auth.trustedDeviceRemoved", { all: true, count });
     res.status(204).end();

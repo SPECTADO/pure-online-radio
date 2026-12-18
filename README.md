@@ -1237,6 +1237,12 @@ spec `docs/briefs/v0.4.0-multi-user.md`.
   (`/account/security`) holds the second factors, see [Two-step login and passkeys](#two-step-login-and-passkeys); **Log out everywhere** (`POST /auth/logout-everywhere`) ends every session
   including this one; both also end your live-mic session. Plain **Log out** (`POST /auth/logout`) revokes this
   login on the server (0.8.1), not just the browser's cookies.
+- **Rate limits on `/auth/*`** (`apps/api/src/middleware/rateLimit.ts`; every route has one, `authRateLimits.test.ts`
+  fails otherwise). Password and code steps count failures (above and in
+  [Two-step login and passkeys](#two-step-login-and-passkeys)); on top of that every logged-in `/auth/*` route allows
+  120 requests per user per 5 minutes, and `/auth/refresh`, `/auth/logout` and `/auth/config` 300 per address per
+  5 minutes. A refused refresh (`429`) does not log anyone out. The limits are kept in the api's memory, so a restart
+  resets them.
 - **Audit log** (Settings → Audit Log, `GET /audit?userId&action&from&to&page&pageSize`, `audit.view`). The api
   writes an `AuditEvent` for logins (failed ones with the username cut to 64 characters and no user id; login is
   throttled per IP+username — 10 failures / 15 min — and per IP — 50 failures / 15 min — and a throttled attempt

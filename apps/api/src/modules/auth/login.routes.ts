@@ -12,7 +12,7 @@ import {
   type LoginSetupDoneDTO,
 } from "@spectado/shared-types";
 import { AUDIT_TEXT_MAX, auditRequest } from "../../lib/audit.js";
-import { loginIpRateLimit, loginOptionsRateLimit, loginRateLimit } from "../../middleware/rateLimit.js";
+import { loginIpRateLimit, loginOptionsRateLimit, loginRateLimit, sessionRateLimit } from "../../middleware/rateLimit.js";
 import { publicRoute } from "../../middleware/routeAccess.js";
 import { InvalidCredentialsError, authenticate, toAuthUserDTO, type RequestUser } from "./auth.service.js";
 import { AuthError, authHandler, loginExpired, parseBody } from "./authErrors.js";
@@ -44,7 +44,7 @@ import { isTrustedDevice, trustDevice } from "./trustedDevices.js";
  * only place that starts a session; everything before it leaves at most the pending-login cookie behind.
  */
 export function registerLoginRoutes(router: Router): void {
-  router.get("/config", publicRoute(), (_req, res) => {
+  router.get("/config", publicRoute(), sessionRateLimit, (_req, res) => {
     const rp = relyingParty();
     const passkeys =
       "reason" in rp
