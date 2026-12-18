@@ -48,6 +48,8 @@ export const UserSchema = z.object({
   lastLoginAt: z.string().datetime().nullable(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
+  /** The user's second factors (v0.10.0); neither = password only. */
+  twoFactor: z.object({ totp: z.boolean(), passkeys: z.number().int().nonnegative() }),
 });
 export type UserDTO = z.infer<typeof UserSchema>;
 

@@ -7,6 +7,8 @@ import { formatDateTime } from "../lib/format";
 import { showToast } from "../lib/toastStore";
 import { useTimeFormat } from "../lib/useTimeFormat";
 import { canTakeOverUser, matchingTemplate } from "../lib/userPermissions";
+import { describeSecurityError, hasTwoFactor, requirementConfirmText, twoFactorSummary } from "../lib/twoFactor";
+import { SECURITY_SETTINGS_KEY, twoFactorApi } from "../lib/twoFactorApi";
 import { rowActionButton, rowActionButtonDanger } from "../lib/buttonStyles";
 import { Modal } from "../components/Modal";
 import { USERS_KEY, UserModal } from "../components/UserModal";
@@ -19,6 +21,9 @@ export function UsersPage() {
   const timeFormat = useTimeFormat();
   const [editing, setEditing] = useState<Editing>(null);
   const [pendingLogout, setPendingLogout] = useState<UserDTO | null>(null);
+  const [pendingReset, setPendingReset] = useState<UserDTO | null>(null);
+  // Turning the station-wide requirement on or off (true/false) is confirmed first; null = no question open.
+  const [pendingRequirement, setPendingRequirement] = useState<boolean | null>(null);
 
   const query = useQuery({
     queryKey: USERS_KEY,
@@ -48,6 +53,25 @@ export function UsersPage() {
     },
   });
 
+  const securitySettings = useQuery({
+    queryKey: SECURITY_SETTINGS_KEY,
+    queryFn: twoFactorApi.securitySettings,
+    retry: false,
+  });
+
+  const resetMutation = useMutation({
+    mutationFn: (user: UserDTO) => twoFactorApi.resetUserTwoFactor(user.id),
+    onSuccess: (_data, user) => {
+      void queryClient.invalidateQueries({ queryKey: USERS_KEY });
+      showToast("success", `Reset two-step login of "${user.username}"`);
+      setPendingReset(null);
+    },
+    onError: (err) => {
+      showToast("error", describeSecurityError(err, "Couldn't reset two-step login").message);
+      setPendingReset(null);
+    },
+  });
+
   const users = query.data ?? [];
   const actorIsAdmin = actor?.role === "ADMIN";
 
@@ -68,6 +92,14 @@ export function UsersPage() {
         Users are never deleted, only deactivated: their name stays on everything they created.
       </p>
 
+      {securitySettings.data && (
+        <RequirementCard
+          required={securitySettings.data.requireTwoFactor}
+          canChange={actorIsAdmin}
+          onToggle={() => setPendingRequirement(!securitySettings.data.requireTwoFactor)}
+        />
+      )}
+
       {query.isLoading && <p className="text-sm text-slate-500">Loading…</p>}
 
       {query.isError && (
@@ -85,6 +117,7 @@ export function UsersPage() {
                 <th className="px-4 py-3">Display name</th>
                 <th className="px-4 py-3">Role</th>
                 <th className="px-4 py-3">Permissions</th>
+                <th className="px-4 py-3">Two-step login</th>
                 <th className="px-4 py-3">Last login</th>
                 <th className="px-4 py-3" />
               </tr>
@@ -125,9 +158,10 @@ export function UsersPage() {
                           ? template.label
                           : `Custom (${user.permissions.length})`}
                     </td>
+                    <td className="px-4 py-3 text-slate-600">{twoFactorSummary(user.twoFactor)}</td>
                     <td className="px-4 py-3 text-slate-600">{formatDateTime(user.lastLoginAt, timeFormat)}</td>
                     <td className="px-4 py-3">
-                      <div className="flex justify-end gap-2">
+                      <div className="flex flex-wrap justify-end gap-2">
                         <button
                           type="button"
                           onClick={() => setEditing({ mode: "edit", user })}
@@ -136,6 +170,25 @@ export function UsersPage() {
                           className={rowActionButton}
                         >
                           Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingReset(user)}
+                          disabled={isSelf || locked || outOfReach || !hasTwoFactor(user.twoFactor)}
+                          title={
+                            isSelf
+                              ? "Manage your own two-step login under Account security"
+                              : locked
+                                ? "Only an admin can reset an admin's two-step login"
+                                : outOfReach
+                                  ? outOfReachTitle
+                                  : !hasTwoFactor(user.twoFactor)
+                                    ? "This user has no OTP app or passkey"
+                                    : undefined
+                          }
+                          className={rowActionButton}
+                        >
+                          Reset two-step login
                         </button>
                         {!isSelf && (
                           <>
@@ -173,6 +226,37 @@ export function UsersPage() {
         <UserModal user={editing.mode === "edit" ? editing.user : undefined} onClose={() => setEditing(null)} />
       )}
 
+      {pendingReset && (
+        <Modal title="Reset two-step login" onClose={() => setPendingReset(null)}>
+          <p className="text-sm text-slate-600">
+            This removes the OTP app, every passkey, the recovery codes and the trusted browsers of{" "}
+            <span className="font-medium text-slate-900">{pendingReset.username}</span> and logs them out everywhere.
+            They can sign in with their password again and set up a new second step.
+          </p>
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setPendingReset(null)}
+              className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => resetMutation.mutate(pendingReset)}
+              disabled={resetMutation.isPending}
+              className="rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-60"
+            >
+              {resetMutation.isPending ? "Resetting…" : "Reset two-step login"}
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {pendingRequirement !== null && (
+        <RequirementDialog turningOn={pendingRequirement} onClose={() => setPendingRequirement(null)} />
+      )}
+
       {pendingLogout && (
         <Modal title="Log out everywhere" onClose={() => setPendingLogout(null)}>
           <p className="text-sm text-slate-600">
@@ -199,5 +283,84 @@ export function UsersPage() {
         </Modal>
       )}
     </div>
+  );
+}
+
+/** The station-wide "Require two-step login for everyone" switch. Only an ADMIN may change it. */
+function RequirementCard({
+  required,
+  canChange,
+  onToggle,
+}: {
+  required: boolean;
+  canChange: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3">
+      <div className="text-sm">
+        <div className="font-medium text-slate-900">Require two-step login for everyone</div>
+        <div className="text-slate-500">
+          {required
+            ? "On: every user needs an OTP app or a passkey. Applies at each user's next login."
+            : "Off: each user chooses whether to add an OTP app or a passkey."}
+        </div>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={required}
+        aria-label="Require two-step login for everyone"
+        onClick={onToggle}
+        disabled={!canChange}
+        title={canChange ? undefined : "Only an admin can change this"}
+        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${required ? "bg-slate-900" : "bg-slate-300"}`}
+      >
+        <span
+          className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${required ? "translate-x-5" : ""}`}
+        />
+      </button>
+    </div>
+  );
+}
+
+function RequirementDialog({ turningOn, onClose }: { turningOn: boolean; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const mutation = useMutation({
+    mutationFn: () => twoFactorApi.setRequireTwoFactor(turningOn),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: SECURITY_SETTINGS_KEY });
+      showToast("success", turningOn ? "Two-step login is now required." : "Two-step login is no longer required.");
+      onClose();
+    },
+  });
+  // The api's own text for a refusal (409: the acting admin has no second factor yet) stays on screen.
+  const error = mutation.error ? describeSecurityError(mutation.error, "Couldn't change the setting").message : null;
+  return (
+    <Modal title={turningOn ? "Require two-step login" : "Stop requiring two-step login"} onClose={onClose}>
+      <p className="text-sm text-slate-600">{requirementConfirmText(turningOn)}</p>
+      {error && (
+        <div role="alert" className="mt-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">
+          {error}
+        </div>
+      )}
+      <div className="mt-4 flex justify-end gap-2">
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={() => mutation.mutate()}
+          disabled={mutation.isPending}
+          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+        >
+          {mutation.isPending ? "Saving…" : turningOn ? "Require it" : "Stop requiring it"}
+        </button>
+      </div>
+    </Modal>
   );
 }

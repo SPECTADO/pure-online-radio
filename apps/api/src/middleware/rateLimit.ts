@@ -36,8 +36,8 @@ export const loginRateLimit = rateLimit({
 export const LOGIN_IP_FAILURE_LIMIT = 50;
 
 /**
- * Second throttle for POST /auth/login, keyed on the IP alone: the IP+username limiter above lets one
- * client rotate usernames forever, and every failure writes an `auth.loginFailed` audit row (kept 90 days).
+ * Second throttle for POST /auth/login and every later login step, keyed on the IP alone: the IP+username limiter
+ * above lets one client rotate usernames forever, and every failure writes an `auth.loginFailed` audit row (kept 90 days).
  * Past this limit the request is refused before the handler, so no audit row is written either. High
  * enough that a shared office NAT is not locked out by a few mistyped passwords.
  */
@@ -51,15 +51,65 @@ export const loginIpRateLimit = rateLimit({
   message: { error: "too many login attempts, try again later" },
 });
 
-/** Brute-force throttle for POST /auth/change-password (which checks the current password): like login,
- * 10 failed attempts per 15 min, keyed by the logged-in user (it runs after the auth guard). Stops a
- * stolen session from being used to guess the password. */
-export const changePasswordRateLimit = rateLimit({
+/**
+ * Throttle for the requests that start a login step (WebAuthn options, the QR code of a setup): each one writes a
+ * short-lived entry to Redis, and one of them needs no login at all. Counts every request, and is generous enough for
+ * an office behind one address.
+ */
+export const loginOptionsRateLimit = rateLimit({
+  windowMs: 5 * 60_000,
+  limit: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `ip:${req.ip ? ipKeyGenerator(req.ip) : "unknown"}`,
+  message: { error: "too many login attempts, try again later" },
+});
+
+/** Brute-force throttle for every own-account route that checks the current password (the password change and the
+ * second factors): 10 failed attempts per 15 min, keyed by the logged-in user (it runs after the auth guard). Stops a
+ * stolen session from being used to guess the password. One instance for all of them, so switching routes gives no
+ * extra guesses. */
+export const currentPasswordRateLimit = rateLimit({
   windowMs: 15 * 60_000,
   limit: 10,
   standardHeaders: true,
   legacyHeaders: false,
   skipSuccessfulRequests: true,
   keyGenerator: (req) => `user:${req.user?.id ?? (req.ip ? ipKeyGenerator(req.ip) : "unknown")}`,
-  message: { error: "too many password change attempts, try again later" },
+  message: { error: "too many wrong passwords, try again later" },
+});
+
+/** Requests per user per 5 min to the own-account routes (/auth/me, Account security, Log out everywhere). */
+export const ACCOUNT_REQUEST_LIMIT = 120;
+
+/**
+ * Ceiling for every logged-in /auth/* route, counting all requests, keyed by the user (it runs after the auth guard).
+ * The routes that check a password or a code have their own, much lower, failure limits on top; this one bounds what
+ * a stolen session can do with the rest (audit rows, Redis entries, bcrypt work) and is far above what the panel
+ * sends: a tab reads /auth/me on load, on focus (at most every 5 s) and every 10 minutes.
+ */
+export const accountRateLimit = rateLimit({
+  windowMs: 5 * 60_000,
+  limit: ACCOUNT_REQUEST_LIMIT,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `user:${req.user?.id ?? (req.ip ? ipKeyGenerator(req.ip) : "unknown")}`,
+  message: { error: "too many requests, try again later" },
+});
+
+/** Requests per IP per 5 min to the session routes that need no login (refresh, logout, the login page's config). */
+export const SESSION_REQUEST_LIMIT = 300;
+
+/**
+ * Ceiling for /auth/refresh, /auth/logout and /auth/config, counting all requests, keyed on the IP. Each refresh
+ * reads the user and the revocation list, so an unlimited loop is load nobody needs. High enough for an office of
+ * panel tabs behind one address; a refused refresh does not log anyone out (the panel logs out only on 401/403).
+ */
+export const sessionRateLimit = rateLimit({
+  windowMs: 5 * 60_000,
+  limit: SESSION_REQUEST_LIMIT,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `ip:${req.ip ? ipKeyGenerator(req.ip) : "unknown"}`,
+  message: { error: "too many requests, try again later" },
 });

@@ -403,6 +403,9 @@ erDiagram
     User |o--o{ StreamSettings : "last updated by"
     User |o--o{ CommandAuditLog : "issued by"
     User |o--o{ AuditEvent : "did"
+    User ||--o{ Passkey : "logs in with"
+    User ||--o{ RecoveryCode : has
+    User ||--o{ TrustedDevice : trusts
 
     Category }o--o{ Song : categorizes
     Category }o--o{ Jingle : categorizes
@@ -817,7 +820,8 @@ docker compose exec api sh -c "pnpm --filter @spectado/database db:seed"
 
 Uses `SEED_ADMIN_USERNAME`/`SEED_ADMIN_PASSWORD` from `.env` (defaults to `admin` / `change-me`; with
 `NODE_ENV=production` the seed refuses `change-me`). Without
-`SEED_ADMIN_RESET_PASSWORD=false` it resets that admin (password, active, role ADMIN) and logs it out everywhere,
+`SEED_ADMIN_RESET_PASSWORD=false` it resets that admin (password, active, role ADMIN, no second factors) and
+logs it out everywhere,
 so log in again afterwards. The dev `api-migrate` service only migrates; it never seeds.
 
 Then open:
@@ -1199,8 +1203,8 @@ spec `docs/briefs/v0.4.0-multi-user.md`.
   **"Custom"** in the user dialog. Both are intended; applying the template again (or ticking `reports.view`) makes
   them match.
 - **Lockout recovery.** Set `SEED_ADMIN_RESET_PASSWORD=true` for one start (deploy) or run the seed (dev, see
-  Getting started): it resets the seeded admin's password, re-activates it, restores ADMIN and bumps its session
-  version. Set it back to `false` afterwards.
+  Getting started): it resets the seeded admin's password, re-activates it, restores ADMIN, removes its second factors
+  and bumps its session version. Set it back to `false` afterwards.
 - **Known limitation.** Permissions gate HTTP only. The browser's NATS credential is shared and subscribe-only, so
   every logged-in user can read the whole status/control stream. Nothing can be published with it. Since 0.8.1 a
   new websocket is let through to NATS only for a browser with a live session (Caddy `forward_auth` to
@@ -1229,9 +1233,16 @@ spec `docs/briefs/v0.4.0-multi-user.md`.
   names of the fields sent). An empty `PATCH` body is a `400`; a `PATCH` that changes nothing writes no audit row.
 - **Your own account** (the user menu in the top bar): **Change password** (`POST /auth/change-password`, needs
   the current password, throttled like login: 10 failures / 15 min per user) logs out every *other* session and
-  re-issues this browser's cookies; **Log out everywhere** (`POST /auth/logout-everywhere`) ends every session
+  re-issues this browser's cookies within the same login (its deadline stays); **Account security**
+  (`/account/security`) holds the second factors, see [Two-step login and passkeys](#two-step-login-and-passkeys); **Log out everywhere** (`POST /auth/logout-everywhere`) ends every session
   including this one; both also end your live-mic session. Plain **Log out** (`POST /auth/logout`) revokes this
   login on the server (0.8.1), not just the browser's cookies.
+- **Rate limits on `/auth/*`** (`apps/api/src/middleware/rateLimit.ts`; every route has one, `authRateLimits.test.ts`
+  fails otherwise). Password and code steps count failures (above and in
+  [Two-step login and passkeys](#two-step-login-and-passkeys)); on top of that every logged-in `/auth/*` route allows
+  120 requests per user per 5 minutes, and `/auth/refresh`, `/auth/logout` and `/auth/config` 300 per address per
+  5 minutes. A refused refresh (`429`) does not log anyone out. The limits are kept in the api's memory, so a restart
+  resets them.
 - **Audit log** (Settings → Audit Log, `GET /audit?userId&action&from&to&page&pageSize`, `audit.view`). The api
   writes an `AuditEvent` for logins (failed ones with the username cut to 64 characters and no user id; login is
   throttled per IP+username — 10 failures / 15 min — and per IP — 50 failures / 15 min — and a throttled attempt
@@ -1485,6 +1496,30 @@ decision (permissions gate writes, not reads); nobody who is not logged in can r
 encoded stream. The live listener count and presence are visible to every logged-in user. NATS's monitoring port
 (8222) has no authentication and the compose networks are not `internal`: both are reachable only from inside the
 Compose network (the dev override publishes 8222 on `127.0.0.1`).
+
+### Two-step login and passkeys
+
+Not released yet (v0.10.0, brief `docs/briefs/v0.10.0-account-security.md`, ADR-0046). Code: `apps/api/src/modules/auth/`,
+contract: `packages/shared-types/src/dto/account-security.ts`, operator help: `docs/help/account-security.md`.
+
+- **Factors.** An OTP app (TOTP: SHA-1, 6 digits, 30 s) and passkeys (WebAuthn, user verification always required). Any
+  factor turns the second step after the password on; a passkey also logs in alone. Recovery codes and trusted browsers
+  exist only next to a factor.
+- **Half-finished login.** After a right password the browser gets only a random id (`pending_login` cookie, 5 minutes,
+  single use; the state is in Redis, `loginState.ts`). No token exists before the second step. **Without Redis a login
+  that needs a second step, or a passkey, answers `503`**; it never falls back to the password alone.
+- **Guessing.** 10 codes per user per 15 minutes over all pending logins, 10 per OTP setup, both counted before the
+  check. A code works once (`User.totpLastStep`).
+- **At rest.** OTP secrets: AES-256-GCM under a key derived from `JWT_SECRET`, bound to the user. Recovery codes and
+  trusted-browser tokens: SHA-256 only.
+- **Requirement** (`StationSettings.requireTwoFactor`, `GET/PATCH /settings/security`, change: ADMIN). Applies at the
+  next login. A login lasts at most `JWT_REFRESH_TTL`, and a password change does not prolong it. While it is on, the
+  last factor, and the last one that still works, cannot be removed.
+- **Recovery.** `POST /users/:id/reset-two-factor` (same rules as a password reset) or the seed's admin reset. A
+  password reset by an admin does not touch the factors.
+- **Passkeys belong to the host name of `PUBLIC_BASE_URL`** and work only on exactly that origin, over HTTPS (or
+  `localhost`), never on an IP address. Changing it makes every passkey unusable; changing `JWT_SECRET` makes every OTP
+  setup unreadable. Such a factor still counts as one, so the password alone never becomes enough.
 
 ## Listener counting
 
@@ -2031,9 +2066,9 @@ effect from `.env` unless you add them to the service's `environment:` in `docke
 | `ICECAST_URL`                                                                 | api                            | Optional (default `http://icecast:8000`; compose sets it, there is no external-Icecast support): where the api reaches the bundled Icecast |
 | `ICECAST_HOST`, `ICECAST_PORT`                                                | encoder                        | Optional (defaults `icecast` and `8000`): where the encoder pushes the mounts. Read by the encoder but not wired through compose, so they have no effect from `.env` |
 | `PCM_HLS_FIFO_PATH`, `PCM_ICECAST_FIFO_PATH`, `HEALTH_FILE`                   | encoder                        | Optional (defaults `/run/encoder/pcm/hls.fifo`, `/run/encoder/pcm/icecast.fifo` and `/run/encoder/healthy`): the per-output PCM FIFOs (0.7.0; they replace the single `PCM_FIFO_PATH`) and the file the container healthcheck reads. Not wired through compose; the compose healthchecks assume the default `HEALTH_FILE` |
-| `JWT_SECRET`                                                                  | api                            | Signs the httpOnly access/refresh cookies issued on login. In production the api refuses the `.env.example` placeholder and anything under 32 characters (0.8.0)                                                                                                                                 |
-| `SEED_ADMIN_USERNAME`, `SEED_ADMIN_PASSWORD`, `SEED_ADMIN_RESET_PASSWORD`     | api-migrate (deploy), seed     | The seeded first admin. `SEED_ADMIN_RESET_PASSWORD=true` (deploy default `false`; unset = reset when you run the seed by hand) resets its password, re-activates it, restores ADMIN and logs it out everywhere — lockout recovery; set it back to `false` afterwards |
-| `PUBLIC_BASE_URL`                                                             | api                            | Public origin; drives the NATS-ws URL handed to the control panel, the absolute listener URLs (`GET /public/stream`, Stream Settings → Listener URLs) and (by its scheme) the auth cookies' `Secure` flag. The SPAs' `env-config.js` is same-origin (`/api`) and no longer uses it |
+| `JWT_SECRET`                                                                  | api                            | Signs the httpOnly access/refresh cookies issued on login and derives the key that encrypts OTP secrets: changing it logs everyone out and makes every OTP setup unusable. In production the api refuses the `.env.example` placeholder and anything under 32 characters (0.8.0)                                                                                                                                 |
+| `SEED_ADMIN_USERNAME`, `SEED_ADMIN_PASSWORD`, `SEED_ADMIN_RESET_PASSWORD`     | api-migrate (deploy), seed     | The seeded first admin. `SEED_ADMIN_RESET_PASSWORD=true` (deploy default `false`; unset = reset when you run the seed by hand) resets its password, re-activates it, restores ADMIN, removes its second factors and logs it out everywhere — lockout recovery; set it back to `false` afterwards |
+| `PUBLIC_BASE_URL`                                                             | api                            | Public origin; drives the NATS-ws URL handed to the control panel, the absolute listener URLs (`GET /public/stream`, Stream Settings → Listener URLs) and (by its scheme) the auth cookies' `Secure` flag, and the domain passkeys belong to (changing it makes them unusable). The SPAs' `env-config.js` is same-origin (`/api`) and no longer uses it |
 | `COOKIE_SECURE`                                                               | api                            | Optional `true`/`false` override for the auth cookies' `Secure` flag (default: follows `PUBLIC_BASE_URL`'s scheme)                                                                          |
 | `CORS_ALLOWED_ORIGINS`                                                        | api                            | Optional, 0.8.0 (empty by default): other origins allowed to call the manager api with the login cookies, comma-separated exact origins (`https://tools.example.com`). `/api/public/*` is readable from any origin regardless. See [Security](#security) |
 | `WEBSERVER_HOST_PORT`                                                         | webserver                      | Host port Caddy binds to for HTTP (default `80`) — change if that port is already taken locally                                                                                             |
@@ -2063,7 +2098,13 @@ audit-logged (`CommandAuditLog` in Postgres) server-side.
 
 The project started as an infrastructure-first scaffold; every feature below has since been implemented. Current breakdown:
 
-**Unreleased: user guide / in-panel Help.** Operator documentation in [`docs/help/`](docs/help/README.md) (18 pages,
+**v0.10.0 (two-step login and passkeys) — built, not released.** Covered by unit and route tests, and by a scripted run
+in headless Chrome with a virtual authenticator against a local stack (real Postgres and Redis, plain HTTP on
+`localhost`, the migration applied to a copy of existing data). The owner tried OTP and a passkey on the local dev stack
+(2026-12-18): Safari on macOS with Apple Passwords, over plain HTTP on `localhost`. Not tried: Firefox, a phone or
+security key from another device, HTTPS on a real domain. See [Two-step login and passkeys](#two-step-login-and-passkeys).
+
+**Unreleased: user guide / in-panel Help.** Operator documentation in [`docs/help/`](docs/help/README.md) (19 pages,
 Markdown readable on GitHub), rendered by the control panel at `/manage/help` (no sign-in needed) by a small
 dependency-free Markdown renderer (`apps/control-panel/src/help/`, lazily loaded chunk); the top bar's **Help** link
 opens the page for the current screen (`helpPathForRoute` in `help/manifest.ts`). `helpContent.test.ts` lints the pages
@@ -2944,7 +2985,28 @@ open already (`PRESENCE_MAX_TABS_PER_USER`); close some, or wait 45 s for crashe
 **No one can log in as an admin (locked out).** Set `SEED_ADMIN_RESET_PASSWORD=true` and `SEED_ADMIN_PASSWORD` in
 `.env`, start the stack once (`docker compose up -d`; in dev run the seed by hand, see Getting started), log in, then
 set `SEED_ADMIN_RESET_PASSWORD=false` again — while it is `true` every start resets the password and logs the admin
-out.
+out. The reset also removes the admin's OTP, passkeys, recovery codes and trusted browsers, so a locked-out
+admin who lost the second factor gets back in with the password alone.
+
+**OTP codes are refused for every user after `JWT_SECRET` changed.** The OTP secrets are encrypted under a key derived
+from `JWT_SECRET`; with another value they cannot be read, so every OTP setup is unusable (the factor still counts, so
+the password alone does not let anyone in). Put the old `JWT_SECRET` back, or let each user use a recovery code or a
+passkey, or reset their two-step login (**Settings → Users**) and set it up again.
+
+**OTP codes are refused for one user.** Almost always the clock of the phone or the server is off by more than about a
+minute (TOTP is time based, 30 s steps). Set both to automatic time. A code also works only once.
+
+**The "Sign in with a passkey" button or "Add a passkey" is missing.** Passkeys need HTTPS (or `localhost`), a host
+name (not an IP address) and exactly the origin of `PUBLIC_BASE_URL`. Open the panel on that address; plain HTTP, an
+IP address or another host name hides them (the Account security page says which).
+
+**Passkeys stopped working after the station's domain changed.** A passkey belongs to the host name of
+`PUBLIC_BASE_URL`; with another one every passkey is unusable and cannot be moved. Use OTP or a recovery code, then
+add the passkeys again, or reset the user's two-step login.
+
+**A user lost their phone or passkey.** Recovery codes first; otherwise a user manager uses **Reset two-step login**
+(**Settings → Users**), which also logs the user out everywhere. If every admin is locked out, use the seed's admin
+reset below.
 
 **Port 80 already in use.** Set `WEBSERVER_HOST_PORT=8000` (or any free port) in `.env` and update
 `PUBLIC_BASE_URL` to match (e.g. `http://localhost:8000`) — don't edit `docker-compose.yml`'s port mapping directly,
@@ -3498,6 +3560,8 @@ writing — the Dockerfiles, compose files and `pnpm-lock.yaml` are authoritativ
 | ioredis | `api` | MIT |
 | jsonwebtoken | `api` | MIT |
 | bcryptjs | `api` | BSD 3-Clause |
+| SimpleWebAuthn (`@simplewebauthn/server`, `@simplewebauthn/browser`) | `api`, control panel | MIT |
+| uqr | control panel | MIT |
 | music-metadata, fast-xml-parser | `api` | MIT |
 | pino, pino-http | `api`, `encoder` | MIT |
 | ws | `encoder` | MIT |

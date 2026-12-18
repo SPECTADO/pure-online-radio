@@ -38,6 +38,7 @@ The same pages are built into the control panel: click **Help** in the top bar f
 ## Administration
 
 - [Users, permissions and the audit log](users-and-permissions.md): creating users, roles, permissions and templates, and who changed what.
+- [Account security: two-step login and passkeys](account-security.md): an authenticator app, passkeys, recovery codes and trusted browsers for your own login.
 - [Reports, listeners and system status](reports-and-status.md): listener counts, the monthly airplay report and CSV, and the health of every part of the station.
 
 ## Reference

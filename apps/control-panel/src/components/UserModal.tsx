@@ -151,7 +151,12 @@ export function UserModal({ user, onClose }: { user?: UserDTO; onClose: () => vo
               placeholder={user ? "Leave empty to keep the current password" : `At least ${PASSWORD_MIN_LENGTH} characters`}
               required={!user}
             />
-            {user && <p className="mt-1 text-xs text-slate-500">Resetting the password logs the user out everywhere.</p>}
+            {user && (
+              <p className="mt-1 text-xs text-slate-500">
+                Resetting the password logs the user out everywhere. It does not remove their OTP app or passkeys: use{" "}
+                <strong>Reset two-step login</strong> on the Users page for that.
+              </p>
+            )}
           </label>
         )}
 

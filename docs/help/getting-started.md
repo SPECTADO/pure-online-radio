@@ -17,6 +17,8 @@ To sign in:
 2. Enter the **Username** and **Password** on the **Spectado Control Panel** screen.
 3. Click **Sign in**.
 
+If your account has two-step login (an authenticator app or a passkey), a second screen asks for the code or passkey after the password. If your station requires it and you have not set it up yet, the panel walks you through it. See [Account security](account-security.md).
+
 ![The Spectado Control Panel sign-in screen with Username, Password, Sign in and a Help link.](images/login.png)
 
 The **Help** link under the sign-in form opens this help in a new tab, without signing in.

@@ -140,25 +140,40 @@ Use this when a user may have left a session open somewhere, or after a device w
 
 The user is logged out on every device and has to log in again. Their password and permissions do not change.
 
+### Resetting two-step login
+
+The **Two-step login** column shows who has an authenticator app (OTP) or passkeys. Use the reset when a user has lost them and has no recovery code left.
+
+1. Make sure it is really that person who asks.
+2. Click **Reset two-step login** on the user's row and confirm.
+
+This removes the user's app setup, passkeys, recovery codes and trusted browsers, and logs them out everywhere. They then sign in with the password alone. Setting a new password in **Edit** does **not** remove them.
+
+### Requiring two-step login
+
+An admin can switch on **Require two-step login for everyone** on the same page. You need a working app or passkey of your own first. It applies at each user's next login, at the latest after 7 days; use **Log out everywhere** on a user to apply it at once. See [Account security](account-security.md).
+
 ## Who may grant what
 
 Admins can do everything on this page. A manager with the **Users** permission has limits, so that nobody can give themselves or a colleague more power than they have:
 
 - Only an admin may create or edit an admin, change anyone's role, or grant the **Users** permission. An admin's row shows **Edit** disabled with *Only an admin can edit an admin*.
 - A manager may grant only permissions they hold themselves. Other permissions are shown but locked in the dialog (*You can only grant permissions you hold yourself*).
-- A manager may reset the password of, deactivate, reactivate, log out everywhere, or remove permissions from only a user whose every permission they could grant themselves. For anyone else (for example another user manager, or a user with a permission the manager lacks) those controls are disabled with *This user holds permissions you could not grant yourself*, and the password field is replaced by a note.
+- A manager may reset the password or the two-step login of, deactivate, reactivate, log out everywhere, or remove permissions from only a user whose every permission they could grant themselves. For anyone else (for example another user manager, or a user with a permission the manager lacks) those controls are disabled with *This user holds permissions you could not grant yourself*, and the password field is replaced by a note.
+- Only an admin may change **Require two-step login for everyone**.
 - Nobody may deactivate themselves, remove their own admin role or remove their own **Users** permission.
 - At least one active admin must always remain. The panel refuses a change that would leave none (*at least one active admin must remain*).
 
 Refused attempts are recorded in the audit log.
 
-> **Warning:** If every admin is locked out, the panel cannot help. The server administrator can reset the first admin's password: set `SEED_ADMIN_RESET_PASSWORD=true` and the new `SEED_ADMIN_PASSWORD` in the server's `.env`, start the stack once, log in, then set `SEED_ADMIN_RESET_PASSWORD=false` again (while it is `true`, every start resets that admin's password and logs it out). The reset also reactivates that admin and gives it the Admin role back. See also [Troubleshooting](troubleshooting.md).
+> **Warning:** If every admin is locked out, the panel cannot help. The server administrator can reset the first admin's password: set `SEED_ADMIN_RESET_PASSWORD=true` and the new `SEED_ADMIN_PASSWORD` in the server's `.env`, start the stack once, log in, then set `SEED_ADMIN_RESET_PASSWORD=false` again (while it is `true`, every start resets that admin's password and logs it out). The reset also reactivates that admin, gives it the Admin role back and removes its two-step login. See also [Troubleshooting](troubleshooting.md).
 
 ## Your own account
 
 Click your name in the top-right corner of the panel. The menu offers:
 
-- **Change password**: enter your **Current password**, the **New password** and **Repeat new password**, then click **Change password**. The new password must differ from the current one. Your other sessions (other browsers and devices) are logged out; this one stays logged in. Repeated wrong current passwords are throttled like logins.
+- **Change password**: enter your **Current password**, the **New password** and **Repeat new password**, then click **Change password**. The new password must differ from the current one. Your other sessions (other browsers and devices) are logged out; this one stays logged in until its login would have ended anyway. Repeated wrong current passwords are throttled like logins.
+- **Account security**: an authenticator app, passkeys, recovery codes and trusted browsers. See [Account security](account-security.md).
 - **Log out everywhere**: ends every session of yours, including this one.
 - **Log out**: ends this session only.
 
@@ -175,7 +190,7 @@ Open **Settings → Audit Log**. You need the **Audit log** permission (`audit.v
 
 ![The Audit Log with the Action, From and To filters and a row per event.](images/audit-log.png)
 
-The log records logins (also failed ones), password changes, user and permission changes, and every successful change made in the control panel: uploads, edits, deletes, queue and playout actions, schedule rules, clock wheels, settings, relays and the live mic. Moving the live music level fader is not logged. Events are kept for **90 days**, then deleted automatically.
+The log records logins (also failed ones) and how they were confirmed, password changes, changes of two-step login, user and permission changes, and every successful change made in the control panel: uploads, edits, deletes, queue and playout actions, schedule rules, clock wheels, settings, relays and the live mic. Moving the live music level fader is not logged. Events are kept for **90 days**, then deleted automatically.
 
 Each row shows:
 
@@ -200,6 +215,7 @@ The log shows 50 events per page; use **Previous** and **Next** to page through 
 
 ## Related pages
 
+- [Account security: two-step login and passkeys](account-security.md)
 - [Getting started](getting-started.md)
 - [Live mic and the Monitor](live-mic-and-monitor.md)
 - [Reports, listeners and system status](reports-and-status.md)

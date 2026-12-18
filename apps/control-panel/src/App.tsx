@@ -20,6 +20,7 @@ import { WebPlayerSettingsPage } from "./routes/WebPlayerSettingsPage";
 import { StreamSettingsPage } from "./routes/StreamSettingsPage";
 import { ScratchPadSettingsPage } from "./routes/ScratchPadSettingsPage";
 import { SystemStatusPage } from "./routes/SystemStatusPage";
+import { AccountSecurityPage } from "./routes/AccountSecurityPage";
 import { UsersPage } from "./routes/UsersPage";
 import { AuditPage } from "./routes/AuditPage";
 import { ReportsPage } from "./routes/ReportsPage";
@@ -73,6 +74,7 @@ export function App() {
               </RequirePermission>
             }
           />
+          <Route path="account/security" element={<AccountSecurityPage />} />
           <Route path="settings/scratch-pad" element={<ScratchPadSettingsPage />} />
           <Route
             path="settings/users"

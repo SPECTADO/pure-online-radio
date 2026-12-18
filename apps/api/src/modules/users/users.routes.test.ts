@@ -22,6 +22,9 @@ interface Row {
   lastLoginAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
+  /** Second-factor state the list shows (the real select reads it from the user row and a passkey count). */
+  totpEnabledAt?: Date | null;
+  passkeys?: number;
 }
 
 const db = vi.hoisted(() => ({
@@ -33,6 +36,8 @@ const db = vi.hoisted(() => ({
   isolation: [] as unknown[],
   /** When set, the next active-ADMIN count returns this (simulates a concurrent demotion). */
   forcedAdminCount: null as number | null,
+  /** Users whose second factors clearSecondFactors removed, in order. */
+  factorsCleared: [] as string[],
 }));
 const publishStop = vi.hoisted(() => vi.fn(async () => ({})));
 const liveSession = vi.hoisted(() => ({
@@ -54,8 +59,17 @@ vi.mock("../liveMic/liveMicSessionState.js", () => ({
 }));
 const presence = vi.hoisted(() => ({ drop: vi.fn(async (_userId: string) => {}), publish: vi.fn(async () => {}) }));
 vi.mock("../presence/presenceStore.js", () => ({ dropUserPresence: presence.drop, publishPresenceIfChanged: presence.publish }));
+// The real one deletes rows of tables this in-memory database does not have; here it clears the row's own state.
+vi.mock("../auth/secondFactors.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../auth/secondFactors.js")>()),
+  clearSecondFactors: async (_tx: unknown, userId: string) => {
+    db.factorsCleared.push(userId);
+    const row = db.users.find((u) => u.id === userId);
+    if (row) Object.assign(row, { totpEnabledAt: null, passkeys: 0 });
+  },
+}));
 vi.mock("@spectado/database", () => {
-  const pick = (row: Row) => ({ ...row });
+  const pick = (row: Row) => ({ ...row, totpEnabledAt: row.totpEnabledAt ?? null, _count: { passkeys: row.passkeys ?? 0 } });
   const user = {
     findUnique: vi.fn(async ({ where }: { where: { id?: string; username?: string } }) => {
       const row = db.users.find((u) => (where.id ? u.id === where.id : u.username === where.username));
@@ -105,6 +119,11 @@ vi.mock("@spectado/database", () => {
   };
   const prisma = {
     user,
+    // What the login asks before it decides whether the password is enough (v0.10.0).
+    passkey: {
+      count: vi.fn(async ({ where }: { where: { userId: string } }) => db.users.find((u) => u.id === where.userId)?.passkeys ?? 0),
+    },
+    stationSettings: { findFirst: vi.fn(async () => ({ requireTwoFactor: false })) },
     auditEvent: {
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         db.audit.push(data);
@@ -207,6 +226,7 @@ beforeEach(() => {
   db.txCalls = 0;
   db.isolation = [];
   db.forcedAdminCount = null;
+  db.factorsCleared = [];
   liveSession.current = null;
   publishStop.mockClear();
 });
@@ -457,13 +477,82 @@ describe("PATCH /users/:id: revocation", () => {
   });
 });
 
+describe("two-factor state and reset", () => {
+  const withFactors = (id: string) => Object.assign(find(id), { totpEnabledAt: new Date("2026-02-01T00:00:00Z"), passkeys: 2 });
+
+  it("lists whether OTP is on and how many passkeys, never the secret", async () => {
+    withFactors("presenter");
+    const list = await call("GET", "/users", "admin");
+    expect(list.body.find((u: { id: string }) => u.id === "presenter").twoFactor).toEqual({ totp: true, passkeys: 2 });
+    expect(list.body.find((u: { id: string }) => u.id === "mgr").twoFactor).toEqual({ totp: false, passkeys: 0 });
+    expect(JSON.stringify(list.body)).not.toMatch(/totpSecret|publicKey|_count/);
+  });
+
+  it("an admin resets a user: factors gone, sessions revoked, live mic and presence dropped, audited", async () => {
+    withFactors("presenter");
+    liveSession.current = { sessionId: "s5", userId: "presenter", state: "live" };
+    presence.drop.mockClear();
+    const res = await call("POST", "/users/presenter/reset-two-factor", "admin");
+    expect(res.status).toBe(200);
+    expect(res.body.twoFactor).toEqual({ totp: false, passkeys: 0 });
+    expect(db.factorsCleared).toEqual(["presenter"]);
+    expect(find("presenter").sessionVersion).toBe(1);
+    expect(publishStop).toHaveBeenCalledWith({ sessionId: "s5", userId: "admin" });
+    expect(presence.drop).toHaveBeenCalledWith("presenter");
+    expect(db.audit.at(-1)).toMatchObject({
+      action: "user.twoFactorReset",
+      targetType: "user",
+      targetId: "presenter",
+      meta: { had: { totp: true, passkeys: 2 } },
+    });
+    expect(db.isolation).toEqual(["Serializable"]);
+  });
+
+  it("works for a user with no factor too", async () => {
+    const res = await call("POST", "/users/presenter/reset-two-factor", "admin");
+    expect(res.status).toBe(200);
+    expect(res.body.twoFactor).toEqual({ totp: false, passkeys: 0 });
+  });
+
+  it("a user manager resets a weaker user, but not an ADMIN, a peer, someone holding keys it lacks, or itself", async () => {
+    expect((await call("POST", "/users/presenter/reset-two-factor", "mgr")).status).toBe(200);
+    db.users.push(row("peer", { permissions: ["users.manage"] }), row("strong", { permissions: ["live.broadcast", "audit.view"] }));
+    for (const id of ["admin", "peer", "strong"]) {
+      withFactors(id);
+      const version = find(id).sessionVersion;
+      db.factorsCleared = [];
+      db.audit = [];
+      expect((await call("POST", `/users/${id}/reset-two-factor`, "mgr")).status).toBe(403);
+      // A refused reset changes nothing and is audited as denied.
+      expect(db.factorsCleared).toEqual([]);
+      expect(find(id).sessionVersion).toBe(version);
+      expect(find(id).passkeys).toBe(2);
+      expect(db.audit).toHaveLength(1);
+      expect(db.audit[0]).toMatchObject({ action: "user.twoFactorResetDenied", targetId: id });
+    }
+    expect((await call("POST", "/users/strong/reset-two-factor", "mgr")).body.keys).toEqual(["audit.view"]);
+    const self = await call("POST", "/users/mgr/reset-two-factor", "mgr");
+    expect(self.status).toBe(400);
+    expect(self.body.error).toMatch(/account page/);
+  });
+
+  it("an ADMIN resets another ADMIN but not themselves; unknown user is 404; needs users.manage", async () => {
+    expect((await call("POST", "/users/admin2/reset-two-factor", "admin")).status).toBe(200);
+    expect((await call("POST", "/users/admin/reset-two-factor", "admin")).status).toBe(400);
+    expect((await call("POST", "/users/nobody/reset-two-factor", "admin")).status).toBe(404);
+    expect((await call("POST", "/users/presenter/reset-two-factor", "presenter")).status).toBe(403);
+  });
+});
+
 describe("own account", () => {
   it("change-password needs the current password, bumps sv and re-issues working cookies", async () => {
     const wrong = await call("POST", "/auth/change-password", "presenter", {
       currentPassword: "nope-nope",
       newPassword: "fresh-password",
     });
-    expect(wrong.status).toBe(401);
+    // Not 401: the panel would take that for an expired session.
+    expect(wrong.status).toBe(400);
+    expect(wrong.body.code).toBe("wrongPassword");
     expect(db.audit.some((e) => e.action === "auth.changePasswordFailed")).toBe(true);
 
     const oldCookie = cookieFor("presenter");
@@ -610,7 +699,8 @@ describe("own account", () => {
   it("logins are audited, failures with a truncated username and no user id", async () => {
     const ok = await call("POST", "/auth/login", null, { username: "presenter", password: "old-password" });
     expect(ok.status).toBe(200);
-    expect(db.audit.find((e) => e.action === "auth.login")).toMatchObject({ userId: "presenter" });
+    expect(ok.body).toMatchObject({ status: "ok", user: { id: "presenter" } });
+    expect(db.audit.find((e) => e.action === "auth.login")).toMatchObject({ userId: "presenter", meta: { method: "password" } });
     const longName = "x".repeat(300);
     const bad = await call("POST", "/auth/login", null, { username: longName, password: "whatever" });
     expect(bad.status).toBe(401);

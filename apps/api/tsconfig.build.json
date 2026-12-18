@@ -1,6 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/tsconfig",
   "extends": "./tsconfig.json",
-  // Production build only: vitest suites stay out of dist/ (typecheck still covers them via tsconfig.json).
-  "exclude": ["src/**/*.test.ts"]
+  // Production build only: vitest suites and their fixtures stay out of dist/ (typecheck still covers them via
+  // tsconfig.json).
+  "exclude": ["src/**/*.test.ts", "src/**/__fixtures__/**"]
 }

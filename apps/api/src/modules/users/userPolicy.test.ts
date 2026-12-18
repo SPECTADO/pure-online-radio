@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ALL_PERMISSIONS, type Permission } from "@spectado/shared-types";
-import { changeRevokesSessions, checkCreateUser, checkRevokeSessions, checkUpdateUser, type PolicyActor, type PolicyTarget } from "./userPolicy.js";
+import { changeRevokesSessions, checkCreateUser, checkResetTwoFactor, checkRevokeSessions, checkUpdateUser, type PolicyActor, type PolicyTarget } from "./userPolicy.js";
 
 const admin: PolicyActor = { id: "a", role: "ADMIN", permissions: ALL_PERMISSIONS };
 const manager: PolicyActor = { id: "m", role: "MANAGER", permissions: ["users.manage", "queue.manage", "live.broadcast"] };
@@ -100,5 +100,31 @@ describe("helpers", () => {
     expect(changeRevokesSessions(target({ isActive: false }), { isActive: false })).toBe(false);
     expect(changeRevokesSessions(target(), { role: "ADMIN" })).toBe(true);
     expect(changeRevokesSessions(target(), { permissions: [], displayName: "x", isActive: true })).toBe(false);
+  });
+});
+
+describe("checkResetTwoFactor", () => {
+  it("an ADMIN resets anyone but themselves", () => {
+    expect(checkResetTwoFactor(admin, target())).toBeNull();
+    expect(checkResetTwoFactor(admin, target({ role: "ADMIN", permissions: [] }))).toBeNull();
+    expect(checkResetTwoFactor(admin, target({ id: "a", role: "ADMIN", permissions: [] }))).toMatchObject({ status: 400 });
+  });
+  it("a non-ADMIN never resets an ADMIN", () => {
+    expect(checkResetTwoFactor(manager, target({ role: "ADMIN", permissions: [] }))?.status).toBe(403);
+  });
+  it("a non-ADMIN resets only a user whose every key it could grant", () => {
+    expect(checkResetTwoFactor(manager, target({ permissions: ["queue.manage", "live.broadcast"] }))).toBeNull();
+    expect(checkResetTwoFactor(manager, target({ permissions: ["queue.manage", "audit.view"] }))).toMatchObject({
+      status: 403,
+      keys: ["audit.view"],
+    });
+    // A peer user manager holds users.manage, which the actor cannot grant.
+    expect(checkResetTwoFactor(manager, target({ permissions: ["users.manage"] }))).toMatchObject({
+      status: 403,
+      keys: ["users.manage"],
+    });
+  });
+  it("nobody resets their own, a non-ADMIN included", () => {
+    expect(checkResetTwoFactor(manager, target({ id: "m" }))).toMatchObject({ status: 400 });
   });
 });

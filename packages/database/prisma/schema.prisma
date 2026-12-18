@@ -126,6 +126,12 @@ model User {
   sessionVersion Int       @default(0)
   isActive     Boolean   @default(true)
   lastLoginAt  DateTime?
+  // OTP second step (v0.10.0, docs/briefs/v0.10.0-account-security.md). The secret is AES-256-GCM encrypted under
+  // a key derived from JWT_SECRET; it counts only once totpEnabledAt is set (a code was confirmed).
+  totpSecretEnc String?
+  totpEnabledAt DateTime?
+  // The last accepted 30 s time step: a code is never accepted twice.
+  totpLastStep  Int?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
@@ -143,6 +149,56 @@ model User {
   updatedStreamSettings   StreamSettings[]
   commandAuditLogs        CommandAuditLog[]
   auditEvents             AuditEvent[]
+  passkeys                Passkey[]
+  recoveryCodes           RecoveryCode[]
+  trustedDevices          TrustedDevice[]
+}
+
+// A WebAuthn credential of a user (v0.10.0). Only the public key is stored. Having one turns the second login step on.
+model Passkey {
+  id           String    @id @default(cuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  credentialId String    @unique // base64url, as the browser sends it
+  publicKey    Bytes     // COSE key
+  counter      BigInt    @default(0)
+  transports   String[]  @default([])
+  // The domain it was registered for: after a change of PUBLIC_BASE_URL it can no longer be used.
+  rpId         String
+  name         String
+  createdAt    DateTime  @default(now())
+  lastUsedAt   DateTime?
+
+  @@index([userId])
+}
+
+// Single-use codes that replace the second step (v0.10.0). Random, stored as SHA-256 only.
+model RecoveryCode {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@unique([userId, codeHash])
+}
+
+// A browser that skips the second step (never the password) until expiresAt (v0.10.0). Valid only while
+// sessionVersion equals the user's, so everything that logs the user out everywhere also ends the trust.
+model TrustedDevice {
+  id             String    @id @default(cuid())
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash      String    @unique // SHA-256 of the cookie value
+  sessionVersion Int
+  label          String
+  createdAt      DateTime  @default(now())
+  lastUsedAt     DateTime?
+  expiresAt      DateTime
+
+  @@index([userId])
+  @@index([expiresAt])
 }
 
 // ── Library: songs & jingles ─────────────────────────────────────────────
@@ -581,6 +637,8 @@ model StationSettings {
   timeZone     String   @default("UTC")
   // PlayerThemeDTO: the public web player's colours (v0.9.0); null = the defaults.
   playerTheme  Json?
+  // ADMIN switch (v0.10.0): everyone needs a second factor, checked at the next login.
+  requireTwoFactor Boolean @default(false)
   updatedAt    DateTime @updatedAt
   updatedById  String?
   updatedBy    User?    @relation(fields: [updatedById], references: [id])

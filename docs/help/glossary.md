@@ -135,3 +135,15 @@ One thing a manager may do, such as "Music: Upload" (`library.music.upload`) or 
 ### Audit log
 
 The record on **Settings → Audit Log** of who logged in and who changed what, kept for 90 days. See [Users, permissions and the audit log](users-and-permissions.md).
+
+### Two-step login
+
+A second proof after the password: a code from an authenticator app (OTP) or a passkey. Optional per user, unless an admin requires it for everyone. See [Account security](account-security.md).
+
+### Passkey
+
+A login key stored on your phone, computer or security key and unlocked with your fingerprint, face or device PIN. It can replace the password or be the second step. See [Account security](account-security.md).
+
+### Recovery code
+
+One of 10 single-use codes that let you in when your phone or passkey is lost. See [Account security](account-security.md).

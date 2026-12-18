@@ -16,6 +16,7 @@
     "@aws-sdk/client-s3": "^3.1179.0",
     "@aws-sdk/s3-request-presigner": "^3.1179.0",
     "@nats-io/transport-node": "^3.5.0",
+    "@simplewebauthn/server": "^14.2.0",
     "@spectado/database": "workspace:*",
     "@spectado/shared-types": "workspace:*",
     "bcryptjs": "^3.0.3",
@@ -41,9 +42,9 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/multer": "^2.3.0",
     "@types/node": "^24.19.4",
+    "@vitest/coverage-v8": "catalog:",
     "supertest": "^7.3.2",
     "typescript": "catalog:",
-    "@vitest/coverage-v8": "catalog:",
     "vitest": "catalog:"
   }
 }

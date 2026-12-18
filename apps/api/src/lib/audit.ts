@@ -87,6 +87,7 @@ const TARGET_TYPES: Record<string, string> = {
   "/settings/station": "stationSettings",
   "/settings/scratch-pad": "scratchPad",
   "/settings/stream": "streamSettings",
+  "/settings/security": "securitySettings",
   "/external-streams": "relay",
   "/live-mic": "liveMic",
   "/users": "user",

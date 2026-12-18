@@ -13,11 +13,14 @@ import { logger } from "../../logger.js";
 import { auditRequest } from "../../lib/audit.js";
 import { inSerializableTransaction } from "../../lib/serializable.js";
 import { allow } from "../../middleware/routeAccess.js";
+import { BCRYPT_COST } from "../auth/passwordHash.js";
+import { clearSecondFactors } from "../auth/secondFactors.js";
 import { stopLiveSessionsOf } from "../liveMic/stopLiveSessions.js";
 import { dropUserPresence, publishPresenceIfChanged } from "../presence/presenceStore.js";
 import {
   changeRevokesSessions,
   checkCreateUser,
+  checkResetTwoFactor,
   checkRevokeSessions,
   checkUpdateUser,
   type PolicyActor,
@@ -34,8 +37,6 @@ import {
  */
 export const usersRoutes = Router();
 
-export const BCRYPT_COST = 12;
-
 const USER_SELECT = {
   id: true,
   username: true,
@@ -47,6 +48,9 @@ const USER_SELECT = {
   createdAt: true,
   updatedAt: true,
   sessionVersion: true,
+  // Only whether OTP is on and how many passkeys: never the secret or any key material.
+  totpEnabledAt: true,
+  _count: { select: { passkeys: true } },
 } as const;
 
 interface UserRow {
@@ -59,6 +63,8 @@ interface UserRow {
   lastLoginAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
+  totpEnabledAt: Date | null;
+  _count: { passkeys: number };
 }
 
 function toUserDTO(row: UserRow): UserDTO {
@@ -72,6 +78,7 @@ function toUserDTO(row: UserRow): UserDTO {
     lastLoginAt: row.lastLoginAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    twoFactor: { totp: row.totpEnabledAt !== null, passkeys: row._count.passkeys },
   });
 }
 
@@ -306,6 +313,52 @@ usersRoutes.post("/:id/logout-everywhere", allow("users.manage"), async (req, re
     });
     res.status(204).end();
   } catch (err) {
+    next(err);
+  }
+});
+
+/** Second factor reset for another user (v0.10.0), under the rules of a password reset: removes OTP, passkeys, recovery
+ * codes and trusted browsers and logs the user out everywhere, so the account falls back to the password alone until
+ * they set a factor up again (or the station's requirement makes them). Fine for a user with no factor too. */
+usersRoutes.post("/:id/reset-two-factor", allow("users.manage"), async (req, res, next) => {
+  const actor = actorOf(req);
+  const id = req.params.id;
+  try {
+    const { before, after } = await inSerializableTransaction(async (tx) => {
+      const row = await tx.user.findUnique({ where: { id }, select: USER_SELECT });
+      if (!row) throw new NotFoundError();
+      const violation = checkResetTwoFactor(actor, toTarget(row));
+      if (violation) throw new PolicyError(violation);
+      await clearSecondFactors(tx, id);
+      const updated = await tx.user.update({
+        where: { id },
+        data: { sessionVersion: { increment: 1 } },
+        select: USER_SELECT,
+      });
+      return { before: row, after: updated };
+    });
+    await stopLiveSessionsOf(id, actor.id);
+    await dropUserPresence(id);
+    await auditRequest(req, res, {
+      action: "user.twoFactorReset",
+      targetType: "user",
+      targetId: id,
+      meta: {
+        username: after.username,
+        had: { totp: before.totpEnabledAt !== null, passkeys: before._count.passkeys },
+      },
+    });
+    res.json(toUserDTO(after));
+  } catch (err) {
+    if (err instanceof NotFoundError) {
+      res.status(404).json({ error: "user not found" });
+      return;
+    }
+    if (err instanceof PolicyError) {
+      await auditDenied(req, res, "user.twoFactorResetDenied", err.violation, id);
+      sendViolation(res, err.violation);
+      return;
+    }
     next(err);
   }
 });

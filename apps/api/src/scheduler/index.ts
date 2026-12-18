@@ -2,6 +2,7 @@ import { PRESENCE_SWEEP_MS } from "@spectado/shared-types";
 import { logger } from "../logger.js";
 import { sweepPresence } from "../modules/presence/presenceStore.js";
 import { evaluateAuditRetention } from "./auditRetention.js";
+import { evaluateTrustedDeviceCleanup } from "./trustedDeviceCleanup.js";
 import { evaluateClockWheelFill } from "./clockWheelEngine.js";
 import { SCHEDULER_TICK_MS } from "./constants.js";
 import { evaluateExternalStreams } from "./externalStreamScheduler.js";
@@ -44,6 +45,8 @@ export function startScheduler(): NodeJS.Timeout {
   const auditRetention = nonOverlapping("audit retention", evaluateAuditRetention);
   // Hourly 25-month prune of the per-minute listener samples (v0.5.0, ADR-0020).
   const listenerSampleRetention = nonOverlapping("listener sample retention", evaluateListenerSampleRetention);
+  // Hourly removal of expired or revoked trusted browsers (v0.10.0).
+  const trustedDeviceCleanup = nonOverlapping("trusted device cleanup", evaluateTrustedDeviceCleanup);
   return setInterval(() => {
     const now = new Date();
     scheduleRules(now);
@@ -52,6 +55,7 @@ export function startScheduler(): NodeJS.Timeout {
     podcastRefresh(now);
     auditRetention(now);
     listenerSampleRetention(now);
+    trustedDeviceCleanup(now);
   }, SCHEDULER_TICK_MS);
 }
 
