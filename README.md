@@ -1499,7 +1499,7 @@ Compose network (the dev override publishes 8222 on `127.0.0.1`).
 
 ### Two-step login and passkeys
 
-Not released yet (v0.10.0, brief `docs/briefs/v0.10.0-account-security.md`, ADR-0046). Code: `apps/api/src/modules/auth/`,
+Since v0.10.0 (brief `docs/briefs/v0.10.0-account-security.md`, ADR-0046). Code: `apps/api/src/modules/auth/`,
 contract: `packages/shared-types/src/dto/account-security.ts`, operator help: `docs/help/account-security.md`.
 
 - **Factors.** An OTP app (TOTP: SHA-1, 6 digits, 30 s) and passkeys (WebAuthn, user verification always required). Any
@@ -2098,13 +2098,13 @@ audit-logged (`CommandAuditLog` in Postgres) server-side.
 
 The project started as an infrastructure-first scaffold; every feature below has since been implemented. Current breakdown:
 
-**v0.10.0 (two-step login and passkeys) — built, not released.** Covered by unit and route tests, and by a scripted run
+**v0.10.0 (two-step login and passkeys) — released 2026-12-18.** Covered by unit and route tests, and by a scripted run
 in headless Chrome with a virtual authenticator against a local stack (real Postgres and Redis, plain HTTP on
 `localhost`, the migration applied to a copy of existing data). The owner tried OTP and a passkey on the local dev stack
 (2026-12-18): Safari on macOS with Apple Passwords, over plain HTTP on `localhost`. Not tried: Firefox, a phone or
 security key from another device, HTTPS on a real domain. See [Two-step login and passkeys](#two-step-login-and-passkeys).
 
-**Unreleased: user guide / in-panel Help.** Operator documentation in [`docs/help/`](docs/help/README.md) (19 pages,
+**v0.9.1: user guide / in-panel Help.** Operator documentation in [`docs/help/`](docs/help/README.md) (19 pages,
 Markdown readable on GitHub), rendered by the control panel at `/manage/help` (no sign-in needed) by a small
 dependency-free Markdown renderer (`apps/control-panel/src/help/`, lazily loaded chunk); the top bar's **Help** link
 opens the page for the current screen (`helpPathForRoute` in `help/manifest.ts`). `helpContent.test.ts` lints the pages

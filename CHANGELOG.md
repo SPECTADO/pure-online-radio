@@ -7,6 +7,15 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-18
+
+Two-step login and passkeys, rate limits on every login and account route, and `install.sh` options for running
+behind your own proxy. Nobody's login changes until they turn a second factor on. One database migration (adds
+tables and columns only; the `api-migrate` one-shot applies it), no new secret, no required variable:
+`docker compose pull && docker compose up -d`. The new compose variables `TRUSTED_PROXIES` and
+`WEBSERVER_HTTPS_PUBLISH` are optional; take the new `deploy/docker-compose.yml` (or re-run `install.sh`) to use them.
+A rollback to 0.9.1 runs on the new database but turns the second step off: the password alone is enough again.
+
 ### Added
 
 - Two-step login and passkeys. Every user can add an authenticator app (OTP) and passkeys on the new **Account
@@ -19,7 +28,6 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
   `/auth/me`, Log out everywhere), 300 per address per 5 minutes for refresh, logout and the login page's settings. The
   failure limits of the password and code steps stay as they were.
 - New packages: `@simplewebauthn/server`, `@simplewebauthn/browser`, `uqr`. One additive migration, no new variable.
-
 - `install.sh` asks where to keep the settings and secrets: in `.env` (a hidden file, now said so) or inside
   `docker-compose.yml` with no `.env` at all (`--settings env|compose`; `--single-file` is the same as `compose`). In
   the second case the script reads its values back from a `# setting: KEY=value` block at the top of the compose file.
@@ -33,7 +41,6 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
   (`--behind-proxy`), or plain HTTP on a LAN. Behind a proxy it detects Cloudflare from the public address
   (`--cloudflare`/`--no-cloudflare`) and lists what to check there (Icecast through Cloudflare, SSL mode, origin
   ports, WebSockets, upload size, caching).
-
 - Real client address behind your own proxy: `TRUSTED_PROXIES` (webserver; comma-separated IPs/CIDRs or
   `private_ranges`) makes Caddy take the client from `X-Forwarded-For`, read right to left past trusted hops
   (`trusted_proxies_strict`), and pass it to the api as the only `X-Forwarded-For` entry. The rate limits, the audit
@@ -969,7 +976,8 @@ The first tagged release. It covers everything up to the public deployment.
 
 - `cross-spawn` is overridden to `^7.1.1` (Windows-only command injection).
 
-[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/SPECTADO/pure-online-radio/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/SPECTADO/pure-online-radio/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/SPECTADO/pure-online-radio/compare/v0.8.5...v0.8.6

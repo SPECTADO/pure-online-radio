@@ -164,7 +164,9 @@ browser, so do not write "verified by hand"). Rules:
 - The Listeners page (`/listeners`) and `GET /status/played` are behind `system.view`, like the listener history.
 
 v0.10.0 (two-step login and passkeys, `docs/briefs/v0.10.0-account-security.md`, ADR-0046; README "Two-step login and
-passkeys") is built on `feat/account-security`, not released. Rules:
+passkeys") is released on the owner's instruction (2026-12-18; unit tests, a scripted run in headless Chrome with a
+virtual authenticator, and the owner tried OTP and a passkey in Safari on macOS with Apple Passwords on the local dev
+stack over `localhost`; no HTTPS or production install, so do not write "verified by hand"). Rules:
 - A session starts only in `completeLogin` (`modules/auth/session.ts`); before that the browser holds at most the
   `pending_login` cookie. A password change goes through `renewSessionCookies`, which keeps the login's `sid` and so
   its deadline: nothing may prolong a running login, or the station-wide requirement never reaches it.
@@ -179,6 +181,8 @@ passkeys") is built on `feat/account-security`, not released. Rules:
 - An OTP secret or recovery codes never go through react-query, storage, a log or an audit row.
 - A wrong current password is a `400 wrongPassword`, never a 401 (the panel takes a 401 for an expired session).
 - `DUMMY_HASH` (`modules/auth/passwordHash.ts`) is made at start with `BCRYPT_COST`; never put a hash into the code.
+- Every `/auth/*` route has a rate limiter (`middleware/rateLimit.ts`): a logged-in one `accountRateLimit` after the
+  auth guard, a public one an address-based limit; `authRateLimits.test.ts` fails otherwise.
 
 User help (released in 0.9.1): operator docs are Markdown in `docs/help/` (readable on GitHub, linked from README) and
 rendered in the panel at `/manage/help` (`apps/control-panel/src/help/`, own small renderer, no Markdown dependency).
