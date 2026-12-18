@@ -2094,8 +2094,9 @@ The project started as an infrastructure-first scaffold; every feature below has
 
 **v0.10.0 (two-step login and passkeys) — built, not released.** Covered by unit and route tests, and by a scripted run
 in headless Chrome with a virtual authenticator against a local stack (real Postgres and Redis, plain HTTP on
-`localhost`, the migration applied to a copy of existing data). Not tried: a real phone, fingerprint reader or security
-key, Safari and Firefox, HTTPS on a real domain. See [Two-step login and passkeys](#two-step-login-and-passkeys).
+`localhost`, the migration applied to a copy of existing data). The owner tried OTP and a passkey on the local dev stack
+(2026-12-18): Safari on macOS with Apple Passwords, over plain HTTP on `localhost`. Not tried: Firefox, a phone or
+security key from another device, HTTPS on a real domain. See [Two-step login and passkeys](#two-step-login-and-passkeys).
 
 **Unreleased: user guide / in-panel Help.** Operator documentation in [`docs/help/`](docs/help/README.md) (19 pages,
 Markdown readable on GitHub), rendered by the control panel at `/manage/help` (no sign-in needed) by a small
