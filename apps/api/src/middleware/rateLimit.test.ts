@@ -1,7 +1,16 @@
 import express from "express";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
-import { ACCOUNT_REQUEST_LIMIT, LOGIN_IP_FAILURE_LIMIT, accountRateLimit, loginIpRateLimit, loginKey } from "./rateLimit.js";
+import {
+  ACCOUNT_REQUEST_LIMIT,
+  API_REQUEST_LIMIT,
+  LOGIN_IP_FAILURE_LIMIT,
+  accountRateLimit,
+  createApiRateLimit,
+  isApiLimitExempt,
+  loginIpRateLimit,
+  loginKey,
+} from "./rateLimit.js";
 
 describe("loginKey", () => {
   it("combines ip and lower-cased username", () => {
@@ -68,4 +77,41 @@ describe("accountRateLimit", () => {
       server.close();
     }
   });
+});
+
+describe("isApiLimitExempt", () => {
+  it("leaves the routes with their own limiter, the encoder's channel and the health check alone", () => {
+    for (const path of ["/auth", "/auth/me", "/public/now-playing", "/internal/queue/claim", "/healthz"]) {
+      expect(isApiLimitExempt(path)).toBe(true);
+    }
+    for (const path of ["/library/songs", "/queue", "/presence/heartbeat", "/authors", "/publicity", "/internals"]) {
+      expect(isApiLimitExempt(path)).toBe(false);
+    }
+  });
+});
+
+describe("createApiRateLimit", () => {
+  it("counts every request per user, falls back to the IP, and skips the exempt routes", async () => {
+    const app = express();
+    app.use(createApiRateLimit((req) => (req.headers["x-user"] as string | undefined) || undefined));
+    app.get("/{*path}", (_req, res) => {
+      res.json({ ok: true });
+    });
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const get = (path: string, user = "") =>
+      fetch(base + path, { headers: user ? { "x-user": user } : {} }).then((r) => r.status);
+    try {
+      const statuses: number[] = [];
+      for (let i = 0; i <= API_REQUEST_LIMIT; i++) statuses.push(await get("/queue", "a"));
+      expect(statuses.slice(0, API_REQUEST_LIMIT).every((s) => s === 200)).toBe(true);
+      expect(statuses[API_REQUEST_LIMIT]).toBe(429);
+      expect(await get("/internal/queue/claim", "a")).toBe(200);
+      expect(await get("/queue", "b")).toBe(200);
+      expect(await get("/queue")).toBe(200); // no login: the IP's own budget
+    } finally {
+      server.close();
+    }
+  }, 60_000);
 });

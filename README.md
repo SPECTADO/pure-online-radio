@@ -1243,6 +1243,10 @@ spec `docs/briefs/v0.4.0-multi-user.md`.
   120 requests per user per 5 minutes, and `/auth/refresh`, `/auth/logout` and `/auth/config` 300 per address per
   5 minutes. A refused refresh (`429`) does not log anyone out. The limits are kept in the api's memory, so a restart
   resets them.
+- **Rate limit on every other logged-in route** (`createApiRateLimit` in `rateLimit.ts`, mounted in `app.ts`):
+  3000 requests per user per 5 minutes, counted by the user of a valid access token (so colleagues behind one office
+  address do not share it), else by the address. `/auth/*` and `/public/*` have their own limits; `/internal/*` (the
+  encoder) and `/healthz` are never limited. A refused request is a `429`, never a logout.
 - **Audit log** (Settings → Audit Log, `GET /audit?userId&action&from&to&page&pageSize`, `audit.view`). The api
   writes an `AuditEvent` for logins (failed ones with the username cut to 64 characters and no user id; login is
   throttled per IP+username — 10 failures / 15 min — and per IP — 50 failures / 15 min — and a throttled attempt

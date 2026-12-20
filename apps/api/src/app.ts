@@ -7,10 +7,12 @@ import { config } from "./config/env.js";
 import { logger } from "./logger.js";
 import { corsMiddleware, crossSiteWriteGuard, publicResourcePolicy } from "./middleware/cors.js";
 import { errorHandler } from "./middleware/errorHandler.js";
+import { createApiRateLimit } from "./middleware/rateLimit.js";
 import { mountRoutes, publicRoute, reviewedMiddleware } from "./middleware/routeAccess.js";
 import { auditRoutes } from "./modules/audit/audit.routes.js";
 import { reportsRoutes } from "./modules/reports/reports.routes.js";
 import { authRoutes } from "./modules/auth/auth.routes.js";
+import { verifyToken } from "./modules/auth/auth.service.js";
 import { clockWheelsRoutes } from "./modules/clockWheels/clockWheels.routes.js";
 import { externalStreamsRoutes } from "./modules/externalStreams/externalStreams.routes.js";
 import { internalRoutes } from "./modules/internal/internal.routes.js";
@@ -60,6 +62,9 @@ export function createApp(): Express {
   app.use(reviewedMiddleware(cookieParser()));
   app.use(reviewedMiddleware(express.json()));
   app.use(reviewedMiddleware(pinoHttp({ logger })));
+  // One request ceiling for every logged-in route (middleware/rateLimit.ts); /auth and /public have their own,
+  // /internal (the encoder) and /healthz are exempt.
+  app.use(reviewedMiddleware(createApiRateLimit(accessTokenUserId)));
 
   app.get("/healthz", publicRoute(), async (_req, res) => {
     const checks: Record<string, "ok" | "error"> = {
@@ -119,4 +124,16 @@ export function createApp(): Express {
   app.use(reviewedMiddleware(errorHandler));
 
   return app;
+}
+
+/** The user id of a valid access token in the request's cookie (signature and expiry checked, no database read), for
+ * the rate limiter's key. Whether the user may do anything is decided later by the route's guard. */
+function accessTokenUserId(req: express.Request): string | undefined {
+  const token = (req.cookies as Record<string, unknown> | undefined)?.access_token;
+  if (typeof token !== "string") return undefined;
+  try {
+    return verifyToken(token, "access").id;
+  } catch {
+    return undefined;
+  }
 }
