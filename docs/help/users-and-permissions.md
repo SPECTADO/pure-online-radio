@@ -93,7 +93,7 @@ The **Template** list in the user dialog fills in a role and a set of permission
 
 Open **Settings → Users**. You need the **Users** permission (`users.manage`). The table lists every user with their **Role**, their **Permissions** (**All** for admins, the template name if it matches one, otherwise **Custom** with the number of permissions) and their **Last login**. Your own row is marked **You**; deactivated users are greyed out and marked **Inactive**.
 
-![The Users page with three users, their role, permissions and last login, and the Edit, Log out everywhere and Deactivate buttons.](images/users.png)
+![The Users page with the Require two-step login for everyone switch and three users, their role, permissions, two-step login and last login, and the Edit, Reset two-step login, Log out everywhere and Deactivate buttons.](images/users.png)
 
 ### Creating a user
 

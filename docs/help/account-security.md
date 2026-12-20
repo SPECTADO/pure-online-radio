@@ -4,6 +4,8 @@ Protect your own login so that a stolen password alone does not open it, and kno
 
 Open the page from the user menu: click your name in the top-right corner and choose **Account security**. Every user has it; no permission is needed.
 
+![The Account security page with the authenticator app turned on, one passkey, ten recovery codes left and this browser trusted.](images/account-security.png)
+
 ## What you can set up
 
 | Way | What it is | Works |
@@ -17,6 +19,8 @@ Adding either of them turns the second step on:
 - **Sign in with a passkey** on the sign-in screen needs no username, password or code.
 
 > **Note:** A passkey as your only way also turns the second step on. Signing in with the password then asks for the passkey or a recovery code.
+
+![The second sign-in step: Code from the app, Trust this browser for 30 days, Sign in, Use a passkey and Use a recovery code instead.](images/login-second-step.png)
 
 ## Setting up an authenticator app
 
