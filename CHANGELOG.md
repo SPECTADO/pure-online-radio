@@ -7,6 +7,12 @@ publishes Docker images tagged with the same version to GHCR (see `.github/workf
 
 ## [Unreleased]
 
+### Security
+
+- One request ceiling for every logged-in api route outside `/auth` (3000 per user per 5 minutes, by address
+  without a valid login); `/internal/*` and `/healthz` are exempt, `/public/*` and `/auth/*` keep their own limits.
+  Answers CodeQL's "missing rate limiting" alerts.
+
 ## [0.10.0] - 2026-12-18
 
 Two-step login and passkeys, rate limits on every login and account route, and `install.sh` options for running

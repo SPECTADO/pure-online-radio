@@ -1,4 +1,5 @@
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import type { Request } from "express";
 
 /** Rate limit applied to all /public/* routes (unauthenticated, internet-facing). */
 export const publicRateLimit = rateLimit({
@@ -113,3 +114,36 @@ export const sessionRateLimit = rateLimit({
   keyGenerator: (req) => `ip:${req.ip ? ipKeyGenerator(req.ip) : "unknown"}`,
   message: { error: "too many requests, try again later" },
 });
+
+/** Requests per user (or, without a valid login, per IP) per 5 min to the logged-in api routes. */
+export const API_REQUEST_LIMIT = 3000;
+
+/** Path prefixes the api-wide limiter leaves alone: each has its own limiter (/auth, /public), is the encoder's
+ * private channel that must never be throttled mid-broadcast (/internal), or is the container health check. */
+const API_LIMIT_EXEMPT = ["/auth", "/public", "/internal", "/healthz"];
+
+export function isApiLimitExempt(path: string): boolean {
+  return API_LIMIT_EXEMPT.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+}
+
+/**
+ * Ceiling for every other api route (library, queue, schedule, settings, status, presence, live mic, users...),
+ * counting all requests. Those routes already need a login and a permission key; this bounds what one stolen session
+ * or one runaway client can do. Keyed by the user of a valid access token (`userIdOf`, signature checked, no database
+ * read), so colleagues behind one office address do not share a budget; otherwise by the IP. Far above what the panel
+ * sends: a busy tab polls a few requests every 5-10 s, and hidden tabs do not poll.
+ */
+export function createApiRateLimit(userIdOf: (req: Request) => string | undefined) {
+  return rateLimit({
+    windowMs: 5 * 60_000,
+    limit: API_REQUEST_LIMIT,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => isApiLimitExempt(req.path),
+    keyGenerator: (req) => {
+      const userId = userIdOf(req);
+      return userId ? `user:${userId}` : `ip:${req.ip ? ipKeyGenerator(req.ip) : "unknown"}`;
+    },
+    message: { error: "too many requests, try again later" },
+  });
+}
